@@ -28,6 +28,10 @@ export interface ModeloDocumental {
   EstiloId?: string;
 }
 
+export type StatusFluxoDocumento = 'EMITIDO' | 'AGUARDANDO_APROVACAO' | 'DEVOLVIDO';
+
+export const DELEGACAO_PREFEITO_ID = 'PREFEITO_MUNICIPAL';
+
 export interface RegistroNumeracao {
   dataHora: string;
   tipoDocumento: string;
@@ -39,6 +43,36 @@ export interface RegistroNumeracao {
   secretaria?: string; // Secretaria proprietária / emissora (Coluna G)
   departamento?: string; // Departamento interno emissor (Coluna H)
   incluirSigla?: boolean; // Se incluiu a sigla no número emitido
+  processoSei?: string; // Número do processo vinculado no SEI-RJ (SEI-XXXXXX/XXXXXX/AAAA)
+  conteudo?: string; // Corpo completo do documento salvo (para reabertura e edição pelo criador)
+  referenciaDoc?: string; // Referência a processo/documento anterior
+  vocativo?: string; // Chamamento inicial (vocativo) utilizado no documento
+  fecho?: string; // Fecho formal utilizado na emissão
+  estiloId?: string; // Perfil visual do setor aplicado
+  ultimaEdicaoEm?: string; // Data/hora ISO da última edição auditada
+  ultimaEdicaoPor?: string; // Identificação do criador que efetuou a última edição
+  totalEdicoes?: number; // Contador de edições auditadas após o salvamento inicial
+  // Assessoria, Delegação de Redação & Fluxo de Conferência da Chefia
+  elaboradoPor?: string; // Servidor(a) que redigiu (ex: "Maria Silva (2045)")
+  elaboradoPorMatricula?: string; // Matrícula pura de quem redigiu
+  assinadoPor?: string; // Autoridade/chefe que assina o expediente
+  assinadoPorCargo?: string; // Cargo da autoridade signatária
+  assinadoPorMatricula?: string; // Matrícula da autoridade signatária (se houver)
+  redigidoEmNomeDe?: boolean; // True quando elaborado por assessoria/secretária para um chefe assinar
+  exibirRodapeElaborador?: boolean; // Exibe controle discreto "Elaborado por: M.S. — Mat. 2045" no rodapé
+  statusFluxo?: StatusFluxoDocumento; // EMITIDO (padrão), AGUARDANDO_APROVACAO (minuta sem queimar número), DEVOLVIDO
+  minutaId?: string; // ID único estável enquanto for minuta não numerada
+  notaAssessoria?: string; // Recado opcional da secretária/assessor ao enviar para a chefia
+  aprovadoEm?: string; // Data/hora ISO da aprovação e numeração pela chefia
+  aprovadoPor?: string; // Identificação da autoridade que aprovou/numerou
+  devolvidoEm?: string; // Data/hora ISO da devolução pela chefia
+  devolvidoPor?: string; // Identificação da autoridade que devolveu
+  observacaoChefia?: string; // Orientação da chefia ao devolver a minuta para ajuste
+  modoAssinatura?: 'INDIVIDUAL' | 'DUPLA_REFERENDO' | 'COMISSAO_PAD' | 'TAC_CAC';
+  segundoSignatario?: string;
+  segundoCargo?: string;
+  segundaSecretaria?: string;
+  segundaMatricula?: string;
 }
 
 export interface RegistroLog {
@@ -70,6 +104,8 @@ export interface UsuarioSistema {
   ativo: boolean;
   token?: string;
   filtroAcessibilidade?: FiltroAcessibilidadeDocs;
+  /** Matrículas de autoridades/chefes (ou 'PREFEITO_MUNICIPAL') para quem este servidor está autorizado a redigir em nome de */
+  delegacoesAutoridades?: string[];
 }
 
 export interface MembroComissao {
@@ -1006,6 +1042,11 @@ export function canUserAccessRecord(
 ): boolean {
   if (!user) return false;
 
+  // 0. Acesso direto garantido para quem elaborou (secretária/assessor) ou para a autoridade signatária (chefe)
+  if (isUsuarioElaboradorDocumento(user, record) || isUsuarioSignatarioDocumento(user, record)) {
+    return true;
+  }
+
   // 1. Isolamento de Secretaria (sempre obrigatório para não-ADMIN)
   if (user.nivel === 'ADMIN') {
     if (activeSecretaria !== 'TODAS' && !isRecordFromSecretaria(record.secretaria, activeSecretaria, secretariasList)) {
@@ -1093,6 +1134,8 @@ export function getMaxSequentialForSecretaria(
 
   let maxSeq = 0;
   for (const r of records) {
+    // Minutas aguardando aprovação ou devolvidas ainda não receberam numeração oficial definitiva
+    if (r.statusFluxo === 'AGUARDANDO_APROVACAO' || r.statusFluxo === 'DEVOLVIDO') continue;
     const rTipo = normalizeTipoDocumento(r.tipoDocumento || '');
     if (rTipo !== normTipo) continue;
 
@@ -1230,3 +1273,159 @@ export const INITIAL_MODELOS: ModeloDocumental[] = [
 ];
 
 export const INITIAL_LOGS: RegistroLog[] = [];
+
+/**
+ * Faz o parse seguro da lista de delegações de assessoria (JSON array, string separada por vírgula/ponto-e-vírgula ou array).
+ */
+export function parseDelegacoesAutoridades(raw: unknown): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return Array.from(new Set(raw.map(v => String(v || '').trim()).filter(Boolean)));
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return Array.from(new Set(parsed.map(v => String(v || '').trim()).filter(Boolean)));
+        }
+      } catch {}
+    }
+    return Array.from(new Set(trimmed.split(/[,;|]/).map(s => s.trim()).filter(Boolean)));
+  }
+  return [];
+}
+
+/**
+ * Indica se o registro ainda é uma minuta (aguardando conferência da chefia ou devolvida para ajuste), sem número oficial definitivo.
+ */
+export function isMinutaPendenteOuDevolvida(
+  doc: Pick<RegistroNumeracao, 'statusFluxo' | 'numero'> | null | undefined
+): boolean {
+  if (!doc) return false;
+  if (doc.statusFluxo === 'AGUARDANDO_APROVACAO' || doc.statusFluxo === 'DEVOLVIDO') return true;
+  return /^MINUTA\b/i.test(String(doc.numero || '').trim());
+}
+
+/**
+ * Gera a assinatura discreta de controle de gabinete no rodapé (ex: "Elaborado por: M.S. — Mat. 2045").
+ */
+export function formatIniciaisElaborador(nome?: string, matricula?: string): string {
+  const preposicoes = new Set(['da', 'de', 'do', 'das', 'dos', 'e']);
+  const palavras = String(nome || '')
+    .trim()
+    .split(/\s+/)
+    .filter(p => p && !preposicoes.has(p.toLowerCase()));
+  const iniciais = palavras
+    .map(p => p.charAt(0).toUpperCase() + '.')
+    .join('');
+  const matLimpa = String(matricula || '').trim();
+  const base = iniciais || String(nome || '').trim() || 'Assessoria';
+  return matLimpa ? `Elaborado por: ${base} — Mat. ${matLimpa}` : `Elaborado por: ${base}`;
+}
+
+function normalizeIdentityText(v: string): string {
+  return String(v || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchesUserWithIdentityString(user: UsuarioSistema, rawIdentity?: string, rawMatricula?: string): boolean {
+  const userMat = String(user.matricula || '').replace(/\D+/g, '').trim();
+  const docMat = String(rawMatricula || '').replace(/\D+/g, '').trim();
+  if (userMat && docMat && userMat === docMat) return true;
+
+  const text = String(rawIdentity || '').trim();
+  if (!text) return false;
+
+  if (userMat) {
+    const matMatch = text.match(/\((\d+)\)/);
+    if (matMatch && matMatch[1]) {
+      return matMatch[1] === userMat;
+    }
+    const rawDigits = text.replace(/\D+/g, '');
+    if (rawDigits && rawDigits === userMat) return true;
+  }
+
+  const userNomeNorm = normalizeIdentityText(user.nome || '');
+  const docNomeSemMat = normalizeIdentityText(text.replace(/\([^)]*\)/g, ''));
+  if (userNomeNorm && docNomeSemMat && docNomeSemMat === userNomeNorm) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Verifica se o servidor autenticado foi quem elaborou/redigiu o documento.
+ */
+export function isUsuarioElaboradorDocumento(
+  user: UsuarioSistema | null | undefined,
+  doc: Pick<RegistroNumeracao, 'elaboradoPor' | 'elaboradoPorMatricula' | 'servidor' | 'usuario'> | null | undefined
+): boolean {
+  if (!user || !doc) return false;
+  if (doc.elaboradoPor || doc.elaboradoPorMatricula) {
+    return matchesUserWithIdentityString(user, doc.elaboradoPor, doc.elaboradoPorMatricula);
+  }
+  return matchesUserWithIdentityString(user, doc.servidor || doc.usuario);
+}
+
+/**
+ * Verifica se o servidor autenticado é a autoridade signatária (chefe) de um documento.
+ */
+export function isUsuarioSignatarioDocumento(
+  user: UsuarioSistema | null | undefined,
+  doc: Pick<RegistroNumeracao, 'assinadoPor' | 'assinadoPorCargo' | 'assinadoPorMatricula'> | null | undefined
+): boolean {
+  if (!user || !doc) return false;
+  if (!doc.assinadoPor && !doc.assinadoPorMatricula) return false;
+
+  if (matchesUserWithIdentityString(user, doc.assinadoPor, doc.assinadoPorMatricula)) {
+    return true;
+  }
+
+  // Suporte ao cargo Prefeito Municipal mesmo quando o documento foi preenchido com "Prefeito Municipal"
+  const docSignNorm = normalizeIdentityText(`${doc.assinadoPor || ''} ${doc.assinadoPorCargo || ''}`);
+  const userCargoNorm = normalizeIdentityText(`${user.funcaoGratificada || ''} ${user.cargo || ''}`);
+  if (
+    docSignNorm.includes('prefeito') &&
+    !docSignNorm.includes('vice-prefeito') &&
+    userCargoNorm.includes('prefeito') &&
+    !userCargoNorm.includes('vice-prefeito') &&
+    !userCargoNorm.includes('secretaria do prefeito') &&
+    !userCargoNorm.includes('assessor')
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Verifica se o servidor autenticado é o criador/elaborador original OU a autoridade signatária de um documento salvo no Livro.
+ * Bloqueia edição para registros anulados ([ANULADO...]) ou marcos zero de implantação.
+ */
+export function isUsuarioCriadorDocumento(
+  user: UsuarioSistema | null | undefined,
+  doc: Pick<
+    RegistroNumeracao,
+    'servidor' | 'usuario' | 'assunto' | 'elaboradoPor' | 'elaboradoPorMatricula' | 'assinadoPor' | 'assinadoPorCargo' | 'assinadoPorMatricula'
+  > | null | undefined
+): boolean {
+  if (!user || !doc) return false;
+  const assuntoTrim = String(doc.assunto || '').trim();
+  if (/^\[ANULADO/i.test(assuntoTrim) || /^\[MARCO ZERO/i.test(assuntoTrim)) {
+    return false;
+  }
+
+  if (isUsuarioElaboradorDocumento(user, doc)) return true;
+  if (isUsuarioSignatarioDocumento(user, doc)) return true;
+
+  return false;
+}
+
+

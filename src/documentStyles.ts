@@ -9,7 +9,7 @@ export type EmentaEstiloVisual =
 export type AssinaturaPadraoEstilo = 'INDIVIDUAL' | 'DUPLA_REFERENDO' | 'COMISSAO_PAD';
 
 export type FonteOficialEstilo = 'Times New Roman' | 'Arial' | 'Calibri';
-export type TamanhoFonteEstilo = '12pt' | '11pt' | '10pt';
+export type TamanhoFonteEstilo = '9pt' | '10pt' | '11pt' | '12pt' | '13pt' | '14pt';
 export type AlinhamentoTextoEstilo = 'justify' | 'left' | 'center';
 
 export interface PerfilEstiloDocumental {

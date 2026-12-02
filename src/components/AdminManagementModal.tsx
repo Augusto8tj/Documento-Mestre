@@ -51,7 +51,8 @@ import {
   isTipoSequenciaGlobal,
   getMaxSequentialForSecretaria,
   formatNumeroOficialSequencial,
-  getCargosSugeridosUnificados
+  getCargosSugeridosUnificados,
+  DELEGACAO_PREFEITO_ID
 } from '../mockData';
 import {
   ANEXO_I_SUBSIDIO_COMISSAO,
@@ -181,6 +182,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
     configNumeracao?.tiposSequenciaGlobal || DEFAULT_CONFIG_NUMERACAO.tiposSequenciaGlobal
   );
   const [isSavingConfigNum, setIsSavingConfigNum] = useState<boolean>(false);
+  const [buscaDelegacaoAdmin, setBuscaDelegacaoAdmin] = useState<string>('');
 
   useEffect(() => {
     setTiposGlobaisDraft(configNumeracao?.tiposSequenciaGlobal || DEFAULT_CONFIG_NUMERACAO.tiposSequenciaGlobal);
@@ -579,9 +581,11 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
         acessarSecretaria: false,
         acessarDepartamento: true,
         acessarProprios: true
-      }
+      },
+      delegacoesAutoridades: []
     });
     setSenhaInput('');
+    setBuscaDelegacaoAdmin('');
     setIsOutroDeptoAdmin(false);
     setIsOutroCargoAdmin(false);
     setIsFormServidorOpen(true);
@@ -607,9 +611,11 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
         acessarSecretaria: isAltoEscalao,
         acessarDepartamento: true,
         acessarProprios: true
-      }
+      },
+      delegacoesAutoridades: []
     });
     setSenhaInput('');
+    setBuscaDelegacaoAdmin('');
     setIsOutroDeptoAdmin(false);
     setIsOutroCargoAdmin(false);
     setIsFormServidorOpen(true);
@@ -618,9 +624,11 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
   const handleOpenEditarServidor = (u: UsuarioSistema) => {
     setEditingServidor({
       ...u,
-      filtroAcessibilidade: getEffectiveAccessibilityFilter(u)
+      filtroAcessibilidade: getEffectiveAccessibilityFilter(u),
+      delegacoesAutoridades: Array.isArray(u.delegacoesAutoridades) ? [...u.delegacoesAutoridades] : []
     });
     setSenhaInput('');
+    setBuscaDelegacaoAdmin('');
     setIsOutroDeptoAdmin(false);
     setIsOutroCargoAdmin(false);
     setIsFormServidorOpen(true);
@@ -1367,6 +1375,15 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                               >
                                 Docs: {formatAccessibilityFilterLabel(u)}
                               </span>
+                              {u.delegacoesAutoridades && u.delegacoesAutoridades.length > 0 && (
+                                <span
+                                  className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700"
+                                  title={`Autorizado a redigir em nome de ${u.delegacoesAutoridades.length} autoridade(s)/chefia(s)`}
+                                >
+                                  <Briefcase className="w-2.5 h-2.5" />
+                                  Assessoria ({u.delegacoesAutoridades.length})
+                                </span>
+                              )}
                             </td>
                             <td className="p-3">
                               {u.ativo ? (
@@ -3323,6 +3340,132 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                         </label>
                       </div>
                     </>
+                  );
+                })()}
+              </div>
+
+              {/* Vínculo de Assessoria — Redigir em Nome de Autoridades / Chefias */}
+              <div className="p-3 bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/60 rounded-xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Briefcase className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                      Vínculo de Assessoria (Redigir em Nome de...)
+                    </span>
+                    <HelpTooltip
+                      tone="amber"
+                      title="Delegação para Secretárias e Assessores"
+                      content="Permite vincular as autoridades (Prefeito, Secretários, Diretores) para quem este servidor costuma redigir documentos. Elas aparecerão em 1 clique no topo do Redator Oficial."
+                    />
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200">
+                    {(editingServidor.delegacoesAutoridades || []).length} vinculada(s)
+                  </span>
+                </div>
+
+                <p className="text-[10.5px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Ideal para secretárias do Prefeito, assessores de gabinete e servidores que preparam ofícios, memorandos e decretos para a chefia assinar (modo direto ou envio de minuta para conferência).
+                </p>
+
+                {(() => {
+                  const delegacoesAtuais = editingServidor.delegacoesAutoridades || [];
+                  const toggleDelegacao = (idAutoridade: string) => {
+                    const exists = delegacoesAtuais.includes(idAutoridade);
+                    const next = exists
+                      ? delegacoesAtuais.filter(d => d !== idAutoridade)
+                      : [...delegacoesAtuais, idAutoridade];
+                    setEditingServidor({
+                      ...editingServidor,
+                      delegacoesAutoridades: next
+                    });
+                  };
+
+                  const termo = buscaDelegacaoAdmin.trim().toLowerCase();
+                  const candidatos = usuarios
+                    .filter(u => u.ativo !== false && String(u.matricula) !== String(editingServidor.matricula || ''))
+                    .filter(u => {
+                      if (!termo) return true;
+                      return (
+                        u.nome.toLowerCase().includes(termo) ||
+                        (u.matricula || '').toLowerCase().includes(termo) ||
+                        (u.funcaoGratificada || '').toLowerCase().includes(termo) ||
+                        (u.cargo || '').toLowerCase().includes(termo) ||
+                        (u.secretaria || '').toLowerCase().includes(termo)
+                      );
+                    });
+
+                  return (
+                    <div className="space-y-2">
+                      {/* Atalho fixo: Prefeito Municipal */}
+                      <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-300/80 dark:border-amber-800 cursor-pointer hover:border-amber-400">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={delegacoesAtuais.includes(DELEGACAO_PREFEITO_ID)}
+                            onChange={() => toggleDelegacao(DELEGACAO_PREFEITO_ID)}
+                            className="rounded text-amber-600 focus:ring-amber-500 w-3.5 h-3.5 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <span className="font-bold text-slate-900 dark:text-slate-100 block truncate">
+                              Prefeito Municipal de Rio Claro (Gabinete do Prefeito)
+                            </span>
+                            <span className="text-[10px] text-amber-700 dark:text-amber-300">
+                              Habilita atalho rápido no Redator para atos, ofícios, portarias e decretos do Gabinete do Prefeito
+                            </span>
+                          </div>
+                        </div>
+                        <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 shrink-0">
+                          Gabinete
+                        </span>
+                      </label>
+
+                      {/* Busca + Lista de Chefes / Servidores cadastrados */}
+                      <input
+                        type="text"
+                        value={buscaDelegacaoAdmin}
+                        onChange={e => setBuscaDelegacaoAdmin(e.target.value)}
+                        placeholder="Filtrar chefes / autoridades por nome, cargo, secretaria ou matrícula..."
+                        className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-[11px] focus:ring-2 focus:ring-amber-500"
+                      />
+
+                      <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                        {candidatos.length === 0 ? (
+                          <p className="text-[10.5px] text-slate-400 text-center py-2">
+                            Nenhum outro servidor encontrado para o filtro informado.
+                          </p>
+                        ) : (
+                          candidatos.slice(0, 40).map(cand => {
+                            const checked = delegacoesAtuais.includes(cand.matricula);
+                            const cargoDisp = cand.funcaoGratificada || cand.cargo || 'Servidor Municipal';
+                            return (
+                              <label
+                                key={cand.matricula}
+                                className={`flex items-center gap-2 p-1.5 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                                  checked
+                                    ? 'bg-amber-100/70 dark:bg-amber-900/35 border-amber-300 dark:border-amber-700'
+                                    : 'bg-white/80 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-amber-300'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleDelegacao(cand.matricula)}
+                                  className="rounded text-amber-600 focus:ring-amber-500 w-3.5 h-3.5 shrink-0"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <span className="font-bold text-slate-800 dark:text-slate-100 truncate block">
+                                    {cand.nome} <span className="font-mono text-[10px] text-slate-500">({cand.matricula})</span>
+                                  </span>
+                                  <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate block">
+                                    {cargoDisp} · {getSecretariaSigla(cand.secretaria || '', secretarias)}
+                                  </span>
+                                </div>
+                              </label>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
                   );
                 })()}
               </div>

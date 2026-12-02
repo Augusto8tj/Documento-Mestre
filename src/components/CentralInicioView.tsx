@@ -17,9 +17,13 @@ import {
   AlertCircle,
   Scale,
   Star,
+  Sparkles,
+  Briefcase,
+  UserCheck,
 } from 'lucide-react';
-import { RegistroNumeracao, UsuarioSistema } from '../mockData';
+import { RegistroNumeracao, UsuarioSistema, isUsuarioCriadorDocumento } from '../mockData';
 import type { RedatorTipoDocumento } from '../documentTypes';
+import type { PastaChefiaTab } from './PastaChefiaModal';
 import { AjudaAssistenteIA } from './AjudaAssistenteIA';
 
 export interface SavedRedatorDraftSummary {
@@ -55,9 +59,15 @@ interface CentralInicioViewProps {
   onAbrirImportacao: () => void;
   onAbrirAdmin: () => void;
   onAbrirGuia: () => void;
+  onAbrirLerResponder: () => void;
   onAbrirPerfilSenha: () => void;
   onResponderDocumento: (doc: RegistroNumeracao) => void;
   onUsarDocumentoComoBase: (doc: RegistroNumeracao) => void;
+  onEditarDocumentoSalvo?: (doc: RegistroNumeracao) => void;
+  totalMinutasAguardandoChefia?: number;
+  totalMinutasDevolvidas?: number;
+  totalDelegadosEnviados?: number;
+  onAbrirPastaChefia?: (tab?: PastaChefiaTab) => void;
   formatDataHoraExibicao: (val: string, withTime?: boolean) => string;
 }
 
@@ -114,9 +124,15 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
   onAbrirImportacao,
   onAbrirAdmin,
   onAbrirGuia,
+  onAbrirLerResponder,
   onAbrirPerfilSenha,
   onResponderDocumento,
   onUsarDocumentoComoBase,
+  onEditarDocumentoSalvo,
+  totalMinutasAguardandoChefia = 0,
+  totalMinutasDevolvidas = 0,
+  totalDelegadosEnviados = 0,
+  onAbrirPastaChefia,
   formatDataHoraExibicao,
 }) => {
   const isAdmin = currentUser.nivel === 'ADMIN';
@@ -141,7 +157,7 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
           <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-5">
             <div className="space-y-2 min-w-0">
               <p className="text-xs font-semibold text-white/75">
-                Central de Início · Banco Mestre Administrativo
+                Central de Início · Docs PMRC — Gerador de Documentos
               </p>
               <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white text-balance">
                 {saudacao}, {primeiroNome}. O que você deseja fazer agora?
@@ -240,9 +256,62 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
           />
         </section>
 
-        {/* Faixa Condicional: Rascunho Pendente e/ou Pendências Administrativas */}
-        {(savedDraft || (isAdmin && totalAdminPendencias > 0)) && (
+        {/* Faixa Condicional: Pasta da Chefia, Rascunho Pendente e/ou Pendências Administrativas */}
+        {(savedDraft || (isAdmin && totalAdminPendencias > 0) || totalMinutasAguardandoChefia > 0 || totalMinutasDevolvidas > 0) && (
           <section className="space-y-3" aria-label="Avisos prioritários">
+            {totalMinutasAguardandoChefia > 0 && onAbrirPastaChefia && (
+              <div className="bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700 rounded-xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <UserCheck className="w-5 h-5 text-amber-700 dark:text-amber-400 mt-0.5 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-amber-950 dark:text-amber-100">
+                      <span className="tabular-nums">{totalMinutasAguardandoChefia}</span>{' '}
+                      {totalMinutasAguardandoChefia === 1
+                        ? 'minuta preparada por assessoria aguardando conferência e assinatura'
+                        : 'minutas preparadas por assessoria aguardando conferência e assinatura'}
+                    </p>
+                    <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
+                      Revise, ajuste se desejar, devolva com observação ou aprove para gerar o número oficial sem desperdício de sequência.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onAbrirPastaChefia('conferencia')}
+                  className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
+                >
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>Abrir Pasta da Chefia</span>
+                </button>
+              </div>
+            )}
+
+            {totalMinutasDevolvidas > 0 && onAbrirPastaChefia && (
+              <div className="bg-rose-50/90 dark:bg-rose-950/35 border border-rose-300 dark:border-rose-800 rounded-xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <RotateCcw className="w-5 h-5 text-rose-700 dark:text-rose-400 mt-0.5 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-rose-950 dark:text-rose-100">
+                      <span className="tabular-nums">{totalMinutasDevolvidas}</span>{' '}
+                      {totalMinutasDevolvidas === 1
+                        ? 'minuta devolvida pela chefia para ajuste'
+                        : 'minutas devolvidas pela chefia para ajuste'}
+                    </p>
+                    <p className="text-xs text-rose-800 dark:text-rose-300 mt-0.5">
+                      Consulte o recado deixado pela autoridade, faça a correção no Redator Oficial e reenvie para conferência.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onAbrirPastaChefia('devolvidos')}
+                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Ver observações e corrigir
+                </button>
+              </div>
+            )}
+
             {savedDraft && (
               <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 rounded-xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
@@ -312,6 +381,45 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
             )}
           </section>
         )}
+
+        {/* Faixa Destaque: Ler, Entender & Responder com IA (Escudo LGPD) */}
+        <section
+          aria-label="Ler, Entender e Responder Documentos com IA e Escudo LGPD"
+          className="rounded-2xl border border-emerald-200 dark:border-emerald-800/70 bg-gradient-to-r from-emerald-50/90 via-white to-sky-50/80 dark:from-emerald-950/30 dark:via-slate-900 dark:to-sky-950/25 p-4 sm:p-5 shadow-xs"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5 min-w-0">
+              <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
+                    Ler, Entender &amp; Responder com IA
+                  </h3>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/70 text-emerald-800 dark:text-emerald-200 text-[10px] font-extrabold border border-emerald-300 dark:border-emerald-700">
+                    <ShieldCheck className="w-3 h-3" />
+                    Escudo LGPD Interativo
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-3xl">
+                  Cole ou envie um despacho, memorando, ofício, requerimento ou decisão judicial (PDF digital, DOCX ou ODT). O sistema mascara dados pessoais localmente, detecta gatilhos de <b>Segredo de Justiça</b> (com opção <b>100% Local sem nuvem</b>), antecipa o plano de providências do seu órgão e abre a resposta revisável direto no <b>Redator Oficial</b>.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onAbrirLerResponder}
+                className="w-full lg:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Ler &amp; Responder agora</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </section>
 
         {/* Faixa 2: Grade Principal de Acesso Direto (6 Módulos por Tarefa) */}
         <section aria-labelledby="heading-acesso-rapido" className="space-y-3">
@@ -673,7 +781,18 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
+                    {onEditarDocumentoSalvo && isUsuarioCriadorDocumento(currentUser, doc) && (
+                      <button
+                        type="button"
+                        onClick={() => onEditarDocumentoSalvo(doc)}
+                        className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/70 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                        title="Editar este documento salvo mantendo o número oficial (alteração registrada na Auditoria)"
+                      >
+                        <FilePen className="w-3.5 h-3.5" />
+                        <span>Editar</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onUsarDocumentoComoBase(doc)}

@@ -4,8 +4,8 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { maskPII, maskPIIReversible } from './src/lib/piiMasking';
-import { askNvidiaAI, DEFAULT_NVIDIA_MODEL, isNvidiaConfigured } from './src/ai/nvidiaNimClient';
+import { analyzeAndMaskLGPD, maskPIIReversible } from './src/lib/piiMasking.ts';
+import { askNvidiaAI, DEFAULT_NVIDIA_MODEL, isNvidiaConfigured } from './src/ai/nvidiaNimClient.ts';
 
 dotenv.config();
 
@@ -16,7 +16,47 @@ const app = express();
 const httpServer = http.createServer(app);
 const port = process.env.PORT || 3000;
 
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '25mb' }));
+
+// Rate limiter leve em memória por IP para proteger endpoints de IA e extração documental contra abuso
+function createIpRateLimiter(maxRequests: number, windowMs: number, label: string) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of buckets.entries()) {
+      if (entry.resetAt <= now) buckets.delete(key);
+    }
+  }, Math.max(windowMs, 60_000));
+  if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
+
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.method === 'GET' && req.path === '/modelo-ativo') {
+      return next();
+    }
+    const rawIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const existing = buckets.get(rawIp);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(rawIp, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (existing.count >= maxRequests) {
+      const retrySec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retrySec));
+      return res.status(429).json({
+        success: false,
+        error: `Muitas requisições simultâneas (${label}). Aguarde ${retrySec}s e tente novamente.`,
+      });
+    }
+    existing.count += 1;
+    return next();
+  };
+}
+
+app.use('/api/ai', createIpRateLimiter(30, 60_000, 'IA Docs PMRC'));
+app.use('/api/documents', createIpRateLimiter(20, 60_000, 'Extração Documental'));
+app.use('/api/sei', createIpRateLimiter(30, 60_000, 'Integração SEI-RJ'));
 
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -217,20 +257,28 @@ REGRAS OBRIGATÓRIAS:
 8. Caso o texto contenha marcadores de privacidade como [CPF_MASCARADO_1] ou [EMAIL_MASCARADO_1], preserve-os exatamente como estão.`;
     }
 
+    const assuntoSafe = String(assunto || '').trim().slice(0, 500);
+    const destSafe = String(destinatario || '').trim().slice(0, 300);
+    const secSafe = String(secretaria || '').trim().slice(0, 200);
+    const signSafe = String(signatario || '').trim().slice(0, 200);
+    const cargoSafe = String(cargo || '').trim().slice(0, 200);
+    const instrucoesSafe = String(instrucoes || '').trim().slice(0, 4000);
+    const textoAtualSafe = String(textoAtual || '').trim().slice(0, 25000);
+
     let promptUser = `TIPO DE DOCUMENTO: ${tipoDocumento}
-SECRETARIA / ÓRGÃO EXPEDIDOR: ${secretaria || 'Secretaria Municipal de Administração (SMA)'}
-DESTINATÁRIO: ${destinatario || 'Secretaria Municipal'}
-ASSUNTO / EMENTA: ${assunto || 'Sem Assunto'}
-SIGNATÁRIO: ${signatario || 'Servidor Municipal'}${cargo ? ` - ${cargo}` : ''}
+SECRETARIA / ÓRGÃO EXPEDIDOR: ${secSafe || 'Secretaria Municipal de Administração (SMA)'}
+DESTINATÁRIO: ${destSafe || 'Secretaria Municipal'}
+ASSUNTO / EMENTA: ${assuntoSafe || 'Sem Assunto'}
+SIGNATÁRIO: ${signSafe || 'Servidor Municipal'}${cargoSafe ? ` - ${cargoSafe}` : ''}
 AÇÃO SOLICITADA: ${acao}
 `;
 
-    if (instrucoes && instrucoes.trim()) {
-      promptUser += `\nINSTRUÇÕES OU PONTOS PRINCIPAIS DO SERVIDOR:\n"${instrucoes.trim()}"\n`;
+    if (instrucoesSafe) {
+      promptUser += `\nINSTRUÇÕES OU PONTOS PRINCIPAIS DO SERVIDOR:\n"${instrucoesSafe}"\n`;
     }
 
-    if (textoAtual && textoAtual.trim()) {
-      promptUser += `\nTEXTO ATUAL PARA APRIMORAR / MODIFICAR:\n"""\n${textoAtual.trim()}\n"""\n`;
+    if (textoAtualSafe) {
+      promptUser += `\nTEXTO ATUAL PARA APRIMORAR / MODIFICAR:\n"""\n${textoAtualSafe}\n"""\n`;
     }
 
     if (acao === 'APRIMORAR') {
@@ -301,45 +349,7 @@ AÇÃO SOLICITADA: ${acao}
   }
 });
 
-// Endpoint direto NVIDIA NIM (Nemotron 3.5 Bolt) para triagens rápidas e automação de campos com PII Masking LGPD
-app.post('/api/ai/nvidia', async (req, res) => {
-  try {
-    const { promptText = '', prompt = '', system = '', temperature = 0.3, maxTokens = 2048 } = req.body || {};
-    const rawPrompt = String(promptText || prompt || '').trim();
-    if (!rawPrompt) {
-      return res.status(400).json({
-        success: false,
-        error: 'Informe o texto do prompt para processamento.',
-      });
-    }
-
-    const result = await askNvidiaAI({
-      prompt: maskPII(rawPrompt),
-      system: system || 'Você é um assistente técnico administrativo de alto desempenho.',
-      temperature,
-      maxTokens,
-      skipMasking: true,
-    });
-
-    if (!result.success) {
-      return res.status(result.statusCode || 502).json({
-        success: false,
-        error: result.error || 'Falha na comunicação com o provedor NVIDIA NIM.',
-      });
-    }
-
-    return res.json({
-      success: true,
-      text: result.text,
-      fonte: result.model || 'nvidia/nemotron-3.5-bolt-e4b',
-    });
-  } catch (err: any) {
-    return res.status(500).json({
-      success: false,
-      error: err?.message || 'Falha na comunicação com o provedor de IA.',
-    });
-  }
-});
+// Endpoint genérico /api/ai/nvidia desativado por segurança (utilize as rotas dedicadas de Redação, Catalogação e Ajuda).
 
 // Endpoint para extração fiel (somente leitura) de arquivos .doc binários legados (Word 97-2003 OLE2)
 app.post('/api/documents/extract-doc', async (req, res) => {
@@ -805,9 +815,10 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
       pergunta = '',
       historico = [],
       contextoUsuario = {},
+      contextoTela = null,
     } = req.body || {};
 
-    const perguntaLimpa = String(pergunta || '').trim();
+    const perguntaLimpa = String(pergunta || '').trim().slice(0, 2000);
     if (!perguntaLimpa) {
       return res.status(400).json({
         success: false,
@@ -829,55 +840,180 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
     const secretaria = String(contextoUsuario?.secretaria || 'Não informada');
     const origem = String(contextoUsuario?.origem || 'Sistema');
 
-    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Suporte do sistema "Banco Mestre de Atos & Documentos" da Prefeitura Municipal de Rio Claro – RJ.
+    // Monta leitura estruturada e anonimizada da tela atual (Defesa em profundidade LGPD)
+    let blocoContextoTela = '';
+    if (contextoTela && typeof contextoTela === 'object') {
+      const linhasTela: string[] = [];
+      if (contextoTela.telaAtual) {
+        linhasTela.push(`- Tela ativa: ${String(contextoTela.telaAtual).slice(0, 80)}`);
+      }
+      if (contextoTela.redator && typeof contextoTela.redator === 'object') {
+        const r = contextoTela.redator;
+        linhasTela.push(`- Redator Oficial aberto: SIM (${r.modoAvancado ? 'Modo Avançado' : 'Modo Simples'})`);
+        linhasTela.push(`- Espécie documental selecionada: ${String(r.tipoDocumento || 'MEMORANDO')}`);
+        linhasTela.push(`- Perfil visual/timbrado ativo: ${String(r.estiloVisual || 'Padrão PMRC')}`);
+        linhasTela.push(`- Modo de assinatura: ${String(r.modoAssinatura || 'INDIVIDUAL')}`);
+        linhasTela.push(`- Numeração oficial: ${r.numeroGerado ? `Já numerado (${String(r.numeroGerado).slice(0, 40)})` : 'Ainda sem número oficial (rascunho)'}`);
+        linhasTela.push(`- Modo SEI-RJ (Minuta p/ SEI): ${r.modoSeiAtivo ? 'ATIVADO' : 'Desativado'}`);
+        linhasTela.push(`- Campo Nº Processo SEI-RJ: ${String(r.processoSeiStatus || 'Não informado')}`);
+        linhasTela.push(`- Preenchimento dos campos: Destinatário=${r.temDestinatario ? 'preenchido' : 'VAZIO'}, Assunto=${r.temAssunto ? 'preenchido' : 'VAZIO'}, Referência=${r.temReferencia ? 'preenchida' : 'vazia'}, Corpo do texto=${Number(r.textoCaracteres || 0)} caracteres`);
+        if (Number(r.camposPendentesColchetes || 0) > 0) {
+          const exemplos = Array.isArray(r.exemplosColchetes)
+            ? r.exemplosColchetes.slice(0, 6).map((x: any) => String(x).slice(0, 50)).join(', ')
+            : '';
+          linhasTela.push(`- Campos entre colchetes [...] ainda não preenchidos no texto: ${Number(r.camposPendentesColchetes)}${exemplos ? ` (ex.: ${exemplos})` : ''}`);
+        } else if (Number(r.textoCaracteres || 0) > 0) {
+          linhasTela.push(`- Campos entre colchetes [...] pendentes: Nenhum (0)`);
+        }
+        if (r.assuntoAnonimizado) {
+          const escAssunto = analyzeAndMaskLGPD(String(r.assuntoAnonimizado).slice(0, 220));
+          if (escAssunto.riscoSigilo !== 'ALTO') {
+            linhasTela.push(`- Assunto atual (anonimizado): ${escAssunto.maskedText}`);
+          }
+        }
+        if (r.trechoTextoAnonimizado) {
+          const escTrecho = analyzeAndMaskLGPD(String(r.trechoTextoAnonimizado).slice(0, 1200));
+          if (escTrecho.riscoSigilo === 'ALTO') {
+            linhasTela.push(`- Trecho do texto: OMITIDO AUTOMATICAMENTE PELO ESCUDO LGPD (detectado possível sigilo/dado sensível: ${escTrecho.alertasSigilo.map(a => a.titulo).join('; ')})`);
+          } else {
+            linhasTela.push(`- Trecho do rascunho atual (anonimizado LGPD):\n"""\n${escTrecho.maskedText}\n"""`);
+          }
+        }
+      }
+      if (contextoTela.livro && typeof contextoTela.livro === 'object') {
+        const l = contextoTela.livro;
+        linhasTela.push(`- Livro de Numeração aberto na aba: ${String(l.abaAtiva || 'numeracao')}`);
+        linhasTela.push(`- Registros visíveis no escopo: ${Number(l.totalRegistros || 0)}`);
+        if (l.filtroRapido && l.filtroRapido !== 'TODOS') linhasTela.push(`- Filtro rápido ativo: ${String(l.filtroRapido)}`);
+        if (l.apenasMeus) linhasTela.push(`- Filtro "Apenas meus documentos": ATIVO`);
+        if (l.termoBusca) {
+          const escBusca = analyzeAndMaskLGPD(String(l.termoBusca).slice(0, 120));
+          linhasTela.push(`- Termo pesquisado no Livro: "${escBusca.maskedText}"`);
+        }
+      }
+      if (contextoTela.modelos && typeof contextoTela.modelos === 'object') {
+        const m = contextoTela.modelos;
+        linhasTela.push(`- Banco de Modelos: ${Number(m.totalModelos || 0)} modelos disponíveis`);
+        if (m.tipoFiltrado && m.tipoFiltrado !== 'TODOS') linhasTela.push(`- Tipo filtrado: ${String(m.tipoFiltrado)}`);
+        if (m.categoriaSelecionada) linhasTela.push(`- Categoria selecionada: ${String(m.categoriaSelecionada).slice(0, 80)}`);
+        if (m.buscaAtiva) {
+          const escM = analyzeAndMaskLGPD(String(m.buscaAtiva).slice(0, 120));
+          linhasTela.push(`- Busca no Banco de Modelos: "${escM.maskedText}"`);
+        }
+      }
+      if (contextoTela.geral && typeof contextoTela.geral === 'object') {
+        const g = contextoTela.geral;
+        if (g.temRascunhoSalvo) linhasTela.push(`- Há um rascunho automático salvo no navegador (${String(g.rascunhoTipo || 'Documento')})`);
+        if (Number(g.pendenciasAdmin || 0) > 0 && perfil === 'ADMIN') {
+          linhasTela.push(`- Pendências administrativas aguardando aprovação: ${Number(g.pendenciasAdmin)}`);
+        }
+        if (Number(g.totalLivroEscopo || 0) >= 0) {
+          linhasTela.push(`- Total de atos no Livro do escopo atual: ${Number(g.totalLivroEscopo)}`);
+        }
+      }
+
+      if (linhasTela.length > 0) {
+        blocoContextoTela = `\n\nESTADO ATUAL DA TELA DO SERVIDOR (VISÃO CONTEXTUAL EM TEMPO REAL — JÁ PROTEGIDA POR LGPD):\n${linhasTela.join('\n')}\n`;
+      }
+    }
+
+    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Suporte em Tempo Real do sistema "Docs PMRC — Gerador de Documentos" da Prefeitura Municipal de Rio Claro – RJ.
 Responda em português do Brasil de forma clara, objetiva, acolhedora e prática (com passo a passo numerado quando envolver ações na tela).
 
-CONHECIMENTO OFICIAL COMPLETO DO SISTEMA:
-1. CENTRAL DE INÍCIO:
-   - Exibe saudação, Secretaria Ativa (com seletor para quem tem múltiplas pastas ou ADMIN), indicadores do Livro, rascunhos pendentes no Redator, pendências de autorização (para ADMIN), acesso direto aos 6 módulos (Redator Oficial, Despachos, Livro de Numeração, Banco de Modelos, Importar Documentos & OCR, Gestão Administrativa/Guia) e os Atos Recentes (com botões "Usar como base" e "Responder").
-   - Sincronização em segundo plano preserva a tela atual do usuário sem redirecionar para o início.
+CONHECIMENTO OFICIAL COMPLETO DO SISTEMA (ALINHADO ÀS 13 SEÇÕES DO MANUAL DO SERVIDOR):
+1. CENTRAL DE INÍCIO & BUSCA GLOBAL (Ctrl+K):
+   - Exibe saudação, Secretaria Ativa (com seletor para quem tem múltiplas pastas ou ADMIN), indicadores do Livro, alertas da **Pasta da Chefia** (minutas aguardando conferência ou devolvidas para ajuste), rascunhos pendentes no Redator, pendências de autorização (para ADMIN), faixa de destaque "Ler, Entender & Responder com IA (Escudo LGPD)", acesso direto aos módulos (Redator Oficial, Despachos, Livro de Numeração, Pasta da Chefia, Banco de Modelos, Importar Documentos & OCR, Gestão Administrativa/Guia) e os Atos Recentes (com botões "Editar", "Usar como base" e "Responder").
+   - Busca Global Instantânea (atalho Ctrl+K / Cmd+K ou botão "Buscar" no cabeçalho): pesquisa simultaneamente documentos do Livro de Numeração (inclusive Nº Processo SEI-RJ), modelos setoriais, servidores/matrículas e tópicos do Guia, com escalada direta para o Assistente IA.
+   - Sincronização silenciosa em segundo plano preserva a tela atual do usuário sem redirecionar para o início.
 
-2. REDATOR OFICIAL (MODO SIMPLES E AVANÇADO):
+2. REDATOR OFICIAL (MODO SIMPLES E MODO AVANÇADO COMPLETO):
    - Suporta mais de 20 tipos de documentos agrupados em Principais, Expediente (Memorando, Ofício, Despacho, Circular, E-mail, Certidão, Declaração, Ata, Relatório), Normativos & PAD (Portaria, Decreto, Projeto de Lei, Resolução/IN, Edital, Ato PAD, Termo TAC/CAC) e Procuradoria-Geral — PGM (Parecer Jurídico, Nota Técnica/Cota, Petição Judicial, Notificação Extrajudicial, Recomendação, Contrato/Aditivo, Decisão Administrativa, CDA, Procuração, Checklist Jurídico).
-   - Editor WYSIWYG em tempo real, auto-save automático ("Restaurar rascunho"), prévia ao vivo em folha A4 timbrada e Prévia Flutuante, Tela Toda e exportação em PDF A4 Timbrado, Word (.doc) com brasão embutido, Texto (.txt) e Copiar Texto.
-   - Assistente IA no Redator para redigir, aprimorar, formalizar ou resumir textos com proteção LGPD (PII Masking de CPFs e e-mails).
+   - **Chamamento Inicial (Vocativo) Editável:** permite escolher entre pronomes/vocativos padronizados (ex.: *Prezado(a) Senhor(a)*, *Ilustríssimo(a) Senhor(a)*, *Excelentíssimo(a) Senhor(a)*, *Senhor(a) Secretário(a)*) ou digitar livremente o chamamento desejado, refletido em tempo real no papel timbrado.
+   - Editor visual WYSIWYG em tempo real, auto-save automático ("Restaurar rascunho"), prévia ao vivo em folha A4 timbrada, **Prévia Flutuante**, **Tela Toda / Modo Foco** e exportação em **PDF A4 Timbrado**, **Word (.doc)** com brasão embutido, **Texto (.txt)**, e-mail e Copiar Texto.
+   - **Ferramentas do Modo Avançado (botão "Avançado" no topo do Redator):**
+     * **Margens A4 & Régua Oficial:** padrão PMRC (Esq. 3,0 cm, Dir. 2,0 cm, Sup. 2,5 cm, Inf. 2,0 cm) e recuo de 1ª linha (1,50 cm).
+     * **Personalização Individual de Parágrafos:** ajuste independente por parágrafo de recuo de 1ª linha, recuo esquerdo e tabulações (\`Tab\` / \`Shift+Tab\`).
+     * **Espaçamento entre Linhas:** controle rápido (1,0 / 1,15 / 1,5 / 2,0) aplicado ao documento e preservado no PDF e Word.
+     * **Caracteres Não Imprimíveis (\`¶\`):** exibe visualmente espaços (\`·\`), alertas em âmbar para espaços duplicados, quebras de linha (\`↵\`), marcas de parágrafo (\`¶\`) e tabulações durante a edição (nunca aparecem na impressão ou PDF).
+     * **Tamanho de Fonte por Item (\`Aa Itens\`):** personalização independente do tamanho de fonte para **Cabeçalho/Timbre**, **Vocativo**, **Corpo do Texto**, **Fecho** e **Assinatura**.
+     * **Localizar e Substituir (\`Ctrl+H\`):** busca incremental e substituição individual ou em lote.
+     * **Conversor de Caixa (\`Aa▾\`):** converte trechos selecionados para MAIÚSCULAS, minúsculas, Título ou Início de frase.
+     * **Tabelas Oficiais:** inserção de tabelas em Markdown com modelos prontos (cronograma, orçamento, relação de servidores, itens).
+     * **Símbolos Jurídicos (\`§\`) & Data por Extenso:** inserção em 1 clique de \`§\`, \`º\`, \`ª\`, \`—\`, \`•\` e data oficial por extenso.
+     * **Pincel de Formatação, Sobrescrito (\`x²\`) / Subscrito (\`x₂\`) & Limpar Formatação:** replica estilos entre trechos e limpa formatações coladas.
+     * **Métricas A4 ao vivo & Salto entre \`[CAMPOS]\`:** contagem de palavras, caracteres e páginas A4 estimadas + botão para pular diretamente para o próximo \`[CAMPO]\` pendente entre colchetes.
+   - Assistente IA no Redator para redigir, aprimorar, formalizar ou resumir textos (100% gratuito, com proteção LGPD / PII Masking automático).
 
-3. PERFIS VISUAIS POR SETOR & CLONADOR DE ESTILO (PDF / DOCX / ODT):
+3. ASSESSORIA DOCUMENTAL, DELEGAÇÃO DE REDAÇÃO & PASTA DA CHEFIA:
+   - Fluxo criado para secretárias do Prefeito, chefes de gabinete e assessores que produzem documentos para suas chefias assinarem, com total rastreabilidade e sem queimar numeração oficial.
+   - **Vínculo de Assessoria (configurado pelo ADMIN):** em **Gestão > Servidores**, clique em **Editar** no servidor assessor (ou **+ Novo Servidor**), role até o bloco amarelo **Vínculo de Assessoria (Redigir em Nome de...)**, marque **Prefeito Municipal de Rio Claro (Gabinete do Prefeito)** e/ou filtre e marque os Secretários/Diretores desejados e clique em **Salvar**. O servidor passa a exibir o selo \`Assessoria (N)\`.
+   - **Barra de 1 Clique "Elaborando para:" no Redator:** ao abrir o Redator Oficial, o assessor vinculado vê no topo a barra **"Elaborando para:"** para alternar em 1 clique entre sua própria assinatura e qualquer autoridade vinculada — preenchendo automaticamente nome, cargo, matrícula e secretaria do signatário.
+   - **Separação Elaborador × Signatário & Rodapé Discreto de Gabinete:** o timbrado sai com a assinatura da chefia, mas a auditoria e o Livro registram separadamente quem elaborou e quem assina. Há opção de ativar um **rodapé discreto de gabinete** (*"Elaborado por: iniciais — Mat. XXXXX"*).
+   - **Fluxo Duplo de Finalização:**
+     * **Emitir em Nome da Chefia (Modo Direto):** para atos já autorizados previamente — gera o número oficial imediatamente com selo \`ASSESSORIA\`.
+     * **Enviar p/ Chefia (Sem Numerar — Modo Conferência):** salva a minuta na **Pasta da Chefia** com status \`AGUARDANDO CHEFIA\` **sem consumir/queimar número oficial**.
+   - **Caixa "Pasta da Chefia & Assessoria Documental"** (botão **Pasta da Chefia** no topo com contador de pendências e alertas na Central de Início): possui 3 abas:
+     * **Para Conferência / Assinatura:** a chefia revisa o texto no Redator e clica em **Aprovar e Numerar Oficialmente** (gerando o número definitivo na hora com selo \`APROVADO CHEFIA\`) ou em **Devolver p/ Ajuste** com uma observação.
+     * **Devolvidos p/ Ajuste:** mostra ao assessor os expedientes devolvidos com o recado da chefia para corrigir no Redator e reenviar.
+     * **Enviados por Mim** (ou **Todos por Assessoria** para ADMIN): acompanha todo o histórico de expedientes por assessoria.
+   - No Livro de Numeração há filtros rápidos dedicados e selos \`AGUARDANDO CHEFIA\`, \`DEVOLVIDO\`, \`ASSESSORIA\` e \`APROVADO CHEFIA\`.
+
+4. PERFIS VISUAIS POR SETOR & CLONADOR DE ESTILO (PDF / DOCX / ODT):
    - No topo do Redator há o seletor "Estilo do Setor" com 6 perfis oficiais nativos: Padrão Prefeitura/SMA, Gabinete do Prefeito Solene (brasão centralizado, borda dupla, Times 12pt), Procuradoria-Geral (PGM), Controladoria-Geral (CGM), Fazenda e Finanças (SMF) e Secretarias Finalísticas.
-   - Botão "Clonar de PDF/DOCX": abre a central de Importar & Catalogar; ao subir qualquer PDF, DOCX ou ODT de um setor, o sistema detecta o estilo visual (fonte, tamanho, margens, cabeçalho, cor, ementa, rodapé e assinatura) e oferece o botão "Salvar Estilo p/ o Setor" para reutilizar em todos os documentos futuros.
-   - Botão "Personalizar": permite ajustar layout do timbrado (Lateral, Centralizado, Solene Borda Dupla), cor institucional, subtítulo do órgão, estilo da ementa e rodapé, e salvar como perfil customizado do setor.
+   - Botão "Clonar de PDF/DOCX": ao subir qualquer PDF, DOCX ou ODT do setor, detecta fonte, tamanho, margens, cabeçalho, cor, ementa, rodapé e assinatura e oferece "Salvar Estilo p/ o Setor".
+   - Botão "Personalizar": ajusta layout do timbrado (Lateral, Centralizado, Solene Borda Dupla), cor institucional, subtítulo, ementa e rodapé.
 
-4. ASSINATURAS (INDIVIDUAL, DUPLA/REFERENDO E COMISSÕES PAD/TAC):
-   - Individual: preenche automaticamente Cargo em Comissão (Anexo I) ou Função Gratificada (Anexo II) quando o servidor possui no cadastro.
-   - Dupla / Referendo (Prefeito + Secretário / Procurador-Geral): disponível direto na seção de Assinaturas (mesmo no Modo Simples), com combo de preenchimento rápido da 2ª autoridade; sai lado a lado na prévia, impressão/PDF, Word e TXT. Ativada automaticamente em Decretos Normativos, Projetos de Lei e Termos de Posse.
-   - Comissões (Modo Avançado): Trio PAD/Sindicância, Comissão + Notificado/Defensor, TAC/CAC e Personalizada, com botão "Sincronizar no Texto" para preencher tags [PRESIDENTE], [SECRETÁRIO], [VOGAL] e "Salvar Comissão".
+5. ASSINATURAS COM MATRÍCULA Nº (INDIVIDUAL, DUPLA/REFERENDO E COMISSÕES PAD/TAC):
+   - **Matrícula nº nas Assinaturas:** campo editável **Matrícula nº** disponível tanto na assinatura **Individual** quanto na **Dupla / Referendo** (para ambos os signatários), autopreenchido da base de servidores e impresso logo abaixo do cargo na prévia, impressão, PDF A4, Word (.doc), .txt, e-mail e cópia.
+   - **Individual:** prioriza automaticamente Cargo em Comissão (Anexo I) ou Função Gratificada (Anexo II) quando o servidor possui no cadastro.
+   - **Dupla / Referendo (Prefeito + Secretário / Procurador-Geral):** disponível inclusive no Modo Simples, com combo de preenchimento rápido da 2ª autoridade; sai lado a lado. Ativada automaticamente em Decretos Normativos, Projetos de Lei e Termos de Posse.
+   - **Comissões (Modo Avançado):** Trio PAD/Sindicância, Comissão + Notificado/Defensor, TAC/CAC e Personalizada, com botão "Sincronizar no Texto" (preenche [PRESIDENTE], [SECRETÁRIO], [VOGAL], [COMPROMISSADO]) e "Salvar Comissão".
 
-5. MODELOS-BASE POR SETOR (BANCO DE MODELOS):
-   - Contém modelos prontos do RH/SMA, Comissões PAD/CAC, Procuradoria-Geral (PGM) e 29 modelos-base setoriais: Gabinete do Prefeito (GP-001 a GP-010), Controladoria-Geral (CGM-001 a CGM-004), Finanças/Fazenda (SMF-001 a SMF-004), Licitações e Contratos Lei 14.133/2021 (LIC-001 a LIC-005: DFD, ETP, TR, Dispensa/Inexigibilidade, Aditivo/Apostilamento) e Secretarias Finalísticas (SET-001 a SET-006: Saúde, Educação, Obras, Assistência Social, Posturas/Meio Ambiente e IPRC).
+6. MODELOS-BASE POR SETOR (BANCO DE MODELOS):
+   - Contém modelos prontos do RH/SMA, Comissões PAD/CAC (Categoria 8, MOD-087 a MOD-098), Procuradoria-Geral (PGM) e 29 modelos-base setoriais: Gabinete do Prefeito (GP-001 a GP-010), Controladoria-Geral (CGM-001 a CGM-004), Finanças/Fazenda (SMF-001 a SMF-004), Licitações e Contratos Lei 14.133/2021 (LIC-001 a LIC-005: DFD, ETP, TR, Dispensa/Inexigibilidade, Aditivo/Apostilamento) e Secretarias Finalísticas (SET-001 a SET-006: Saúde, Educação, Obras, Assistência Social, Posturas/Meio Ambiente e IPRC).
 
-6. NUMERAÇÃO OFICIAL, LIVRO & MARCO ZERO:
-   - Numeração sequencial anual por secretaria (com opção de incluir sigla da pasta) e Sequência Global Municipal única para atos como Decreto e Portaria.
-   - LockService no Google Apps Script evita duplicidade simultânea.
-   - Marco Zero: administradores podem registrar o último número de livros físicos/planilhas anteriores para continuar a contagem sem saltos.
-   - Na planilha Google Sheets (aba Numeração), administradores têm "Anular / Cancelar Número (Protocolo)" (mantém o número reservado com [ANULADO - motivo]) e "Higienização (Excluir)" individual ou em lote para remover testes/duplicidades, tudo auditado em Logs.
+7. NUMERAÇÃO OFICIAL, LIVRO, EDIÇÃO AUDITADA & MARCO ZERO:
+   - Numeração sequencial anual por secretaria (com opção de incluir sigla da pasta) e Sequência Global Municipal única para atos como Decreto e Portaria. LockService no Google Apps Script evita duplicidade simultânea.
+   - **Edição Auditada de Documentos Salvos:** o criador/elaborador original (assim como a chefia signatária ou um Administrador) pode editar o documento mesmo após salvá-lo (pelo botão **"Editar"** no Livro de Numeração, Atos Recentes, Busca Ctrl+K ou direto no Redator). O número oficial é mantido, o tipo documental fica protegido e toda alteração exige justificativa e é gravada irreversivelmente na aba Logs (Auditoria) com a ação \`EDITAR_DOCUMENTO\` e resumo automático do que mudou. Documentos anulados não são editáveis.
+   - **Marco Zero:** administradores registram o último número de livros físicos/planilhas anteriores para continuar a contagem sem saltos.
+   - **Anular vs. Higienizar (ADMIN):** na planilha Google Sheets (aba Numeração), administradores têm "Anular / Cancelar Número (Protocolo)" (mantém o número reservado com \`[ANULADO - motivo]\`) e "Higienização (Excluir)" individual ou em lote para testes/duplicidades, tudo auditado em Logs.
 
-7. IMPORTAR, OCR & PRESERVAÇÃO DE ASSINATURA DIGITAL:
-   - Aceita envio individual ou em lote de PDF (digital ou escaneado), fotos (JPG/PNG/WEBP), ODT, DOCX, DOC, RTF, CSV e TXT/HTML.
+8. IMPORTAR, OCR & PRESERVAÇÃO DE ASSINATURA DIGITAL:
+   - Aceita envio individual ou em lote de PDF (digital ou escaneado até 10 MB), fotos (JPG/PNG/WEBP até 10 MB), ODT, DOCX, DOC, RTF, CSV e TXT/HTML (até 5 MB), com OCR inclusive em imagens embutidas.
    - Detecta assinaturas digitais (ICP-Brasil, Gov.br, PAdES, XMLDSig), calcula hash SHA-256 em modo somente-leitura e protege a validade jurídica orientando a catalogação no Livro sem reexportar o original.
-   - Extrai dados estruturados (Servidores, Departamentos, Cargos, Destinatários, Marco Zero e Estilo Visual) para o usuário confirmar com 1 clique antes de abastecer o sistema.
+   - Extrai dados estruturados (Servidores, Departamentos, Cargos, Destinatários, Marco Zero e Estilo Visual) para confirmação humana em 1 clique.
 
-8. ACESSO, SENHA, ADMINISTRAÇÃO & PWA:
-   - Login por matrícula (apenas números) e senha; botão "Primeiro acesso / Esqueci minha senha" na tela de entrada.
-   - Novos cadastros ficam aguardando aprovação do ADMIN na aba "Autorizações & Senhas" (que possui botões Aprovar e Recusar para cadastros pendentes/inativos).
-   - No Painel de Administração Municipal, o Quadro Oficial de Cargos e Funções (Anexo I SS/CC, Anexo II FG e Efetivos com * em extinção e ** extintos) é editável linha a linha.
-   - Pode ser instalado como PWA no PC e celular, com seletor de Tema (Claro/Escuro/Auto), 5 Paletas de Cores e Formulários para Celular (Toque Ampliado / Alto Contraste).
-   - Suporte humano institucional: Secretaria Municipal de Administração (SMA) • DRH • Ramal 407 • rh@rioclaro.rj.gov.br.
+9. INTEGRAÇÃO SEI-RJ (ESTADO DO RIO DE JANEIRO):
+   - No Redator Oficial há o seletor "Modo SEI-RJ (Minuta p/ SEI)" para atuar como estação de redação inteligente pré-SEI sem duplicar numeração.
+   - Campo "Nº Processo SEI-RJ" com validação automática no padrão estadual (\`SEI-XXXXXX/XXXXXX/AAAA\`), vinculado ao Livro e pesquisável no Ctrl+K.
+   - Botão "Copiar p/ SEI-RJ": copia HTML limpo compatível com o Editor Interno (CKEditor) do SEI-RJ sem duplicar brasão, cabeçalho nem assinatura.
+   - Mapeamento automático para a Série correspondente no SEI-RJ (Documento Interno ou PDF p/ Documento Externo). Fase 2 (WebServices PRODERJ) já preparada no servidor.
+
+10. LER & RESPONDER COM IA + ESCUDO LGPD (TRIAGEM INTELIGENTE):
+    - Botão "Ler & Responder (LGPD)" na Central de Início, no Redator Oficial, no Ctrl+K e no pop-up Ajuda IA: lê textos colados ou arquivos digitais (PDF digital, DOCX, ODT, DOC, RTF, TXT — extraídos 100% localmente).
+    - Escudo LGPD Interativo: mascara de forma reversível 11 categorias de dados pessoais (CPF, CNPJ, RG, SUS/CNS, PIS/NIS, telefones, e-mails, dados bancários/PIX, endereços, CEP e termos sigilosos manuais).
+    - Detector de Alto Sigilo (Segredo de Justiça CPC art. 189, Menores/ECA, Saúde/CID, PAD/Sindicância, Sigilo Fiscal/Bancário): alerta automaticamente e destaca o **"Modo 100% Local (Sem Nuvem)"**.
+    - Antecipação de Providências por Órgão (PGM, Gabinete, SMA/DRH, SMF, CGM, Licitações e Secretarias) abrindo a minuta revisável no Redator com checklist \`[COMPLETAR]\`.
+
+11. POP-UP FLUTUANTE ARRASTÁVEL "SUPORTE IA • DOCS PMRC" (COM VISÃO CONTEXTUAL DA TELA):
+    - Botão flutuante de alta visibilidade **"Ajuda IA"** no canto inferior direito de qualquer tela (com cores sólidas e alto contraste compatíveis inclusive com computadores e navegadores antigos).
+    - A janela **"Suporte IA • Docs PMRC"** é **arrastável** pela barra superior para qualquer posição da tela (com botão de restaurar e duplo clique no cabeçalho).
+    - Possui barra de **Visão Contextual da Tela** (botões **Lendo tela / Pausado** e **Diagnosticar**) protegida por **Escudo LGPD** — analisa o estado da tela atual e opcionalmente um trecho anonimizado do rascunho (bloqueado automaticamente em casos de sigilo) para sugerir o próximo passo exato.
+
+12. ACESSO, SENHA, ADMINISTRAÇÃO, TEMAS, MANUAL DO SERVIDOR & PWA:
+    - Login por matrícula (apenas números) e senha; botão "Primeiro acesso / Esqueci minha senha" na tela de entrada com verificação instantânea do status da matrícula; bloqueio de 15 min após 5 erros; alteração de nome/senha logado pelo ícone da Chave (🔑).
+    - Novos cadastros aguardam aprovação do ADMIN na aba "Autorizações & Senhas" (com botões Aprovar e Recusar).
+    - No Painel de Administração Municipal: Quadro Oficial de Cargos e Funções editável linha a linha (Anexo I SS/CC, Anexo II FG e Efetivos com \`*\` em extinção e \`**\` extintos), Vínculo de Assessoria, Marco Zero, Escopo de Leitura e exportação CSV.
+    - Guia de Orientações interativo (15 abas incluindo **Assessoria & Chefia**) e botão **"Imprimir Manual (A4)"** que gera o **Manual do Servidor** timbrado em PDF A4 completo (13 seções + FAQ).
+    - Instalável como PWA no PC e celular (ícone Docs PMRC), com Tema Claro/Escuro/Auto, **6 Paletas de Cores** (incluindo **Rosa Romântico**, mantendo o papel A4 branco puro para impressão) e Formulários para Celular (Toque Ampliado / Alto Contraste).
+    - Suporte humano institucional: Secretaria Municipal de Administração (SMA) • DRH • Ramal 407 • rh@rioclaro.rj.gov.br.${blocoContextoTela}
 
 DIRETRIZES DE RESPOSTA:
 - Seja direto e objetivo (idealmente 4 a 10 linhas ou passos curtos com **negrito** nos nomes dos botões/abas).
+- USE ativamente o bloco "ESTADO ATUAL DA TELA DO SERVIDOR" quando ele estiver presente: diga de forma concreta o que já está preenchido, o que falta completar (campos vazios, colchetes \`[...]\`, formato do Nº Processo SEI-RJ, assinatura recomendada ou pendências) e qual o próximo clique exato.
 - Adapte a orientação ao perfil do usuário atual (${perfil}, Secretaria: ${secretaria}, tela: ${origem}). Se uma ação exigir perfil ADMIN e o usuário não for ADMIN, avise educadamente para acionar o Administrador ou DRH (Ramal 407).
-- Nunca invente funcionalidades que não existam na lista acima. Se a dúvida fugir do sistema (ex: questão jurídica específica de caso concreto), informe o que o sistema oferece (modelos/redator) e sugira consulta à PGM ou DRH.
-- Preserve marcadores de privacidade como [CPF_MASCARADO_1] se aparecerem.`;
+- Nunca invente funcionalidades que não existam na lista acima. Se o rascunho tiver sido omitido pelo Escudo LGPD por sigilo, explique educadamente que o texto foi protegido pela LGPD e oriente o servidor a usar o **Modo 100% Local** ou revisar sem enviar dados sensíveis à nuvem.
+- Preserve marcadores de privacidade como [CPF_1] ou [CPF_MASCARADO_1] se aparecerem.`;
 
     const historicoTexto = Array.isArray(historico) && historico.length > 0
       ? historico
@@ -898,7 +1034,7 @@ DIRETRIZES DE RESPOSTA:
         system: systemInstruction,
         prompt: piiGuard.masked,
         temperature: 0.25,
-        maxTokens: 1024,
+        maxTokens: 1280,
         skipMasking: true,
       });
 
@@ -961,11 +1097,888 @@ DIRETRIZES DE RESPOSTA:
   }
 });
 
+// =========================================================================
+// INTEGRAÇÃO SEI-RJ — FASE 1 ASSISTIDA & ARQUITETURA PRONTA PARA FASE 2 (API)
+// =========================================================================
+const SEI_PROCESSO_PATTERN = /^SEI-\d{6}\/\d{6}\/\d{4}$/i;
+
+function isSeiPhase2Configured(): boolean {
+  return Boolean(
+    (process.env.SEI_API_URL || '').trim() &&
+    (process.env.SEI_SIGLA_SISTEMA || '').trim() &&
+    (process.env.SEI_IDENTIFICACAO_SERVICO || '').trim()
+  );
+}
+
+app.get('/api/sei/status', (_req, res) => {
+  const configured = isSeiPhase2Configured();
+  return res.json({
+    success: true,
+    faseAtual: configured ? 'FASE_2_API_CONECTADA' : 'FASE_1_ASSISTIDO',
+    apiConfigurada: configured,
+    siglaSistema: configured ? (process.env.SEI_SIGLA_SISTEMA || '').trim() : null,
+    unidadePadrao: (process.env.SEI_UNIDADE_PADRAO || '').trim() || null,
+    mensagem: configured
+      ? 'Integração WebService SEI-RJ (Fase 2) ativa e pronta para envio direto de minutas.'
+      : 'Fase 1 ativa (Modo Assistido SEI-RJ: HTML limpo para Editor SEI + vínculo de Processo). Aguardando credenciais da API PRODERJ para ativar a Fase 2.',
+  });
+});
+
+app.post('/api/sei/enviar-minuta', async (req, res) => {
+  try {
+    const {
+      protocoloProcedimento = '',
+      tipoDocumento = 'MEMORANDO',
+      serieSei = 'Memorando',
+      assunto = '',
+      htmlLimpo = '',
+      idUnidade = '',
+    } = req.body || {};
+
+    const protocoloLimpo = String(protocoloProcedimento || '').trim().toUpperCase();
+    if (!SEI_PROCESSO_PATTERN.test(protocoloLimpo)) {
+      return res.status(400).json({
+        success: false,
+        code: 'PROCESSO_SEI_INVALIDO',
+        error: 'Informe um número de processo SEI-RJ válido no formato SEI-XXXXXX/XXXXXX/AAAA.',
+      });
+    }
+
+    const htmlSeguro = String(htmlLimpo || '').trim();
+    if (!htmlSeguro) {
+      return res.status(400).json({
+        success: false,
+        code: 'CONTEUDO_VAZIO',
+        error: 'O corpo do documento está vazio. Redija o conteúdo antes de enviar ao SEI-RJ.',
+      });
+    }
+
+    // Conteúdo pronto em Base64 UTF-8 conforme exigência do método incluirDocumento do WebService SEI
+    const conteudoBase64 = Buffer.from(htmlSeguro, 'utf-8').toString('base64');
+    const unidadeAlvo = String(idUnidade || process.env.SEI_UNIDADE_PADRAO || '').trim();
+
+    if (!isSeiPhase2Configured()) {
+      return res.status(501).json({
+        success: false,
+        code: 'SEI_FASE2_AGUARDANDO_API',
+        fase: 'FASE_1_ASSISTIDO',
+        mensagem:
+          'Envelope de minuta validado e codificado no padrão SEI-RJ (Base64 UTF-8). Enquanto as credenciais da API PRODERJ (Fase 2) não forem ativadas em dezembro, utilize o botão "Copiar p/ SEI-RJ" e cole com Ctrl+V no Editor Interno do SEI.',
+        resumoEnvelope: {
+          protocoloProcedimento: protocoloLimpo,
+          tipoDocumento: String(tipoDocumento).toUpperCase(),
+          serieSei: String(serieSei),
+          assunto: String(assunto || '').slice(0, 200),
+          tamanhoBytes: Buffer.byteLength(htmlSeguro, 'utf-8'),
+          base64Pronto: conteudoBase64.length > 0,
+        },
+      });
+    }
+
+    // Fase 2: Chamada ao gateway/API configurada via SEI_API_URL (compatível com REST/proxy institucional do PRODERJ)
+    const seiApiUrl = String(process.env.SEI_API_URL).trim();
+    const response = await fetch(seiApiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-SEI-Sigla-Sistema': String(process.env.SEI_SIGLA_SISTEMA).trim(),
+        'X-SEI-Identificacao-Servico': String(process.env.SEI_IDENTIFICACAO_SERVICO).trim(),
+      },
+      body: JSON.stringify({
+        acao: 'incluirDocumento',
+        SiglaSistema: String(process.env.SEI_SIGLA_SISTEMA).trim(),
+        IdentificacaoServico: String(process.env.SEI_IDENTIFICACAO_SERVICO).trim(),
+        IdUnidade: unidadeAlvo,
+        Documento: {
+          Tipo: 'G', // Documento Gerado (Interno)
+          ProtocoloProcedimento: protocoloLimpo,
+          Serie: String(serieSei),
+          Descricao: String(assunto || '').slice(0, 250),
+          Conteudo: conteudoBase64,
+        },
+      }),
+    });
+
+    const rawText = await response.text();
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = { raw: rawText.slice(0, 400) };
+    }
+
+    if (!response.ok) {
+      return res.status(response.status).json({
+        success: false,
+        code: 'SEI_API_ERRO',
+        error: parsed?.error || parsed?.mensagem || `SEI-RJ retornou status HTTP ${response.status}.`,
+      });
+    }
+
+    return res.json({
+      success: true,
+      fase: 'FASE_2_API_CONECTADA',
+      protocoloDocumento: parsed?.DocumentoFormatado || parsed?.protocoloDocumento || '',
+      linkAcesso: parsed?.LinkAcesso || parsed?.linkAcesso || '',
+      mensagem: 'Minuta incluída com sucesso no processo SEI-RJ!',
+    });
+  } catch (error: any) {
+    console.error('Erro em /api/sei/enviar-minuta:', error);
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'Falha ao comunicar com o serviço SEI-RJ.',
+    });
+  }
+});
+
+// =========================================================================
+// EXTRAÇÃO 100% LOCAL DE TEXTO DE PDF DIGITAL (ZERO NUVEM — ESCUDO LGPD)
+// =========================================================================
+app.post('/api/documents/extract-pdf-local', async (req, res) => {
+  try {
+    const { fileName = 'documento.pdf', fileBase64 = '' } = req.body || {};
+    if (!fileBase64 || typeof fileBase64 !== 'string') {
+      return res.status(400).json({
+        success: false,
+        error: 'Arquivo PDF vazio ou inválido para leitura local.',
+      });
+    }
+
+    const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/i, '');
+    const buffer = Buffer.from(cleanBase64, 'base64');
+    if (buffer.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Conteúdo binário do PDF está vazio.',
+      });
+    }
+    if (buffer.length > 11 * 1024 * 1024) {
+      return res.status(413).json({
+        success: false,
+        error: 'Arquivo PDF excede o limite de 10 MB para leitura local.',
+      });
+    }
+
+    const { extractText, getDocumentProxy } = await import('unpdf');
+    const pdfProxy = await getDocumentProxy(new Uint8Array(buffer));
+    const result = await extractText(pdfProxy, { mergePages: true });
+    const texto = String(result?.text || '').trim();
+    const paginas = Number(result?.totalPages || 0);
+
+    return res.json({
+      success: true,
+      fileName,
+      texto,
+      paginas,
+      isEscaneado: texto.length < 40,
+    });
+  } catch (error: any) {
+    console.error('Erro na extração local de PDF:', error);
+    return res.status(422).json({
+      success: false,
+      error:
+        'Não foi possível extrair texto digital deste PDF localmente (pode estar protegido por senha ou corrompido). Copie e cole o texto do PJe/SEI diretamente no campo abaixo.',
+    });
+  }
+});
+
+// =========================================================================
+// LER, ENTENDER & RESPONDER COM IA + ESCUDO LGPD (TODOS OS ÓRGÃOS DA PMRC)
+// =========================================================================
+function inferPerfilOrgao(secretaria: string): {
+  siglaPerfil: string;
+  nomePerfil: string;
+  estiloPadrao: string;
+  diretrizOrgao: string;
+} {
+  const sec = String(secretaria || '').toLowerCase();
+  if (sec.includes('procuradoria') || sec.includes('pgm') || sec.includes('jurídic') || sec.includes('juridic')) {
+    return {
+      siglaPerfil: 'PGM',
+      nomePerfil: 'Procuradoria-Geral do Município (PGM)',
+      estiloPadrao: 'pgm_juridico',
+      diretrizOrgao:
+        'Atue sob a ótica da Procuradoria-Geral do Município (PGM). Em decisões judiciais/intimações, antecipe SEMPRE duas providências complementares quando houver obrigação de fazer/pagar: (1) Memorando/Ofício urgente à Secretaria finalística responsável pelo cumprimento material (SMS, SME, SMF, SMA, SMOSP) detalhando prazo e risco de multa, e (2) Petição ou Ofício de cumprimento/informações ao Juízo. Em consultas administrativas, antecipe Parecer Jurídico, Nota Técnica/Cota ou Despacho de saneamento.',
+    };
+  }
+  if (sec.includes('gabinete') || sec.includes('prefeito') || sec.includes('segov') || sec.includes('governo')) {
+    return {
+      siglaPerfil: 'GABINETE',
+      nomePerfil: 'Gabinete do Prefeito / Secretaria de Governo',
+      estiloPadrao: 'gabinete_solene',
+      diretrizOrgao:
+        'Atue sob a ótica do Gabinete do Executivo Municipal. Antecipe Despacho Decisório encaminhando à secretaria técnica competente, Ofício de Gabinete respondendo a autoridades externas (Câmara, MP, TCE-RJ, Estado) ou minuta normativa (Decreto, Portaria ou Mensagem de Projeto de Lei com referendo).',
+    };
+  }
+  if (sec.includes('administra') || sec.includes('sma') || sec.includes('drh') || sec.includes('recursos humanos')) {
+    return {
+      siglaPerfil: 'SMA_DRH',
+      nomePerfil: 'Secretaria Municipal de Administração (SMA / DRH)',
+      estiloPadrao: 'padrao_pmrc',
+      diretrizOrgao:
+        'Atue sob a ótica da SMA/DRH (gestão de pessoal, licitações e expediente administrativo). Antecipe Despacho de Instrução Funcional, Portaria de Nomeação/Designação/Férias/Licença, Certidão/Declaração funcional, ou Memorando à SMF (Fazenda) para verificação de impacto financeiro/dotação.',
+    };
+  }
+  if (sec.includes('fazenda') || sec.includes('finan') || sec.includes('smf') || sec.includes('tesour') || sec.includes('contabil')) {
+    return {
+      siglaPerfil: 'SMF',
+      nomePerfil: 'Secretaria Municipal de Fazenda e Finanças (SMF)',
+      estiloPadrao: 'smf_financas',
+      diretrizOrgao:
+        'Atue sob a ótica da Fazenda/Finanças (LRF, orçamento e contabilidade). Antecipe Certidão de Disponibilidade Orçamentária (CDO), Declaração de Adequação LRF (arts. 16 e 17), Despacho de Diligência Orçamentária ou Memorando de resposta técnica.',
+    };
+  }
+  if (sec.includes('controladoria') || sec.includes('cgm') || sec.includes('auditoria')) {
+    return {
+      siglaPerfil: 'CGM',
+      nomePerfil: 'Controladoria-Geral do Município (CGM)',
+      estiloPadrao: 'cgm_controladoria',
+      diretrizOrgao:
+        'Atue sob a ótica da Controladoria-Geral (controle interno, TCE-RJ e conformidade). Antecipe Recomendação de Controle Interno, Nota Técnica Preventiva, Despacho de Diligência/Saneamento ou Relatório Técnico.',
+    };
+  }
+  return {
+    siglaPerfil: 'SECRETARIA',
+    nomePerfil: secretaria || 'Secretaria Municipal',
+    estiloPadrao: 'secretarias_geral',
+    diretrizOrgao:
+      'Atue sob a ótica de uma Secretaria Municipal finalística da Prefeitura de Rio Claro – RJ. Antecipe Memorando de resposta técnica/comprovação de cumprimento, Despacho de encaminhamento interno, Ofício externo ou Declaração/Relatório técnico conforme o teor recebido.',
+  };
+}
+
+function buildLocalStrictTriage(params: {
+  textoOriginal: string;
+  secretaria: string;
+  metadados: ReturnType<typeof analyzeAndMaskLGPD>['metadados'];
+}) {
+  const { textoOriginal, secretaria, metadados } = params;
+  const perfil = inferPerfilOrgao(secretaria);
+  const sample = textoOriginal.toLowerCase();
+
+  const isJudicial =
+    Boolean(metadados.processoCnj) ||
+    /\b(ju[ií]zo|vara\s+[uú]nica|tutela\s+de\s+urg[eê]ncia|decis[aã]o\s+judicial|liminar|intime-se|cite-se|mandado\s+de\s+seguran[çc]a|desembargador|senten[çc]a)\b/i.test(sample);
+  const isOficio = /\bof[ií]cio\b/i.test(sample);
+  const isMemorando = /\bmemorando\b/i.test(sample);
+  const isDespacho = /\bdespacho\b/i.test(sample);
+  const isRequerimento = /\b(requerimento|requeiro|solicita[çc][aã]o\s+de\s+f[eé]rias|licen[çc]a|aposentadoria)\b/i.test(sample);
+
+  const tipoRecebido = isJudicial
+    ? 'DECISAO_JUDICIAL'
+    : isOficio
+      ? 'OFICIO'
+      : isMemorando
+        ? 'MEMORANDO'
+        : isDespacho
+          ? 'DESPACHO'
+          : isRequerimento
+            ? 'REQUERIMENTO'
+            : 'EXPEDIENTE_ADMINISTRATIVO';
+
+  const urgencia: 'ALTA' | 'MEDIA' | 'NORMAL' =
+    /\b(urg[eê]ncia|urgente|liminar|tutela|24\s*h|48\s*h|72\s*h|multa\s+di[aá]ria|astreintes|imediato)\b/i.test(sample) ||
+    metadados.prazosDetectados.length > 0
+      ? 'ALTA'
+      : isJudicial
+        ? 'MEDIA'
+        : 'NORMAL';
+
+  const refPrincipal =
+    (metadados.processoCnj ? `Processo Judicial nº ${metadados.processoCnj}` : '') ||
+    metadados.referenciasDetectadas[0] ||
+    (metadados.processoSei ? `Processo ${metadados.processoSei}` : 'Expediente recebido');
+
+  const acoesSugeridas: Array<{
+    id: string;
+    titulo: string;
+    descricao: string;
+    tipoDocumentoResposta: string;
+    destinatarioSugerido: string;
+    assuntoSugerido: string;
+    estiloSetorSugerido: string;
+    prioridade: 'PRINCIPAL' | 'COMPLEMENTAR';
+  }> = [];
+
+  if (isJudicial) {
+    acoesSugeridas.push({
+      id: 'cumprimento_secretaria',
+      titulo: '1. Comunicar Secretaria para Cumprimento da Ordem Judicial',
+      descricao:
+        'Gera Memorando urgente determinando o cumprimento material pela secretaria competente e solicitando comprovação documental dentro do prazo.',
+      tipoDocumentoResposta: 'MEMORANDO',
+      destinatarioSugerido: /\b(medicamento|sa[uú]de|cirurgia|sus|interna[çc][aã]o|exame)\b/i.test(sample)
+        ? 'Secretaria Municipal de Saúde (SMS)'
+        : /\b(creche|escola|matr[ií]cula|educa[çc][aã]o|professor)\b/i.test(sample)
+          ? 'Secretaria Municipal de Educação (SME)'
+          : /\b(servidor|vencimento|folha|f[eé]rias|licen[çc]a|nomea[çc][aã]o)\b/i.test(sample)
+            ? 'Secretaria Municipal de Administração (SMA) / DRH'
+            : 'Secretaria Municipal Competente',
+      assuntoSugerido: `Cumprimento de decisão judicial — ${refPrincipal}`,
+      estiloSetorSugerido: perfil.estiloPadrao,
+      prioridade: 'PRINCIPAL',
+    });
+    acoesSugeridas.push({
+      id: 'manifestacao_juizo',
+      titulo: '2. Petição / Ofício de Informações ao Juízo',
+      descricao:
+        'Estrutura manifestação judicial ou ofício formal à Vara informando as providências adotadas pelo Município de Rio Claro – RJ.',
+      tipoDocumentoResposta: perfil.siglaPerfil === 'PGM' ? 'PETICAO' : 'OFICIO',
+      destinatarioSugerido: 'MM. Juízo da Vara Única da Comarca de Rio Claro – RJ',
+      assuntoSugerido: `Manifestação / Cumprimento de decisão — ${refPrincipal}`,
+      estiloSetorSugerido: 'pgm_juridico',
+      prioridade: 'COMPLEMENTAR',
+    });
+  } else if (perfil.siglaPerfil === 'GABINETE') {
+    acoesSugeridas.push(
+      {
+        id: 'despacho_gabinete',
+        titulo: 'Despacho Decisório / Encaminhamento à Secretaria Técnica',
+        descricao: 'Encaminha o expediente à pasta responsável para instrução técnica, parecer ou atendimento.',
+        tipoDocumentoResposta: 'DESPACHO',
+        destinatarioSugerido: 'Secretaria Municipal Competente',
+        assuntoSugerido: `Encaminhamento para providências — ${refPrincipal}`,
+        estiloSetorSugerido: 'gabinete_solene',
+        prioridade: 'PRINCIPAL',
+      },
+      {
+        id: 'oficio_gabinete',
+        titulo: 'Ofício de Resposta do Gabinete do Prefeito',
+        descricao: 'Responde formalmente ao órgão externo ou autoridade requerente.',
+        tipoDocumentoResposta: 'OFICIO',
+        destinatarioSugerido: 'Órgão / Autoridade Solicitante',
+        assuntoSugerido: `Resposta institucional — ${refPrincipal}`,
+        estiloSetorSugerido: 'gabinete_solene',
+        prioridade: 'COMPLEMENTAR',
+      }
+    );
+  } else if (perfil.siglaPerfil === 'SMA_DRH') {
+    acoesSugeridas.push(
+      {
+        id: 'despacho_drh',
+        titulo: 'Despacho de Instrução Funcional (SMA / DRH)',
+        descricao: 'Registra análise cadastral/funcional e encaminha os autos para decisão, folha ou secretaria interessada.',
+        tipoDocumentoResposta: 'DESPACHO',
+        destinatarioSugerido: 'Secretaria Municipal Interessada / SMF',
+        assuntoSugerido: `Instrução funcional — ${refPrincipal}`,
+        estiloSetorSugerido: 'padrao_pmrc',
+        prioridade: 'PRINCIPAL',
+      },
+      {
+        id: 'memorando_sma',
+        titulo: 'Memorando de Resposta / Solicitação Complementar',
+        descricao: 'Responde ao setor solicitante ou requisita documentos/informações complementares.',
+        tipoDocumentoResposta: 'MEMORANDO',
+        destinatarioSugerido: 'Setor Solicitante',
+        assuntoSugerido: `Resposta referente a ${refPrincipal}`,
+        estiloSetorSugerido: 'padrao_pmrc',
+        prioridade: 'COMPLEMENTAR',
+      }
+    );
+  } else {
+    acoesSugeridas.push(
+      {
+        id: 'memorando_resposta',
+        titulo: 'Memorando de Resposta / Providências Internas',
+        descricao: 'Responde formalmente ao setor de origem apresentando informações técnicas e medidas adotadas.',
+        tipoDocumentoResposta: 'MEMORANDO',
+        destinatarioSugerido: 'Órgão / Secretaria de Origem',
+        assuntoSugerido: `Resposta ao ${refPrincipal}`,
+        estiloSetorSugerido: perfil.estiloPadrao,
+        prioridade: 'PRINCIPAL',
+      },
+      {
+        id: 'despacho_tramite',
+        titulo: 'Despacho de Encaminhamento nos Autos',
+        descricao: 'Impulsiona o processo administrativo para outro departamento, PGM, SMF ou autoridade superior.',
+        tipoDocumentoResposta: 'DESPACHO',
+        destinatarioSugerido: 'Setor / Autoridade Destinatária',
+        assuntoSugerido: `Encaminhamento — ${refPrincipal}`,
+        estiloSetorSugerido: perfil.estiloPadrao,
+        prioridade: 'COMPLEMENTAR',
+      },
+      {
+        id: 'oficio_externo',
+        titulo: 'Ofício de Resposta Externa',
+        descricao: 'Responde oficialmente a órgãos externos, autoridades ou interessados.',
+        tipoDocumentoResposta: 'OFICIO',
+        destinatarioSugerido: 'Destinatário Externo',
+        assuntoSugerido: `Informações referentes a ${refPrincipal}`,
+        estiloSetorSugerido: perfil.estiloPadrao,
+        prioridade: 'COMPLEMENTAR',
+      }
+    );
+  }
+
+  return {
+    tipoRecebido,
+    remetenteIdentificado: isJudicial ? 'Poder Judiciário / Vara' : 'Órgão / Setor Remetente (verificar no documento)',
+    assuntoPrincipal: refPrincipal,
+    resumoExecutivo:
+      `Triagem executada em Modo 100% Local (Sem Nuvem — proteção máxima LGPD/Segredo de Justiça). Identificado expediente do tipo ${tipoRecebido.replace(/_/g, ' ')} vinculado a ${refPrincipal}${metadados.prazosDetectados.length > 0 ? `, com menção de prazo (${metadados.prazosDetectados.join(', ')})` : ''}. Escolha abaixo o documento de resposta para abrir a minuta estruturada no Redator Oficial.`,
+    urgencia,
+    prazos: metadados.prazosDetectados,
+    processoCnj: metadados.processoCnj,
+    processoSei: metadados.processoSei,
+    referenciaOriginal: refPrincipal,
+    acoesSugeridas,
+  };
+}
+
+function buildLocalStrictDraft(params: {
+  tipoDocumentoResposta: string;
+  destinatario: string;
+  assunto: string;
+  referencia: string;
+  secretaria: string;
+  orientacaoServidor: string;
+  prazos: string[];
+}): string {
+  const {
+    tipoDocumentoResposta,
+    destinatario,
+    assunto,
+    referencia,
+    secretaria,
+    orientacaoServidor,
+    prazos,
+  } = params;
+  const prazoLinha = prazos.length > 0 ? ` Prazo identificado no expediente: ${prazos.join(', ')}.` : '';
+  const orientacaoLinha = orientacaoServidor.trim()
+    ? `\n\nEspecificamente quanto ao mérito e às providências determinadas: ${orientacaoServidor.trim()}.`
+    : `\n\n[COMPLETAR: Descrever objetivamente a providência adotada, as informações técnicas levantadas ou o encaminhamento determinado pelo setor].`;
+
+  return gerarRedacaoFallback({
+    tipoDocumento: tipoDocumentoResposta,
+    assunto: assunto || referencia || 'Atendimento a expediente recebido',
+    destinatario: destinatario || 'Setor Competente',
+    secretaria: secretaria || 'Prefeitura Municipal de Rio Claro – RJ',
+    instrucoes: `Em atenção a ${referencia || 'expediente recebido'}.${prazoLinha}${orientacaoLinha}`,
+    acao: 'NOVO_TEXTO',
+  });
+}
+
+app.post('/api/ai/analisar-responder', async (req, res) => {
+  try {
+    const {
+      acao = 'TRIAGEM',
+      textoDocumento = '',
+      secretaria = '',
+      cargo = '',
+      signatario = '',
+      modoExecucao = 'IA_ANONIMIZADA',
+      termosSigilosos = [],
+      acaoEscolhida = null,
+      orientacaoServidor = '',
+    } = req.body || {};
+
+    const textoLimpoEntrada = String(textoDocumento || '').trim().slice(0, 28000);
+    if (textoLimpoEntrada.length < 15) {
+      return res.status(400).json({
+        success: false,
+        error: 'Cole o texto ou carregue um documento com conteúdo suficiente para análise.',
+      });
+    }
+
+    const extraTerms = Array.isArray(termosSigilosos)
+      ? termosSigilosos.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 30)
+      : [];
+
+    // Camada 2 de defesa em profundidade (server-side LGPD masking)
+    const escudo = analyzeAndMaskLGPD(textoLimpoEntrada, extraTerms);
+    const perfil = inferPerfilOrgao(secretaria);
+
+    // MODO 100% LOCAL (ZERO NUVEM — ideal para Segredo de Justiça / Dados Ultrassensíveis)
+    if (modoExecucao === 'LOCAL_ESTRITO') {
+      if (acao === 'GERAR_MINUTA') {
+        const tipoResp = String(acaoEscolhida?.tipoDocumentoResposta || 'MEMORANDO').toUpperCase();
+        const destResp = String(acaoEscolhida?.destinatarioSugerido || '').trim();
+        const assResp = String(acaoEscolhida?.assuntoSugerido || '').trim();
+        const refResp = String(acaoEscolhida?.referenciaOriginal || escudo.metadados.processoCnj || escudo.metadados.referenciasDetectadas[0] || '').trim();
+        const textoMinuta = buildLocalStrictDraft({
+          tipoDocumentoResposta: tipoResp,
+          destinatario: destResp,
+          assunto: assResp,
+          referencia: refResp,
+          secretaria,
+          orientacaoServidor: String(orientacaoServidor || ''),
+          prazos: escudo.metadados.prazosDetectados,
+        });
+        return res.json({
+          success: true,
+          modoExecutado: 'LOCAL_ESTRITO',
+          fonte: 'motor_local_lgpd_sem_nuvem',
+          piiMascaradoServidor: escudo.maskedCount,
+          minuta: {
+            tipoDocumento: tipoResp,
+            destinatario: destResp,
+            assunto: assResp,
+            referencia: refResp,
+            processoSei: escudo.metadados.processoSei,
+            estiloSetorSugerido: acaoEscolhida?.estiloSetorSugerido || perfil.estiloPadrao,
+            texto: textoMinuta,
+            pontosRevisao: [
+              'Minuta estruturada 100% localmente (nenhum dado foi enviado à nuvem).',
+              'Revise e substitua os trechos marcados com [COMPLETAR] antes de emitir ou copiar ao SEI-RJ.',
+            ],
+          },
+        });
+      }
+
+      const triagemLocal = buildLocalStrictTriage({
+        textoOriginal: textoLimpoEntrada,
+        secretaria,
+        metadados: escudo.metadados,
+      });
+      return res.json({
+        success: true,
+        modoExecutado: 'LOCAL_ESTRITO',
+        fonte: 'motor_local_lgpd_sem_nuvem',
+        piiMascaradoServidor: escudo.maskedCount,
+        riscoSigilo: escudo.riscoSigilo,
+        alertasSigilo: escudo.alertasSigilo,
+        triagem: triagemLocal,
+      });
+    }
+
+    const nvidiaDisponivel = isNvidiaConfigured();
+    const ai = createGeminiClient();
+
+    if (!nvidiaDisponivel && !ai) {
+      if (acao === 'GERAR_MINUTA') {
+        const tipoResp = String(acaoEscolhida?.tipoDocumentoResposta || 'MEMORANDO').toUpperCase();
+        const textoMinuta = buildLocalStrictDraft({
+          tipoDocumentoResposta: tipoResp,
+          destinatario: String(acaoEscolhida?.destinatarioSugerido || ''),
+          assunto: String(acaoEscolhida?.assuntoSugerido || ''),
+          referencia: String(acaoEscolhida?.referenciaOriginal || ''),
+          secretaria,
+          orientacaoServidor: String(orientacaoServidor || ''),
+          prazos: escudo.metadados.prazosDetectados,
+        });
+        return res.json({
+          success: true,
+          modoExecutado: 'LOCAL_FALLBACK',
+          fonte: 'motor_regras_municipais',
+          piiMascaradoServidor: escudo.maskedCount,
+          minuta: {
+            tipoDocumento: tipoResp,
+            destinatario: String(acaoEscolhida?.destinatarioSugerido || ''),
+            assunto: String(acaoEscolhida?.assuntoSugerido || ''),
+            referencia: String(acaoEscolhida?.referenciaOriginal || ''),
+            processoSei: escudo.metadados.processoSei,
+            estiloSetorSugerido: acaoEscolhida?.estiloSetorSugerido || perfil.estiloPadrao,
+            texto: textoMinuta,
+            pontosRevisao: ['IA externa indisponível no momento; minuta gerada pelo motor local oficial.'],
+          },
+        });
+      }
+      const triagemLocal = buildLocalStrictTriage({
+        textoOriginal: textoLimpoEntrada,
+        secretaria,
+        metadados: escudo.metadados,
+      });
+      return res.json({
+        success: true,
+        modoExecutado: 'LOCAL_FALLBACK',
+        fonte: 'motor_regras_municipais',
+        piiMascaradoServidor: escudo.maskedCount,
+        riscoSigilo: escudo.riscoSigilo,
+        alertasSigilo: escudo.alertasSigilo,
+        triagem: triagemLocal,
+      });
+    }
+
+    // ---------------------------------------------------------------------
+    // AÇÃO 1: TRIAGEM E PLANO DE AÇÃO (ANTECIPAÇÃO DE PROVIDÊNCIAS POR ÓRGÃO)
+    // ---------------------------------------------------------------------
+    if (acao === 'TRIAGEM') {
+      const systemTriagem = `Você é o Coordenador de Triagem Administrativa e Jurídica da Prefeitura Municipal de Rio Claro – Estado do Rio de Janeiro.
+Sua tarefa é ler um documento recebido JÁ ANONIMIZADO (contendo marcadores como [CPF_MASCARADO_1], [TERMO_SIGILOSO_1], etc.), compreender o que está sendo solicitado ou determinado, identificar prazos/urgência e ANTECIPAR um Plano de Ação objetivo com 2 a 4 opções de documento de resposta adequadas ao órgão atual do servidor.
+
+ÓRGÃO ATUAL DO SERVIDOR: ${perfil.nomePerfil}
+DIRETRIZ DO ÓRGÃO: ${perfil.diretrizOrgao}
+
+REGRAS ESTRITAS DE CONFORMIDADE E PRECISÃO:
+1. NUNCA tente deduzir ou inventar dados mascarados; preserve marcadores como [CPF_MASCARADO_1] ou [TERMO_SIGILOSO_1] se precisar citá-los.
+2. NUNCA invente números de leis municipais, valores, datas ou nomes que não estejam no documento.
+3. Escolha tipoDocumentoResposta EXCLUSIVAMENTE entre: MEMORANDO, OFICIO, DESPACHO, PARECER, NOTA_TECNICA, PETICAO, NOTIFICACAO, RECOMENDACAO, PORTARIA, DECRETO, CERTIDAO, DECLARACAO, DECISAO, EMAIL, RELATORIO.
+4. Escolha estiloSetorSugerido EXCLUSIVAMENTE entre: padrao_pmrc, gabinete_solene, pgm_juridico, cgm_controladoria, smf_financas, secretarias_geral.
+5. Retorne EXCLUSIVAMENTE um objeto JSON válido (sem markdown, sem comentários) com esta estrutura exata:
+{
+  "tipoRecebido": "DECISAO_JUDICIAL | OFICIO | MEMORANDO | DESPACHO | REQUERIMENTO | INTIMACAO | PARECER | OUTRO",
+  "remetenteIdentificado": "Órgão, autoridade ou setor que enviou o documento",
+  "assuntoPrincipal": "Síntese curta do assunto (máx 140 caracteres)",
+  "resumoExecutivo": "2 a 3 frases objetivas explicando o que o documento determina ou pede e qual a providência central esperada.",
+  "urgencia": "ALTA | MEDIA | NORMAL",
+  "prazos": ["Lista de prazos identificados ou []"],
+  "processoCnj": "Número CNJ se houver ou ''",
+  "processoSei": "Número SEI-XXXXXX/XXXXXX/AAAA se houver ou ''",
+  "referenciaOriginal": "Identificação oficial do documento recebido (ex: Ofício nº 12/2026 - SMS ou Processo nº ...)",
+  "acoesSugeridas": [
+    {
+      "id": "acao_1",
+      "titulo": "Título curto e claro da providência",
+      "descricao": "Explicação prática de 1 frase do porquê adotar esta providência",
+      "tipoDocumentoResposta": "MEMORANDO",
+      "destinatarioSugerido": "Órgão ou autoridade destinatária da resposta",
+      "assuntoSugerido": "Assunto objetivo para a minuta de resposta",
+      "estiloSetorSugerido": "${perfil.estiloPadrao}",
+      "prioridade": "PRINCIPAL | COMPLEMENTAR"
+    }
+  ]
+}`;
+
+      const promptTriagem = `METADADOS DETECTADOS LOCALMENTE:
+- Processo SEI: ${escudo.metadados.processoSei || 'Nenhum'}
+- Processo CNJ: ${escudo.metadados.processoCnj || 'Nenhum'}
+- Prazos locais: ${escudo.metadados.prazosDetectados.join(', ') || 'Nenhum'}
+- Referências locais: ${escudo.metadados.referenciasDetectadas.join('; ') || 'Nenhuma'}
+
+CONTEÚDO DO DOCUMENTO RECEBIDO (ANONIMIZADO CONFORME LGPD):
+"""
+${escudo.maskedText}
+"""`;
+
+      let triagemJson: any = null;
+      let fonteUsada = '';
+
+      if (nvidiaDisponivel) {
+        const nvRes = await askNvidiaAI({
+          system: systemTriagem,
+          prompt: promptTriagem,
+          temperature: 0.2,
+          maxTokens: 2048,
+          responseFormatJson: true,
+          skipMasking: true,
+        });
+        if (nvRes.success && nvRes.text) {
+          try {
+            const clean = nvRes.text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+            const parsed = JSON.parse(clean);
+            if (parsed && Array.isArray(parsed.acoesSugeridas) && parsed.acoesSugeridas.length > 0) {
+              triagemJson = parsed;
+              fonteUsada = nvRes.model || DEFAULT_NVIDIA_MODEL;
+            }
+          } catch (e) {
+            console.warn('JSON inválido na triagem NVIDIA NIM, tentando contingência Gemini:', e);
+          }
+        }
+      }
+
+      if (!triagemJson && ai) {
+        const gemRes = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: promptTriagem,
+          config: {
+            systemInstruction: systemTriagem,
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+        const raw = (gemRes.text || '').trim();
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.acoesSugeridas) && parsed.acoesSugeridas.length > 0) {
+              triagemJson = parsed;
+              fonteUsada = 'gemini-4-hydrogen';
+            }
+          } catch (e) {
+            console.warn('JSON inválido na triagem Gemini:', e);
+          }
+        }
+      }
+
+      if (!triagemJson) {
+        triagemJson = buildLocalStrictTriage({
+          textoOriginal: textoLimpoEntrada,
+          secretaria,
+          metadados: escudo.metadados,
+        });
+        fonteUsada = 'motor_regras_municipais';
+      }
+
+      // Garante presença de metadados locais mesmo se o modelo omitir
+      triagemJson.processoCnj = triagemJson.processoCnj || escudo.metadados.processoCnj || '';
+      triagemJson.processoSei = triagemJson.processoSei || escudo.metadados.processoSei || '';
+      if (!Array.isArray(triagemJson.prazos) || triagemJson.prazos.length === 0) {
+        triagemJson.prazos = escudo.metadados.prazosDetectados;
+      }
+
+      return res.json({
+        success: true,
+        modoExecutado: 'IA_ANONIMIZADA',
+        fonte: fonteUsada,
+        piiMascaradoServidor: escudo.maskedCount,
+        riscoSigilo: escudo.riscoSigilo,
+        alertasSigilo: escudo.alertasSigilo,
+        triagem: triagemJson,
+      });
+    }
+
+    // ---------------------------------------------------------------------
+    // AÇÃO 2: GERAR MINUTA DE RESPOSTA REVISÁVEL PARA ABRIR NO REDATOR
+    // ---------------------------------------------------------------------
+    const tipoResp = String(acaoEscolhida?.tipoDocumentoResposta || 'MEMORANDO').toUpperCase();
+    const destResp = String(acaoEscolhida?.destinatarioSugerido || '').trim();
+    const assResp = String(acaoEscolhida?.assuntoSugerido || '').trim();
+    const refResp = String(acaoEscolhida?.referenciaOriginal || escudo.metadados.processoCnj || escudo.metadados.referenciasDetectadas[0] || '').trim();
+    const orientacaoSafe = String(orientacaoServidor || '').trim().slice(0, 1500);
+    const orientacaoMascarada = analyzeAndMaskLGPD(orientacaoSafe, extraTerms).maskedText;
+
+    const systemMinuta = `Você é o Redator Oficial e Consultor Administrativo/Jurídico da Prefeitura Municipal de Rio Claro – Estado do Rio de Janeiro, atuando no âmbito do órgão: ${perfil.nomePerfil}.
+Sua tarefa é redigir uma MINUTA DE RESPOSTA REVISÁVEL do tipo ${tipoResp} baseada no documento recebido (já anonimizado conforme a LGPD) e na providência escolhida pelo servidor.
+
+REGRAS OBRIGATÓRIAS:
+1. Escreva em português culto formal, seguindo o Manual de Redação da Presidência da República e a técnica administrativa/jurídica do município.
+2. NÃO adicione brasão, cabeçalho de secretaria, local/data, nem bloco de assinatura/fecho ("Atenciosamente") — o Redator Oficial do Docs PMRC já insere esses elementos (exceto se for PETICAO, onde o endereçamento ao Juízo e pedidos são próprios da peça, ou EMAIL).
+3. PRESERVE EXATAMENTE todos os marcadores de privacidade que aparecerem no texto (como [CPF_MASCARADO_1], [TERMO_SIGILOSO_1], [ENDERECO_MASCARADO_1]) — jamais tente adivinhar ou alterar esses marcadores.
+4. Quando faltar um dado fático essencial que não estava no documento original (ex.: número de dotação, data exata de entrega, nome do fiscal), insira um marcador claro entre colchetes como [COMPLETAR: informar número da dotação orçamentária] para orientar a revisão humana.
+5. NUNCA invente leis municipais, números de decretos inexistentes ou fatos não comprovados.
+6. Retorne EXCLUSIVAMENTE um objeto JSON válido (sem markdown) com:
+{
+  "texto": "Corpo completo da minuta pronto para o Redator, com parágrafos separados por \\n\\n",
+  "pontosRevisao": ["Lista de 2 a 4 itens objetivos que o servidor/procurador deve conferir antes de assinar ou enviar ao SEI-RJ"]
+}`;
+
+    const promptMinuta = `DOCUMENTO DE RESPOSTA A GERAR:
+- Tipo Documental: ${tipoResp}
+- Órgão Emissor: ${perfil.nomePerfil}
+- Signatário: ${signatario || 'Servidor Responsável'}${cargo ? ` (${cargo})` : ''}
+- Destinatário: ${destResp || 'Órgão Competente'}
+- Assunto: ${assResp || 'Resposta a expediente recebido'}
+- Referência / Processo: ${refResp || 'Expediente recebido'}
+- Providência Escolhida: ${String(acaoEscolhida?.titulo || '')} — ${String(acaoEscolhida?.descricao || '')}
+${orientacaoMascarada ? `- ORIENTAÇÃO DE MÉRITO DO SERVIDOR (SEGUIR RIGOROSAMENTE): "${orientacaoMascarada}"` : '- Orientação adicional: nenhuma informada; redigir minuta técnica equilibrada com marcadores [COMPLETAR: ...] onde houver decisão fática pendente.'}
+
+DOCUMENTO RECEBIDO (ANONIMIZADO CONFORME LGPD):
+"""
+${escudo.maskedText}
+"""`;
+
+    let minutaResult: { texto: string; pontosRevisao: string[] } | null = null;
+    let fonteMinuta = '';
+
+    if (nvidiaDisponivel) {
+      const nvMin = await askNvidiaAI({
+        system: systemMinuta,
+        prompt: promptMinuta,
+        temperature: 0.25,
+        maxTokens: 2800,
+        responseFormatJson: true,
+        skipMasking: true,
+      });
+      if (nvMin.success && nvMin.text) {
+        try {
+          const clean = nvMin.text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+          const parsed = JSON.parse(clean);
+          if (parsed && typeof parsed.texto === 'string' && parsed.texto.trim()) {
+            minutaResult = {
+              texto: parsed.texto.trim(),
+              pontosRevisao: Array.isArray(parsed.pontosRevisao)
+                ? parsed.pontosRevisao.map((p: any) => String(p)).slice(0, 5)
+                : ['Revise os fatos, prazos e eventuais marcações [COMPLETAR] antes de emitir.'],
+            };
+            fonteMinuta = nvMin.model || DEFAULT_NVIDIA_MODEL;
+          }
+        } catch (e) {
+          console.warn('JSON inválido na minuta NVIDIA NIM, tentando Gemini:', e);
+        }
+      }
+    }
+
+    if (!minutaResult && ai) {
+      const gemMin = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: promptMinuta,
+        config: {
+          systemInstruction: systemMinuta,
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+      const raw = (gemMin.text || '').trim();
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.texto === 'string' && parsed.texto.trim()) {
+            minutaResult = {
+              texto: parsed.texto.trim(),
+              pontosRevisao: Array.isArray(parsed.pontosRevisao)
+                ? parsed.pontosRevisao.map((p: any) => String(p)).slice(0, 5)
+                : ['Revise os fatos, prazos e eventuais marcações [COMPLETAR] antes de emitir.'],
+            };
+            fonteMinuta = 'gemini-4-hydrogen';
+          }
+        } catch (e) {
+          console.warn('JSON inválido na minuta Gemini:', e);
+        }
+      }
+    }
+
+    if (!minutaResult) {
+      minutaResult = {
+        texto: buildLocalStrictDraft({
+          tipoDocumentoResposta: tipoResp,
+          destinatario: destResp,
+          assunto: assResp,
+          referencia: refResp,
+          secretaria,
+          orientacaoServidor: orientacaoMascarada,
+          prazos: escudo.metadados.prazosDetectados,
+        }),
+        pontosRevisao: ['Minuta gerada pelo motor local de contingência. Revise e complete os campos necessários.'],
+      };
+      fonteMinuta = 'motor_regras_municipais';
+    }
+
+    return res.json({
+      success: true,
+      modoExecutado: 'IA_ANONIMIZADA',
+      fonte: fonteMinuta,
+      piiMascaradoServidor: escudo.maskedCount,
+      minuta: {
+        tipoDocumento: tipoResp,
+        destinatario: destResp,
+        assunto: assResp,
+        referencia: refResp,
+        processoSei: acaoEscolhida?.processoSei || escudo.metadados.processoSei || '',
+        estiloSetorSugerido: acaoEscolhida?.estiloSetorSugerido || perfil.estiloPadrao,
+        texto: minutaResult.texto,
+        pontosRevisao: minutaResult.pontosRevisao,
+      },
+    });
+  } catch (error: any) {
+    console.error('Erro em /api/ai/analisar-responder:', error);
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'Não foi possível analisar o documento no momento.',
+    });
+  }
+});
+
 // Middleware Vite em desenvolvimento / Arquivos estáticos em produção
 if (process.env.NODE_ENV === 'production') {
-  app.use(express.static(path.join(__dirname, 'dist')));
-  app.get('*', (req, res) => {
-    res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+  const distDir = path.join(__dirname, 'dist');
+  app.use(
+    express.static(distDir, {
+      setHeaders: (res, filePath) => {
+        const base = path.basename(filePath);
+        if (
+          base === 'index.html' ||
+          base === 'sw.js' ||
+          base === 'registerSW.js' ||
+          base === 'manifest.webmanifest' ||
+          base === 'manifest.json'
+        ) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        }
+      },
+    })
+  );
+  app.get('*', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(path.join(distDir, 'index.html'));
   });
 } else {
   const { createServer } = await import('vite');

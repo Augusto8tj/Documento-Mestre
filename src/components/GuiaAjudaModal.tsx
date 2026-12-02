@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   HelpCircle, 
   X, 
@@ -26,24 +26,20 @@ import {
   Bot,
   Palette,
   Users,
-  Landmark
+  Landmark,
+  Briefcase
 } from 'lucide-react';
 import { BRASAO_RIO_CLARO } from '../brasaoBase64';
 import { AjudaAssistenteIA } from './AjudaAssistenteIA';
+import { printGuiaAjudaOficial } from '../utils/guiaAjudaPrint';
+import { APP_VERSION_FULL } from '../config/appVersion';
 
-interface GuiaAjudaModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  onReiniciarDicas?: () => void;
-  isLoggedIn?: boolean;
-  userRole?: string;
-  activeSecretaria?: string;
-  userName?: string;
-}
-
-type GuiaAbaId =
+export type GuiaAbaId =
   | 'ia'
   | 'escrever'
+  | 'chefia'
+  | 'sei'
+  | 'ler_responder'
   | 'estilos'
   | 'importar'
   | 'numero'
@@ -55,6 +51,18 @@ type GuiaAbaId =
   | 'glossario'
   | 'faq';
 
+interface GuiaAjudaModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onReiniciarDicas?: () => void;
+  isLoggedIn?: boolean;
+  userRole?: string;
+  activeSecretaria?: string;
+  userName?: string;
+  initialTab?: GuiaAbaId;
+  initialIaQuestion?: string;
+}
+
 export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
   isOpen,
   onClose,
@@ -63,17 +71,34 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
   userRole = 'EDITOR',
   activeSecretaria = '',
   userName = '',
+  initialTab,
+  initialIaQuestion,
 }) => {
-  const [activeTab, setActiveTab] = useState<GuiaAbaId>('ia');
+  const [activeTab, setActiveTab] = useState<GuiaAbaId>(initialTab || 'ia');
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(null);
   const [dicasReiniciadas, setDicasReiniciadas] = useState(false);
   const [buscaGuia, setBuscaGuia] = useState('');
-  const [iaQuestionSeed, setIaQuestionSeed] = useState('');
+  const [iaQuestionSeed, setIaQuestionSeed] = useState(initialIaQuestion || '');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+    if (initialIaQuestion) {
+      setIaQuestionSeed(initialIaQuestion);
+    }
+  }, [isOpen, initialTab, initialIaQuestion]);
 
   if (!isOpen) return null;
 
   const handlePrint = () => {
-    window.print();
+    printGuiaAjudaOficial({
+      faqs,
+      userName,
+      activeSecretaria,
+      userRole,
+    });
   };
 
   const handleReverDicas = () => {
@@ -148,6 +173,30 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
       a: 'Administradores podem acessar "Gestão" > aba "Autorizações & Senhas". Na seção "Servidores Inativos / Aguardando Liberação na Planilha", cada linha possui botões dedicados para "Aprovar / Liberar Acesso" ou "Recusar" (removendo o pedido indevido com confirmação segura e registro em auditoria).'
     },
     {
+      q: 'Como usar o Docs PMRC integrado ao SEI-RJ (Estado do Rio de Janeiro)?',
+      a: 'No Redator Oficial, ative o interruptor "Modo SEI-RJ (Minuta p/ SEI)". Ele permite informar o "Nº Processo SEI-RJ" (padrão SEI-XXXXXX/XXXXXX/AAAA), indica automaticamente a Série equivalente no SEI (Documento Interno ou Externo) e delega a numeração ao SEI-RJ para evitar duplicidade. Depois basta clicar em "Copiar p/ SEI-RJ" e dar Ctrl+V direto no Editor Interno do SEI — o sistema envia HTML limpo preservando parágrafos, negritos, listas e citações, sem duplicar brasão nem assinatura. A arquitetura do servidor também já está preparada para a Fase 2 (API WebServices PRODERJ).'
+    },
+    {
+      q: 'Como funciona o módulo "Ler, Entender & Responder com IA" e como ele protege dados sigilosos pela LGPD?',
+      a: 'Disponível na Central de Início, na Busca Global (Ctrl+K), no topo do Redator Oficial e no pop-up "Ajuda IA", o módulo lê textos colados ou arquivos digitais (PDF digital, DOCX, ODT, DOC, RTF, TXT) 100% localmente sem OCR em nuvem. Antes de qualquer consulta à IA externa, o Escudo LGPD Interativo mascara 11 categorias de dados pessoais (CPF, CNPJ, RG, CNS/SUS, PIS/NIS, telefones, e-mails, banco/PIX, endereços, CEP e termos sigilosos manuais) e permite revisar o texto anonimizado. Se detectar Segredo de Justiça, saúde/CID, menores (ECA), PAD ou sigilo fiscal, recomenda o "Modo 100% Local (Sem Nuvem)", que estrutura o plano de ação e a minuta integralmente no servidor sem enviar nada à nuvem.'
+    },
+    {
+      q: 'Como secretárias e assessores produzem documentos para o Prefeito ou Chefes assinarem sem queimar número oficial?',
+      a: 'O Administrador vincula no cadastro do assessor (Gestão > Servidores > "Vínculo de Assessoria") para quais autoridades ele pode redigir (ex.: Prefeito Municipal, Secretários, Diretores). No Redator Oficial, aparece a barra de 1 clique "Elaborando para:": ao escolher a chefia, o sistema preenche automaticamente nome, cargo e matrícula do signatário e separa na auditoria quem elaborou de quem assina (com opção de rodapé discreto "Elaborado por: iniciais — Mat."). Ao finalizar, o assessor pode "Emitir em Nome da Chefia" (quando já autorizado) ou "Enviar p/ Chefia (Sem Numerar)" — o documento vai para a "Pasta da Chefia" com status AGUARDANDO CHEFIA sem consumir número oficial. Quando a autoridade aprova, o número definitivo é gerado na hora; se precisar de ajustes, pode devolver com observação para o assessor corrigir e reenviar.'
+    },
+    {
+      q: 'Posso editar um documento que já foi salvo e numerado no Livro de Numeração?',
+      a: 'Sim! O criador/elaborador do documento (assim como a autoridade signatária ou um Administrador) pode clicar no botão "Editar" no Livro de Numeração para corrigir o conteúdo ou detalhes do expediente mantendo o mesmo número oficial já expedido. Por transparência e segurança jurídica, toda edição pós-salvamento registra obrigatoriamente nos Logs de Auditoria o usuário, data/hora, justificativa e resumo das alterações realizadas.'
+    },
+    {
+      q: 'Quais ferramentas profissionais existem no Modo Avançado do Redator Oficial? E como edito o chamamento (vocativo) e a matrícula na assinatura?',
+      a: 'No Redator Oficial, você já pode escolher ou editar livremente o chamamento inicial (vocativo) e conferir/editar o campo "Matrícula nº" nas assinaturas (Individual ou Dupla/Referendo), que sai impresso abaixo do cargo na prévia, PDF A4, Word e .txt. Ativando o "Modo Avançado", você libera: personalização individual de parágrafos (recuo 1ª linha, esquerda e tabulação), espaçamento entre linhas (1,0 a 2,0), visualização de caracteres não imprimíveis (¶, espaços · e alertas de espaços duplos), tamanho de fonte independente por item do documento ("Aa Itens": cabeçalho, vocativo, corpo, fecho e assinatura), Localizar e Substituir (Ctrl+H), Conversor de Caixa (Aa), Tabelas Oficiais em Markdown com modelos prontos, Símbolos Jurídicos (§, º, ª) e Data por Extenso, Pincel de Formatação, sobrescrito/subscrito, métricas A4 em tempo real, salto rápido entre [CAMPOS] e Modo Foco.'
+    },
+    {
+      q: 'Para que serve o botão flutuante "Ajuda IA" no canto inferior direito da tela? Posso mover o chat na tela?',
+      a: 'É o suporte em tempo real do servidor: funciona em qualquer tela do sistema, possui alta visibilidade inclusive em computadores antigos e a janela "Suporte IA • Docs PMRC" pode ser arrastada livremente pela barra superior para qualquer lugar da tela (dê duplo clique no cabeçalho para restaurar a posição padrão). Ela conta com "Visão Contextual da Tela" (botões Lendo tela/Pausado e Diagnosticar) protegida por Escudo LGPD — que analisa o estado atual da tela para sugerir o próximo passo sem enviar dados pessoais ou sigilosos — além de atalhos diretos para o "Ler & Responder (LGPD)" e o Manual Completo A4.'
+    },
+    {
       q: 'Como desativo ou mostro novamente os balões de dicas flutuantes?',
       a: 'Em qualquer balão de dica que aparecer, você pode clicar em "Parar dicas" para ocultá-las. Além disso, os ícones de interrogação (?) ao lado dos campos podem ser clicados ou sobrepostos com o mouse a qualquer momento. Para reativar todas as dicas flutuantes automáticas, clique no botão "Mostrar as dicas de novo" logo abaixo.'
     }
@@ -179,7 +228,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                   Guia de Orientações & Ajuda ao Servidor
                 </h3>
                 <span className="px-2 py-0.5 text-[10px] font-black bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 rounded border border-emerald-300 dark:border-emerald-700">
-                  v2.1 Oficial
+                  {APP_VERSION_FULL}
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -192,11 +241,11 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
             <button
               type="button"
               onClick={handlePrint}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold cursor-pointer transition-colors"
-              title="Imprimir Guia Oficial"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold cursor-pointer transition-colors"
+              title="Imprimir ou Salvar em PDF o Manual Completo A4 Timbrado (todas as 13 seções + FAQ)"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Imprimir</span>
+              <span className="hidden sm:inline">Imprimir Manual (A4)</span>
             </button>
             <button
               type="button"
@@ -222,7 +271,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                   setActiveTab('faq');
                 }
               }}
-              placeholder="Buscar no Guia (ex.: clonar PDF, assinatura dupla, Marco Zero, PGM, senha)..."
+              placeholder="Buscar no Guia (ex.: Pasta da Chefia, Assessoria, Modo Avançado, Matrícula, Editar salvo, SEI-RJ, LGPD)..."
               className="w-full pl-8 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500"
             />
           </div>
@@ -267,6 +316,45 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
           >
             <FileText className="w-3.5 h-3.5" />
             <span>Escrever Documento</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('chefia')}
+            className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
+              activeTab === 'chefia'
+                ? 'bg-amber-600 text-white shadow-xs font-bold'
+                : 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 border border-amber-200/80 dark:border-amber-800/80'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5" />
+            <span>Assessoria &amp; Chefia</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('sei')}
+            className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
+              activeTab === 'sei'
+                ? 'bg-teal-600 text-white shadow-xs font-bold'
+                : 'text-teal-700 dark:text-teal-300 bg-teal-50/70 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-950/70 border border-teal-200/80 dark:border-teal-800/80'
+            }`}
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Integração SEI-RJ</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('ler_responder')}
+            className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
+              activeTab === 'ler_responder'
+                ? 'bg-emerald-600 text-white shadow-xs font-bold'
+                : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 border border-emerald-200/80 dark:border-emerald-800/80'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Ler &amp; Responder + LGPD</span>
           </button>
 
           <button
@@ -455,9 +543,9 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">1</div>
                   <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Modo Simples vs. Modo Avançado</h5>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Modo Simples vs. Modo Avançado Completo</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      O Redator abre por padrão no <b>Modo Simples</b>, exibindo apenas os campos essenciais do dia a dia (Tipo, Destinatário, Assunto, Texto, Formatação básica e Numeração). Precisa de mais controles? Clique em <b>"Avançado"</b> no topo do Redator para liberar <b>Local e Data personalizados (além do automático), Régua de Parágrafos, Margens A4, Importação de Arquivos, Referência a Documento Anterior, Fontes/Tamanhos e Comissões de PAD/TAC</b>.
+                      O Redator abre por padrão no <b>Modo Simples</b>, exibindo os campos essenciais do dia a dia (Tipo, Destinatário, Assunto, <b>Chamamento Inicial / Vocativo editável</b>, Texto, Assinatura com <b>Matrícula nº</b> e Numeração). Clique em <b>"Avançado"</b> no topo do Redator para liberar a suíte editorial completa: <b>Local e Data personalizados</b>, <b>Régua de Parágrafos e personalização individual por parágrafo</b>, <b>Espaçamento entre linhas</b>, <b>Caracteres não imprimíveis (<code>¶</code>)</b>, <b>Tamanho de fonte individual por item (<code>Aa Itens</code>)</b>, <b>Localizar e Substituir (<code>Ctrl+H</code>)</b>, <b>Conversor de Caixa (<code>Aa▾</code>)</b>, <b>Tabelas Oficiais</b>, <b>Símbolos Jurídicos (<code>§</code>) + Data por Extenso</b>, <b>Pincel de Formatação</b>, <b>Métricas A4 ao vivo</b>, <b>Salto rápido entre <code>[CAMPOS]</code></b>, Margens A4, Importação de Arquivos e Comissões de PAD/TAC.
                     </p>
                   </div>
                 </div>
@@ -465,9 +553,9 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">2</div>
                   <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Escolha o Tipo, Destinatário e Assunto</h5>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Tipo, Destinatário, Assunto &amp; Chamamento Inicial (Vocativo) Editável</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      Selecione entre <b>Memorando</b> (interno), <b>Ofício</b> (externo), <b>Despacho</b>, <b>Circular</b>, <b>Portaria</b>, <b>E-mail</b> (ou <b>Decreto / Ato PAD / Termo TAC</b> no Modo Avançado). Utilize os combos inteligentes com a base municipal de secretarias e os modelos padronizados de assunto.
+                      Selecione entre <b>Memorando</b> (interno), <b>Ofício</b> (externo), <b>Despacho</b>, <b>Circular</b>, <b>Portaria</b>, <b>E-mail</b> (ou <b>Decreto / Ato PAD / Termo TAC</b> no Modo Avançado). Utilize os combos inteligentes com a base municipal e personalize o <b>Chamamento Inicial (Vocativo)</b> escolhendo entre pronomes de tratamento padronizados (<i>Prezado(a) Senhor(a)</i>, <i>Ilustríssimo(a)</i>, <i>Excelentíssimo(a)</i>, <i>Senhor(a) Secretário(a)</i>) ou digitando o chamamento desejado — atualizado em tempo real no timbrado.
                     </p>
                   </div>
                 </div>
@@ -475,15 +563,40 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">3</div>
                   <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Editor Visual em Tempo Real (WYSIWYG), Margens e Régua Oficial</h5>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Editor Visual (WYSIWYG), Parágrafos Individuais, Espaçamento, <code>¶</code> &amp; <code>Aa Itens</code></h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      O Redator conta com <b>Editor Visual em Tempo Real</b>: ao aplicar <b>Negrito</b>, <i>Itálico</i>, sublinhado, listas ou recuos, você já enxerga o resultado formatado na hora (sem códigos ou asteriscos). Ao colar textos externos ou importar arquivos (<code>.pdf</code>, <code>.docx</code>, <code>.doc</code> ou <code>.txt</code>), o sistema limpa espaços residuais automaticamente. No <b>Modo Avançado</b>, ajuste as 4 margens da página A4 (padrão PMRC: <b>Esq. 3,0 cm</b>, <b>Dir. 2,0 cm</b>, <b>Sup. 2,5 cm</b>, <b>Inf. 2,0 cm</b>) e controle na Régua a <b>1ª Linha</b> (1,50 cm) e a <b>2ª Linha</b> (0,00 cm) ou use <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-mono">Tab</kbd> / <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-mono">Shift+Tab</kbd>.
+                      Formate em tempo real com <b>Negrito</b>, <i>Itálico</i>, sublinhado, listas, citações e recuos. No <b>Modo Avançado</b>, ajuste as 4 margens da página A4 (padrão PMRC: <b>Esq. 3,0 cm</b>, <b>Dir. 2,0 cm</b>, <b>Sup. 2,5 cm</b>, <b>Inf. 2,0 cm</b>), personalize <b>individualmente recuos e tabulações de cada parágrafo</b> (<code>Tab</code> / <code>Shift+Tab</code>), altere o <b>Espaçamento entre linhas</b> (1,0 / 1,15 / 1,5 / 2,0), ative <b>Mostrar caracteres não imprimíveis (<code>¶</code>)</b> para visualizar espaços (<code>·</code>), alertas de espaços duplicados e quebras de linha, e use <b><code>Aa Itens</code></b> para definir tamanhos de fonte específicos para <b>Cabeçalho, Vocativo, Corpo, Fecho e Assinatura</b>.
                     </p>
                   </div>
                 </div>
 
                 <div className="flex gap-3 items-start">
-                  <div className="w-6 h-6 rounded-full bg-violet-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">4</div>
+                  <div className="w-6 h-6 rounded-full bg-indigo-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">4</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Produtividade Editorial no Modo Avançado</h5>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1.5 text-xs">
+                      <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Localizar/Substituir (<code>Ctrl+H</code>) &amp; Caixa (<code>Aa▾</code>)</b>
+                        <span className="text-slate-600 dark:text-slate-400">Localize termos no texto com substituição pontual ou em lote e converta trechos para MAIÚSCULAS, minúsculas, Título ou Frase.</span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Tabelas Oficiais &amp; Símbolos Jurídicos (<code>§</code>)</b>
+                        <span className="text-slate-600 dark:text-slate-400">Insira tabelas formatadas (cronograma, orçamento, relação de servidores), símbolos oficiais (<code>§</code>, <code>º</code>, <code>ª</code>, <code>—</code>) e <b>Data por Extenso</b> em 1 clique.</span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Pincel de Formatação, Sobrescrito &amp; Subscrito</b>
+                        <span className="text-slate-600 dark:text-slate-400">Copie o estilo de um trecho para outro com o Pincel, aplique <code>x²</code> / <code>x₂</code> (ex.: m², notas) ou limpe formatações coladas.</span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Métricas A4, Salto entre <code>[CAMPOS]</code> &amp; Modo Foco</b>
+                        <span className="text-slate-600 dark:text-slate-400">Acompanhe contagem de palavras e páginas A4 estimadas ao vivo, pule direto para o próximo <code>[CAMPO]</code> pendente e expanda o editor em Modo Foco.</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-violet-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">5</div>
                   <div>
                     <h5 className="font-semibold text-slate-800 dark:text-slate-200">Assistente de IA Híbrido (Gratuito + Proteção LGPD)</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
@@ -493,21 +606,11 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 </div>
 
                 <div className="flex gap-3 items-start">
-                  <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">5</div>
-                  <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Tela Toda, Prévia Flutuante e Assinatura Inteligente</h5>
-                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      A janela do Redator pode ser expandida com <b>"Tela Toda"</b> ou redimensionada pelas bordas. Ative a <b>"Prévia Flutuante"</b> para acompanhar o papel timbrado A4 enquanto escreve. Se o seu cadastro tiver <b>Cargo em Comissão (Anexo I)</b> ou <b>Função Gratificada (Anexo II)</b>, ele já vem selecionado automaticamente na assinatura do documento.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">6</div>
                   <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Numeração Automática e Exportação em PDF A4 ou Word</h5>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Assinatura com Matrícula nº, Prévia Flutuante, Numeração &amp; Exportação</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      Confira o <b>Próximo Nº Previsto</b>, clique em <b>"Gerar e Reservar Número Agora"</b> e exporte em <b>PDF A4 Timbrado</b> (pronto para impressão/assinatura) ou <b>Word (.doc)</b>.
+                      Expanda em <b>"Tela Toda"</b> ou ative a <b>"Prévia Flutuante"</b>. Na área de assinatura, o sistema prioriza automaticamente seu <b>Cargo em Comissão (Anexo I)</b> ou <b>Função Gratificada (Anexo II)</b> e preenche o campo editável <b>Matrícula nº</b> (tanto na assinatura Individual quanto na <b>Dupla / Referendo</b>), exibido na prévia, impressão, <b>PDF A4 Timbrado</b>, <b>Word (.doc)</b>, <code>.txt</code> e e-mail. Confira o <b>Próximo Nº Previsto</b> e clique em <b>"Gerar e Reservar Número Agora"</b> (ou envie para conferência na <b>Pasta da Chefia</b> se estiver elaborando para uma autoridade).
                     </p>
                   </div>
                 </div>
@@ -517,6 +620,246 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div>
                   <b>Rascunho Automático (Auto-save) Ativo:</b> Enquanto você digita, o Redator salva seu rascunho automaticamente a cada instante (exibindo <i>"Rascunho salvo às HH:mm"</i> no topo). Se fechar sem querer ou a energia cair, ao reabrir o Redator basta clicar em <b>"Restaurar rascunho"</b> (ou <b>"Descartar"</b>). O rascunho é limpo automaticamente após a emissão do número oficial.
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: ASSESSORIA DOCUMENTAL & PASTA DA CHEFIA */}
+          {activeTab === 'chefia' && (
+            <div className="space-y-4 animate-in fade-in duration-150">
+              <div className="border-b border-slate-200 dark:border-slate-800 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <div>
+                  <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <Briefcase className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                    Assessoria Documental, Delegação de Redação &amp; Pasta da Chefia
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Fluxo completo para secretárias, assessores e gabinetes que elaboram documentos para Prefeito, Secretários ou Diretores assinarem — com rastreabilidade e sem queimar numeração oficial.
+                  </p>
+                </div>
+                <span className="self-start sm:self-auto px-2 py-0.5 text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 rounded border border-amber-200 dark:border-amber-800">
+                  Gabinete &amp; Secretarias
+                </span>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-amber-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">1</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Vínculo de Assessoria no Cadastro (Configurado pelo Administrador)</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Em <b>Gestão &gt; Servidores</b>, o Administrador marca no cadastro do assessor/secretária o campo <b>"Vínculo de Assessoria (Redigir em Nome de...)"</b>, selecionando o <b>Prefeito Municipal</b> e/ou quaisquer Secretários, Procurador-Geral ou Diretores que esse servidor assessora.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-amber-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">2</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Barra de 1 Clique "Elaborando para:" no Redator Oficial</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Sempre que um assessor vinculado abre o Redator Oficial, aparece no topo a barra <b>"Elaborando para:"</b>. Com 1 clique, ele escolhe se o expediente é de <b>sua própria assinatura</b> ou em nome da <b>autoridade vinculada</b> — preenchendo automaticamente nome, cargo, matrícula e secretaria do signatário.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">3</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Separação Elaborador × Signatário &amp; Rodapé Discreto de Gabinete</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      O sistema mantém <b>rastreabilidade jurídica separada</b>: na folha timbrada consta a assinatura da autoridade, enquanto os <b>Logs e o Livro de Numeração</b> registram exatamente quem <i>elaborou</i> e quem <i>assina</i>. Se desejar, ative a opção <b>"Rodapé discreto de gabinete"</b> para imprimir uma linha sutil no rodapé A4 (ex.: <i>Elaborado por: M.S. — Mat. 001234</i>).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">4</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Fluxo Duplo de Finalização (Modo Direto vs. Modo Conferência)</h5>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1.5 text-xs">
+                      <div className="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60">
+                        <b className="text-emerald-900 dark:text-emerald-200 block mb-0.5">Emitir em Nome da Chefia (Direto)</b>
+                        <span className="text-emerald-800 dark:text-emerald-300">Para atos já despachados/autorizados pela chefia: gera e reserva o número oficial imediatamente com selo <code>ASSESSORIA</code> e auditoria completa.</span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60">
+                        <b className="text-amber-900 dark:text-amber-200 block mb-0.5">Enviar p/ Chefia (Sem Numerar)</b>
+                        <span className="text-amber-800 dark:text-amber-300">Envia a minuta pronta para a <b>Pasta da Chefia</b> com status <code>AGUARDANDO CHEFIA</code> <b>sem queimar número oficial</b> antes da aprovação.</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-indigo-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">5</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Pasta da Chefia: Conferir, Aprovar e Numerar ou Devolver com Observação</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Pelo botão <b>"Pasta da Chefia"</b> no topo (com contador de pendências) ou pelos alertas da <b>Central de Início</b>, chefes e assessores acompanham 3 abas:
+                      {' '}<b>Para Conferência</b> (abrir a minuta no Redator, <b>Aprovar e Numerar</b> em 1 clique gerando o número definitivo, ou <b>Devolver c/ Observação</b>),
+                      {' '}<b>Devolvidos</b> (o assessor lê o recado da chefia, ajusta o texto no Redator e reenvia) e
+                      {' '}<b>Enviados / Aprovados</b>. No <b>Livro de Numeração</b>, os selos <code>AGUARDANDO CHEFIA</code>, <code>DEVOLVIDO</code>, <code>ASSESSORIA</code> e <code>APROVADO CHEFIA</code> permitem filtrar tudo com 1 clique.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-emerald-50 dark:bg-emerald-950/40 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div>
+                  <b>Zero desperdício de numeração:</b> Enquanto um expediente estiver em conferência ou devolvido para ajustes, nenhum número oficial é consumido. O número sequencial só é gerado no momento exato em que a chefia aprova ou o assessor emite em modo direto autorizado.
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: INTEGRAÇÃO SEI-RJ */}
+          {activeTab === 'sei' && (
+            <div className="space-y-4 animate-in fade-in duration-150">
+              <div className="border-b border-slate-200 dark:border-slate-800 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <div>
+                  <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <ExternalLink className="w-5 h-5 text-teal-600 dark:text-teal-400" />
+                    Integração com o SEI-RJ (Estado do Rio de Janeiro)
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Use o Docs PMRC como estação de redação inteligente pré-SEI sem duplicar numeração nem quebrar a formatação do Editor SEI.
+                  </p>
+                </div>
+                <span className="self-start sm:self-auto px-2 py-0.5 text-[10px] font-bold bg-teal-100 dark:bg-teal-950/80 text-teal-800 dark:text-teal-300 rounded border border-teal-200 dark:border-teal-800">
+                  Fase 1 Ativa • Fase 2 Pronta
+                </span>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-teal-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">1</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Ative o interruptor "Modo SEI-RJ (Minuta p/ SEI)" no Redator</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Ao ligar o <b>Modo SEI-RJ</b>, o Docs PMRC oculta a geração de numeração local e delega o número oficial ao próprio SEI-RJ — evitando dois números conflitantes para o mesmo documento. Sua escolha fica salva automaticamente no navegador.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-teal-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">2</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Informe o Nº do Processo SEI-RJ e confira a Série equivalente</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Digite o número no campo <b>Nº Processo SEI-RJ</b> — o sistema aplica máscara e validação automática no padrão fluminense (<code>SEI-XXXXXX/XXXXXX/AAAA</code>) e mostra qual <b>Série SEI</b> abrir no portal estadual (indicando se deve ser <b>Documento Interno</b> no editor ou <b>Documento Externo</b> em PDF).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-teal-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">3</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Use "Copiar p/ SEI-RJ" (HTML Limpo para o Editor Interno)</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Redija com os modelos setoriais e o Assistente de IA do Docs PMRC. Quando finalizar, clique em <b>"Copiar p/ SEI-RJ"</b> e pressione <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-mono">Ctrl+V</kbd> no Editor Interno (CKEditor) do SEI-RJ. O texto vai em <b>HTML limpo</b> preservando parágrafos, recuos, negrito, itálico, listas e citações — <b>sem duplicar brasão, cabeçalho nem bloco de assinatura</b> (que o SEI gera automaticamente).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-teal-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">4</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Documento Externo em PDF e Rastreabilidade no Livro / Ctrl+K</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Para atos com layout timbrado completo (como Decretos, Portarias ou anexos assinados fora), clique em <b>"PDF p/ Doc. Externo SEI"</b>. Quando o número do processo SEI é vinculado a registros no Livro de Numeração, um selo clicável (<code>SEI-...</code>) aparece nos cartões, na tabela e na <b>Busca Global (<kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-mono">Ctrl+K</kbd>)</b>.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-indigo-50 dark:bg-indigo-950/40 p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800/60 text-xs text-indigo-900 dark:text-indigo-200 space-y-1">
+                <p className="font-bold flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <span>Fase 2 (Integração Direta via API WebServices PRODERJ — Prevista para Dezembro)</span>
+                </p>
+                <p className="leading-relaxed text-indigo-800 dark:text-indigo-300">
+                  A arquitetura do servidor já está preparada para comunicação direta com a API do SEI-RJ. Assim que as credenciais institucionais (URL do WebService, Sigla do Sistema e Chave de Serviço) forem ativadas pela Prefeitura/PRODERJ, o botão <b>"Enviar ao SEI-RJ (API)"</b> aparecerá automaticamente no Redator para criar minutas diretamente dentro do processo SEI.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: LER, ENTENDER & RESPONDER + ESCUDO LGPD + POP-UP SUPORTE IA */}
+          {activeTab === 'ler_responder' && (
+            <div className="space-y-4 animate-in fade-in duration-150">
+              <div className="border-b border-slate-200 dark:border-slate-800 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <div>
+                  <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                    Ler, Entender &amp; Responder com IA (Escudo LGPD) + Suporte em Tempo Real
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Antecipe planos de providências e minutas revisáveis a partir de documentos recebidos — para PGM, Gabinete, SMA/DRH, SMF, CGM e todas as Secretarias — com proteção LGPD rígida.
+                  </p>
+                </div>
+                <span className="self-start sm:self-auto px-2 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 rounded border border-emerald-200 dark:border-emerald-800">
+                  LGPD Lei 13.709/2018
+                </span>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">1</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Envie ou cole o expediente recebido (Extração 100% Local)</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Abra <b>"Ler &amp; Responder agora"</b> (na Central de Início, no topo do Redator, no <code>Ctrl+K</code> ou no pop-up <b>Ajuda IA</b>). Cole o texto do despacho, memorando, ofício, requerimento ou decisão judicial — ou suba um arquivo <code>.pdf</code> digital, <code>.docx</code>, <code>.odt</code>, <code>.doc</code>, <code>.rtf</code> ou <code>.txt</code>. A leitura do arquivo é feita <b>100% localmente</b>, sem enviar arquivos sigilosos para serviços de OCR externos.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">2</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Escudo LGPD Interativo: Anonimização Reversível &amp; Termos Sigilosos</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Em tempo real no seu navegador, o sistema detecta e substitui por marcadores seguros (como <code>[CPF_1]</code>, <code>[EMAIL_1]</code>, <code>[SUS_1]</code>, <code>[CONTA_1]</code>) até <b>11 categorias de dados pessoais</b>: CPF, CNPJ, RG, Cartão SUS (CNS), PIS/NIS, telefones, e-mails, dados bancários/PIX, endereços, CEP e <b>termos sigilosos que você adicionar manualmente</b> (como nomes de partes, menores ou servidores). Você pode clicar em <b>"Ver texto anonimizado"</b> para conferir exatamente o que sairá para a IA.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-rose-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">3</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Segredo de Justiça &amp; Modo 100% Local (Sem Nuvem)</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Ao detectar gatilhos legais sensíveis (<b>Segredo de Justiça — CPC art. 189</b>, <b>Dados de Saúde/CID — LGPD art. 5º, II</b>, <b>Criança/Adolescente — ECA / LGPD art. 14</b>, <b>PAD/Sindicância</b> ou <b>Sigilo Fiscal/Bancário</b>), o Escudo acende um alerta imediato e destaca o botão <b>"Modo 100% Local (Sem Nuvem)"</b>. Nesse modo, nenhum dado é enviado a provedores externos — o plano de ação e a minuta estruturada são montados localmente.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">4</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Antecipação Inteligente por Órgão &amp; Abertura Direta no Redator</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      O sistema identifica prazos, número CNJ/SEI, urgência e sugere de <b>2 a 4 providências sob medida</b> para a sua secretaria ativa (ex.: na <b>PGM</b>, antecipa tanto o <i>Memorando de Cumprimento</i> à secretaria competente quanto a <i>Petição/Ofício ao Juízo</i>; no <b>Gabinete</b>, <i>Despacho Decisório</i> ou <i>Ofício de Gabinete</i>; no <b>RH/SMA</b>, <i>Memorando Funcional</i>; na <b>SMF</b>, <i>Manifestação Orçamentária/LRF</i>; na <b>CGM</b>, <i>Diligência/Recomendação</i>). Escolha a opção, digite sua diretriz de mérito em 1 linha (ex.: <i>"deferir", "pedir dilação de 15 dias"</i>) e clique em <b>"Gerar e Abrir no Redator"</b>.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 items-start">
+                  <div className="w-6 h-6 rounded-full bg-violet-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">5</div>
+                  <div>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Pop-up Flutuante e Arrastável "Suporte IA • Docs PMRC" com Visão da Tela (LGPD)</h5>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      No canto inferior direito de qualquer tela, o botão de alta visibilidade <b>"Ajuda IA"</b> (compatível inclusive com computadores antigos) abre o chat flutuante <b>arrastável</b> — segure a barra superior para movê-lo livremente na tela ou dê duplo clique para restaurar a posição padrão. Com a barra de <b>Visão Contextual da Tela</b> (<b>Lendo tela / Pausado</b> + botão <b>Diagnosticar</b>), a IA entende o estado atual da sua rotina mantendo o <b>Escudo LGPD</b> ativo (mascarando dados pessoais e bloqueando a leitura de rascunhos sob sigilo), com atalhos diretos ao <b>Modo SEI-RJ</b>, <b>Ler &amp; Responder</b> e <b>Guia A4</b>.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-amber-50 dark:bg-amber-950/40 p-3.5 rounded-xl border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <b>Revisão Humana Obrigatória:</b> Toda minuta aberta no Redator exibe um painel de checklist destacando prazos e trechos <code>[COMPLETAR: ...]</code> para conferência. A IA antecipa o rascunho técnico e a estrutura, mas a validação final e a assinatura pertencem sempre ao servidor responsável.
                 </div>
               </div>
             </div>
@@ -740,40 +1083,40 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                   <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
                     <h5 className="font-bold text-slate-800 dark:text-slate-200 mb-1 flex items-center gap-1.5">
                       <Search className="w-3.5 h-3.5 text-sky-500" />
-                      Filtros Rápidos & Ordenação por Data
+                      Filtros Rápidos, Status de Chefia &amp; Ordenação
                     </h5>
                     <p className="text-slate-600 dark:text-slate-400">
-                      Use os botões rápidos de 1 clique (<b>Todos</b>, <b>Meus documentos</b>, <b>Hoje</b>, <b>Este mês</b>, <b>Ofícios</b> e <b>Memorandos</b>) e alterne a classificação da coluna <b>DataHora</b> entre <b>Mais recentes (Decrescente)</b> e <b>Mais antigos (Crescente)</b>.
+                      Use os filtros de 1 clique (<b>Todos</b>, <b>Meus documentos</b>, <b>Hoje</b>, <b>Este mês</b>, <b>Ofícios</b>, <b>Memorandos</b> e filtros de <b>Pasta da Chefia / Assessoria</b>) com selos <code>AGUARDANDO CHEFIA</code>, <code>DEVOLVIDO</code>, <code>ASSESSORIA</code> e <code>APROVADO CHEFIA</code>, além da ordenação por Data/Hora.
+                    </p>
+                  </div>
+
+                  <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
+                    <h5 className="font-bold text-slate-800 dark:text-slate-200 mb-1 flex items-center gap-1.5">
+                      <FileCheck2 className="w-3.5 h-3.5 text-amber-600" />
+                      Edição Auditada de Documentos Salvos
+                    </h5>
+                    <p className="text-slate-600 dark:text-slate-400">
+                      O <b>criador/elaborador</b> do documento (ou a chefia signatária / Admin) pode clicar em <b>"Editar"</b> em um documento já salvo para corrigir o texto ou metadados <b>mantendo o mesmo número oficial</b>. Toda alteração exige motivo e fica gravada automaticamente nos <b>Logs de Auditoria</b>.
                     </p>
                   </div>
 
                   <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
                     <h5 className="font-bold text-slate-800 dark:text-slate-200 mb-1 flex items-center gap-1.5">
                       <FileText className="w-3.5 h-3.5 text-indigo-500" />
-                      Reaproveitar Documento ("Usar como base")
+                      Reaproveitar ("Usar como base") &amp; Resposta Cruzada
                     </h5>
                     <p className="text-slate-600 dark:text-slate-400">
-                      Precisa emitir um documento parecido com outro já expedido? Clique em <b>"Usar como base"</b> para copiar tipo, destinatário e assunto direto para o Redator <b>sem repetir o número antigo</b> — um novo número sequencial será gerado ao finalizar.
+                      Clique em <b>"Usar como base"</b> para copiar tipo, destinatário e assunto para um novo número sequencial, ou clique em <b>"Responder"</b> (no Livro ou na barra <b>Atos Recentes</b>) para abrir o Redator já citando o expediente respondido.
                     </p>
                   </div>
 
                   <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
                     <h5 className="font-bold text-slate-800 dark:text-slate-200 mb-1 flex items-center gap-1.5">
-                      <Send className="w-3.5 h-3.5 text-emerald-500" />
-                      Resposta Oficial Cruzada
+                      <Shield className="w-3.5 h-3.5 text-emerald-500" />
+                      Cartões Mobile &amp; Privacidade por Escopo
                     </h5>
                     <p className="text-slate-600 dark:text-slate-400">
-                      Ao clicar em <b>"Responder"</b> em um documento do Livro (ou na barra <b>"Atos Recentes"</b> no topo), o Redator abre preenchido com o destinatário e citando automaticamente o número anterior no assunto.
-                    </p>
-                  </div>
-
-                  <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
-                    <h5 className="font-bold text-slate-800 dark:text-slate-200 mb-1 flex items-center gap-1.5">
-                      <Shield className="w-3.5 h-3.5 text-amber-500" />
-                      Cartões Mobile & Privacidade por Escopo
-                    </h5>
-                    <p className="text-slate-600 dark:text-slate-400">
-                      Alterne entre visualização em <b>Cartões</b> (ideal no celular) ou <b>Tabela</b>. A listagem respeita automaticamente o nível de acessibilidade configurado para sua matrícula (Secretaria, Departamento ou Próprios).
+                      Alterne entre visualização em <b>Cartões</b> (ideal no celular) ou <b>Tabela</b>. A listagem respeita automaticamente o nível de acessibilidade configurado para sua matrícula (Secretaria, Departamento ou Próprios) e distingue Elaborador × Signatário.
                     </p>
                   </div>
                 </div>
@@ -787,7 +1130,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
               <div className="border-b border-slate-200 dark:border-slate-800 pb-2">
                 <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                   <Key className="w-5 h-5 text-amber-500" />
-                  Acesso, Verificação de Matrícula, Autoatendimento e Aprovação (v1.6)
+                  Acesso, Verificação de Matrícula, Autoatendimento e Aprovação
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   Fluxo simplificado na tela de login com 2 ações diretas, alteração do próprio nome/senha e controle administrativo.
@@ -989,13 +1332,13 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
 
                 <div className="flex items-center gap-3.5 p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
                   <img
-                    src="/pwa-192x192.png"
-                    alt="Ícone oficial DOCS PMRC Rio Claro"
+                    src="/docs-pmrc-192.png"
+                    alt="Ícone oficial Docs PMRC Rio Claro"
                     className="w-14 h-14 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs shrink-0 object-cover"
                   />
                   <div>
                     <p className="font-bold text-slate-900 dark:text-slate-100">
-                      Ícone Oficial na Tela Inicial: DOCS PMRC
+                      Ícone Oficial na Tela Inicial: Docs PMRC
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       Ao instalar no computador (Windows, Mac, Linux) ou celular (Android e iPhone), este ícone oficial aparece diretamente na Área de Trabalho e na Tela de Início.
@@ -1009,7 +1352,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                     <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-400">
                       <li>Clique no botão <b>"Instalar Aplicativo"</b> no topo ou lateral da tela.</li>
                       <li>Ou clique no ícone de monitor com setinha na barra de endereços do navegador.</li>
-                      <li>Confirme em <b>"Instalar"</b>. Um atalho com o ícone oficial <b>DOCS PMRC</b> será criado na sua Área de Trabalho.</li>
+                      <li>Confirme em <b>"Instalar"</b>. Um atalho com o ícone oficial <b>Docs PMRC</b> será criado na sua Área de Trabalho.</li>
                     </ol>
                   </div>
 
@@ -1030,7 +1373,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                   </p>
                   <ul className="list-disc list-inside space-y-1 text-sky-900 dark:text-sky-300 pl-1">
                     <li><b>Aparência:</b> escolha entre <b>Claro</b>, <b>Escuro</b> ou <b>Automático</b> (acompanha o tema do seu celular ou Windows).</li>
-                    <li><b>5 Paletas de Cores:</b> Azul Institucional, Esmeralda, Índigo, Grafite ou Âmbar — preservando sempre o papel timbrado A4 em branco puro para impressão.</li>
+                    <li><b>6 Paletas de Cores:</b> Azul Institucional, Esmeralda, Índigo, Grafite, Âmbar ou <b>Rosa Romântico</b> — preservando sempre o papel timbrado A4 em branco puro para impressão.</li>
                     <li><b>Estilo dos Formulários:</b> escolha <b>Padrão</b>, <b>Celular / Toque Ampliado</b> (botões e campos maiores com fonte 16px que evita zoom automático no celular) ou <b>Alto Contraste</b> (bordas reforçadas para leitura).</li>
                   </ul>
                 </div>
@@ -1044,7 +1387,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
               <div className="border-b border-slate-200 dark:border-slate-800 pb-2">
                   <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <Shield className="w-5 h-5 text-indigo-500" />
-                    Painel de Gestão & Administração Municipal (v2.0)
+                    Painel de Gestão & Administração Municipal
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     Instruções exclusivas para chefias de departamento e administradores credenciados.
@@ -1075,7 +1418,10 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                         <b>Numeração &amp; Marco Zero (Implantação em Novas Secretarias):</b> Configure o último número do livro físico/planilha anterior de cada pasta (ex: Gabinete do Prefeito, PGM, Finanças) e defina quais espécies seguem <b>Sequência Global Municipal</b> (ex: <code>DECRETO</code> e <code>PORTARIA</code>).
                       </li>
                       <li>
-                        <b>Filtro de Acessibilidade Documental &amp; Auditoria:</b> Defina por servidor o escopo de leitura no Livro (<i>Toda a Secretaria</i>, <i>Apenas o Departamento</i>, <i>Apenas Próprios</i>) e exporte os relatórios cadastrais em CSV compatível com Excel.
+                        <b>Vínculo de Assessoria (Redigir em Nome de...):</b> No cadastro de cada servidor (secretárias, chefes de gabinete e assessores), marque quais autoridades ele está autorizado a assessorar (incluindo o <b>Prefeito Municipal</b> e titulares de secretarias), liberando a barra <b>"Elaborando para:"</b> no Redator e o fluxo de aprovação da <b>Pasta da Chefia</b>.
+                      </li>
+                      <li>
+                        <b>Filtro de Acessibilidade Documental &amp; Auditoria Completa:</b> Defina por servidor o escopo de leitura no Livro (<i>Toda a Secretaria</i>, <i>Apenas o Departamento</i>, <i>Apenas Próprios</i>), acompanhe nos <b>Logs</b> todas as edições pós-salvamento e delegações de assessoria (Elaborador × Signatário) e exporte os relatórios cadastrais em CSV compatível com Excel.
                       </li>
                     </ul>
                   </div>
@@ -1128,6 +1474,38 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
                   <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Folha Timbrada Oficial &amp; PII Masking</dt>
                   <dd className="text-slate-600 dark:text-slate-400"><b>Timbrado</b> traz o brasão oficial de Rio Claro em A4. <b>PII Masking</b> mascara CPFs e e-mails antes de consultar a IA (conformidade LGPD).</dd>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">SEI-RJ (Modo SEI &amp; HTML Limpo)</dt>
+                  <dd className="text-slate-600 dark:text-slate-400">Modo do Redator que vincula processos <code>SEI-XXXXXX/XXXXXX/AAAA</code>, delega a numeração ao SEI-RJ e copia o texto limpo para o Editor Interno do SEI.</dd>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Busca Global Instantânea (Ctrl+K)</dt>
+                  <dd className="text-slate-600 dark:text-slate-400">Barra única no topo que pesquisa simultaneamente documentos do Livro (inclusive Nº SEI), modelos setoriais, servidores/matrículas e tópicos do Guia.</dd>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Escudo LGPD &amp; Modo 100% Local</dt>
+                  <dd className="text-slate-600 dark:text-slate-400">Camada de privacidade que mascara 11 categorias de dados pessoais localmente antes da IA e bloqueia envio à nuvem em casos de Segredo de Justiça, saúde, ECA ou PAD.</dd>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Ler &amp; Responder + Pop-up Ajuda IA Arrastável</dt>
+                  <dd className="text-slate-600 dark:text-slate-400">Triagem inteligente que lê expedientes recebidos e sugere respostas sob medida, somada ao chat flutuante arrastável com <b>Visão Contextual da Tela (Escudo LGPD)</b>.</dd>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Assessoria Documental &amp; Pasta da Chefia</dt>
+                  <dd className="text-slate-600 dark:text-slate-400">Fluxo em que secretárias/assessores redigem em nome de uma autoridade (Elaborador × Signatário) podendo emitir direto ou enviar para conferência <b>sem queimar número oficial</b>.</dd>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Edição Auditada Pós-Emissão</dt>
+                  <dd className="text-slate-600 dark:text-slate-400">Permite ao criador/elaborador (ou chefia/Admin) corrigir um documento já salvo mantendo o mesmo número oficial, com justificativa e resumo gravados nos Logs.</dd>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Caracteres Não Imprimíveis (<code>¶</code>) &amp; <code>Aa Itens</code></dt>
+                  <dd className="text-slate-600 dark:text-slate-400">Recursos do Modo Avançado que revelam espaços/quebras durante a revisão (sem sair no PDF) e permitem ajustar o tamanho de fonte de cada parte do documento.</dd>
+                </div>
+                <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Matrícula nº na Assinatura &amp; Vocativo Editável</dt>
+                  <dd className="text-slate-600 dark:text-slate-400">Identificação funcional da matrícula impressa sob o cargo do signatário (Individual ou Dupla) e escolha/edição livre do chamamento inicial do documento.</dd>
                 </div>
               </dl>
             </div>

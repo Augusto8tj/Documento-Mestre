@@ -434,7 +434,7 @@
 
 /* =========================================================================
    SISTEMA DINÂMICO DE TEMAS, CORES E FORMULÁRIOS RESPONSIVOS (SGEP)
-   Suporte completo a Claro, Escuro, Automático, 5 Paletas e 3 Estilos de Form.
+   Suporte completo a Claro, Escuro, Automático, 6 Paletas e 3 Estilos de Form.
    Não altera o documento timbrado oficial A4 (#print-area-content / .sgep-rich-doc).
    ========================================================================= */
 :root {
@@ -699,6 +699,58 @@
   --sgep-surface-bg: #1c130a;
   --sgep-surface-subtle: #261a0e;
   --sgep-surface-border: #422c16;
+}
+
+/* Paleta: Rosa Romântico (Tons rosados suaves e elegantes) */
+:root[data-theme-palette="rosado"] {
+  --sgep-accent: #db2777;
+  --sgep-accent-hover: #be185d;
+  --sgep-accent-deep: #9d174d;
+  --sgep-accent-ring: rgba(219, 39, 119, 0.28);
+  --sgep-accent-soft: #fdf2f8;
+  --sgep-accent-soft-hover: #fce7f3;
+  --sgep-accent-border: #fbcfe8;
+  --sgep-accent-text: #be185d;
+  --sgep-header-bg: #4a102c;
+  --sgep-header-border: #7a214a;
+  --sgep-hero-from: #4a102c;
+  --sgep-hero-via: #831843;
+  --sgep-hero-to: #db2777;
+  --sgep-page-bg: #fdf5f8;
+  --sgep-surface-bg: #ffffff;
+  --sgep-surface-subtle: #fef7fa;
+  --sgep-surface-border: #f5d0e0;
+
+  --color-blue-50: #fdf2f8;
+  --color-blue-100: #fce7f3;
+  --color-blue-200: #fbcfe8;
+  --color-blue-300: #f9a8d4;
+  --color-blue-400: #f472b6;
+  --color-blue-500: #ec4899;
+  --color-blue-600: #db2777;
+  --color-blue-700: #be185d;
+  --color-blue-800: #9d174d;
+  --color-blue-900: #831843;
+  --color-blue-950: #500724;
+}
+:root.dark[data-theme-palette="rosado"] {
+  --sgep-accent: #ec4899;
+  --sgep-accent-hover: #db2777;
+  --sgep-accent-deep: #be185d;
+  --sgep-accent-ring: rgba(244, 114, 182, 0.35);
+  --sgep-accent-soft: rgba(236, 72, 153, 0.18);
+  --sgep-accent-soft-hover: rgba(236, 72, 153, 0.28);
+  --sgep-accent-border: rgba(244, 114, 182, 0.38);
+  --sgep-accent-text: #f9a8d4;
+  --sgep-header-bg: #2a0919;
+  --sgep-header-border: #591636;
+  --sgep-hero-from: #260817;
+  --sgep-hero-via: #4c112d;
+  --sgep-hero-to: #9d174d;
+  --sgep-page-bg: #14070e;
+  --sgep-surface-bg: #1e0b15;
+  --sgep-surface-subtle: #29101d;
+  --sgep-surface-border: #4a1d34;
 }
 
 /* Proteção absoluta das cores institucionais oficiais no Papel Timbrado A4 e nos Swatches do Seletor */
@@ -984,9 +1036,13 @@ body {
 .sgep-rich-editor p,
 .sgep-rich-editor > div {
   margin: 0 0 0.65rem 0;
-  padding-left: var(--redator-indent-2, 0cm);
-  text-indent: var(--redator-indent-1, 0cm);
-  line-height: 1.55;
+  padding-left: var(--p-indent-2, var(--redator-indent-2, 0cm));
+  text-indent: var(--p-indent-1, var(--redator-indent-1, 0cm));
+  line-height: var(--p-line-height, var(--redator-line-height, 1.55));
+  position: relative;
+}
+.sgep-rich-editor p[data-p-custom="1"] {
+  box-shadow: inset 2px 0 0 rgba(99, 102, 241, 0.55);
 }
 .sgep-rich-editor p:last-child,
 .sgep-rich-editor > div:last-child {
@@ -1014,6 +1070,45 @@ body {
   padding: 0 3px;
   border-radius: 2px;
 }
+.sgep-rich-editor sup {
+  font-size: 0.72em;
+  vertical-align: super;
+  line-height: 0;
+}
+.sgep-rich-editor sub {
+  font-size: 0.72em;
+  vertical-align: sub;
+  line-height: 0;
+}
+.sgep-rich-editor table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.6rem 0 0.75rem 0;
+  text-indent: 0 !important;
+  font-size: 0.92em;
+}
+.sgep-rich-editor th,
+.sgep-rich-editor td {
+  border: 1px solid #94a3b8;
+  padding: 5px 8px;
+  text-align: left;
+  vertical-align: top;
+  text-indent: 0 !important;
+  line-height: 1.35;
+}
+.sgep-rich-editor th {
+  background-color: #f1f5f9;
+  font-weight: 700;
+  color: #0f172a;
+}
+:root.dark .sgep-rich-editor th {
+  background-color: #1e293b;
+  color: #e2e8f0;
+  border-color: #475569;
+}
+:root.dark .sgep-rich-editor td {
+  border-color: #475569;
+}
 .sgep-rich-editor ul {
   list-style-type: disc !important;
   padding-left: 2rem !important;
@@ -1029,6 +1124,7 @@ body {
 .sgep-rich-editor li {
   margin-bottom: 0.25rem !important;
   text-indent: 0 !important;
+  line-height: var(--redator-line-height, 1.55);
 }
 .sgep-rich-editor blockquote {
   border-left: 3px solid #002b82 !important;
@@ -1037,6 +1133,7 @@ body {
   font-style: italic !important;
   color: #334155;
   text-indent: 0 !important;
+  line-height: var(--redator-line-height, 1.55);
 }
 :root.dark .sgep-rich-editor blockquote {
   border-left-color: #60a5fa !important;
@@ -1066,6 +1163,110 @@ body {
   border-color: rgba(245, 158, 11, 0.6);
 }
 
+/* Camada Espelho de Caracteres Não Imprimíveis (¶ parágrafos, · espaços, ↵ quebras, → tabulações)
+   Zero interferência no cursor ou na digitação do contentEditable! */
+.sgep-invisibles-mirror {
+  pointer-events: none;
+  user-select: none;
+  color: transparent !important;
+  overflow: hidden;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.sgep-invisibles-mirror *,
+.sgep-invisibles-mirror mark,
+.sgep-invisibles-mirror .sgep-campo-badge {
+  color: transparent !important;
+  background-color: transparent !important;
+  border-color: transparent !important;
+  text-decoration-color: transparent !important;
+  box-shadow: none !important;
+}
+.sgep-invisibles-mirror p::after,
+.sgep-invisibles-mirror > div::after,
+.sgep-invisibles-mirror li::after,
+.sgep-invisibles-mirror blockquote::after {
+  content: "¶";
+  color: #2563eb;
+  opacity: 0.72;
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  font-size: 0.82em;
+  font-style: normal;
+  font-weight: 700;
+  margin-left: 2px;
+  text-indent: 0;
+}
+:root.dark .sgep-invisibles-mirror p::after,
+:root.dark .sgep-invisibles-mirror > div::after,
+:root.dark .sgep-invisibles-mirror li::after,
+:root.dark .sgep-invisibles-mirror blockquote::after {
+  color: #60a5fa;
+}
+.sgep-invisibles-mirror .sgep-vis-sp {
+  position: relative;
+  display: inline;
+  color: transparent !important;
+}
+.sgep-invisibles-mirror .sgep-vis-sp::after {
+  content: "·";
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #3b82f6;
+  opacity: 0.82;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-weight: 800;
+  font-style: normal;
+  line-height: 1;
+}
+:root.dark .sgep-invisibles-mirror .sgep-vis-sp::after {
+  color: #60a5fa;
+}
+.sgep-invisibles-mirror .sgep-vis-sp-dup::after {
+  color: #d97706 !important;
+  background-color: rgba(251, 191, 36, 0.25);
+  border-radius: 2px;
+  opacity: 1;
+}
+.sgep-invisibles-mirror .sgep-vis-br {
+  position: relative;
+  display: inline-block;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  vertical-align: baseline;
+}
+.sgep-invisibles-mirror .sgep-vis-br::after {
+  content: "↵";
+  position: absolute;
+  left: 1px;
+  bottom: -1px;
+  color: #0ea5e9;
+  opacity: 0.85;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.8em;
+  font-weight: 700;
+  font-style: normal;
+}
+.sgep-invisibles-mirror .sgep-vis-tab-mark {
+  position: absolute;
+  left: 2px;
+  top: 0.15em;
+  color: #6366f1 !important;
+  opacity: 0.72;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72em;
+  font-style: normal;
+  font-weight: 700;
+  text-indent: 0;
+  letter-spacing: -1px;
+}
+:root.dark .sgep-invisibles-mirror .sgep-vis-tab-mark {
+  color: #818cf8 !important;
+}
+
 /* Proteção estrita de proporção oficial para o Brasão Municipal de Rio Claro RJ */
 img[alt*="Brasão"], img[alt*="brasao"], .brasao-oficial-img {
   aspect-ratio: 86 / 100 !important;
@@ -1077,6 +1278,51 @@ img[alt*="Brasão"], img[alt*="brasao"], .brasao-oficial-img {
 .html2pdf__container,
 #pdf-capture-container {
   pointer-events: none !important;
+}
+
+/* Botão flutuante "Ajuda IA" e cabeçalho do pop-up com cores sólidas HEX + gradiente sRGB padrão
+   (garante contraste e visibilidade total em computadores/SOs antigos sem suporte a oklab ou color-mix) */
+.sgep-ajuda-ia-fab {
+  background-color: #0b316b !important;
+  background-image: -webkit-linear-gradient(135deg, #082552 0%, #0369a1 100%) !important;
+  background-image: linear-gradient(135deg, #082552 0%, #0369a1 100%) !important;
+  color: #ffffff !important;
+  border: 2px solid #ffffff !important;
+  outline: 2px solid #082552;
+  box-shadow: 0 10px 24px rgba(8, 37, 82, 0.45), 0 4px 10px rgba(3, 105, 161, 0.35) !important;
+  opacity: 1 !important;
+}
+.sgep-ajuda-ia-fab:hover {
+  background-color: #0369a1 !important;
+  background-image: -webkit-linear-gradient(135deg, #0b316b 0%, #0284c7 100%) !important;
+  background-image: linear-gradient(135deg, #0b316b 0%, #0284c7 100%) !important;
+  box-shadow: 0 12px 28px rgba(8, 37, 82, 0.55), 0 4px 12px rgba(2, 132, 199, 0.45) !important;
+}
+.sgep-ajuda-ia-fab:focus-visible {
+  outline: 3px solid #38bdf8;
+  outline-offset: 2px;
+}
+.sgep-ajuda-ia-fab.sgep-ajuda-ia-fab-open {
+  background-color: #0f172a !important;
+  background-image: none !important;
+  color: #ffffff !important;
+  border: 2px solid #cbd5e1 !important;
+  outline: 2px solid #0f172a;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.45) !important;
+}
+.sgep-ajuda-ia-fab.sgep-ajuda-ia-fab-open:hover {
+  background-color: #1e293b !important;
+}
+.sgep-ajuda-ia-fab-dot {
+  background-color: #34d399 !important;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.35);
+}
+.sgep-ajuda-ia-header {
+  background-color: #082552 !important;
+  background-image: -webkit-linear-gradient(135deg, #082552 0%, #075985 100%) !important;
+  background-image: linear-gradient(135deg, #082552 0%, #075985 100%) !important;
+  color: #ffffff !important;
 }
 
 @page {

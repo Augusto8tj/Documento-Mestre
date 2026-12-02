@@ -589,6 +589,10 @@ function doGet(e) {
         const idxDestinatario = findColumnIndex(numHeaders, ['destinatario', 'destino', 'orgao', 'para']);
         const idxSecretaria = findColumnIndex(numHeaders, ['secretaria', 'secretariaorigem', 'lotacao', 'orgao']);
         const idxDepartamento = findColumnIndex(numHeaders, ['departamento', 'depto', 'divisao', 'setorinterno', 'setor']);
+        const idxProcessoSei = findColumnIndex(numHeaders, ['processosei', 'processo_sei', 'sei']);
+        const idxConteudo = findColumnIndex(numHeaders, ['conteudo', 'texto', 'corpo']);
+        const idxUltimaEdicao = findColumnIndex(numHeaders, ['ultimaedicao', 'ultima_edicao', 'editadoem']);
+        const idxTotalEdicoes = findColumnIndex(numHeaders, ['totaledicoes', 'total_edicoes', 'edicoes']);
 
         const destSet = new Set();
         const assSet = new Set();
@@ -605,6 +609,10 @@ function doGet(e) {
           const rawDest = idxDestinatario !== -1 ? row[idxDestinatario] : (row.length > 5 ? row[5] : '');
           const rawSec = idxSecretaria !== -1 ? row[idxSecretaria] : (row.length > 6 ? row[6] : '');
           const rawDepto = idxDepartamento !== -1 ? row[idxDepartamento] : (row.length > 7 ? row[7] : '');
+          const rawSei = idxProcessoSei !== -1 ? row[idxProcessoSei] : '';
+          const rawConteudo = idxConteudo !== -1 ? row[idxConteudo] : '';
+          const rawUltEdicao = idxUltimaEdicao !== -1 ? row[idxUltimaEdicao] : '';
+          const rawTotEdicoes = idxTotalEdicoes !== -1 ? row[idxTotalEdicoes] : 0;
 
           let dataHoraStr = '';
           if (rawData instanceof Date) {
@@ -622,6 +630,12 @@ function doGet(e) {
           const destStr = String(rawDest || '').trim();
           const secStr = String(rawSec || '').trim() || 'Secretaria Municipal de Administração (SMA)';
           const deptoStr = String(rawDepto || '').trim() || (mesmaSecretaria(secStr, 'SMA') ? 'Departamento de Recursos Humanos (DRH)' : 'Gabinete');
+          const seiStr = String(rawSei || '').trim();
+          const conteudoStr = String(rawConteudo || '');
+          const ultEdicaoStr = rawUltEdicao instanceof Date
+            ? Utilities.formatDate(rawUltEdicao, TZ, "yyyy-MM-dd'T'HH:mm:ss")
+            : String(rawUltEdicao || '').trim();
+          const totEdicoesNum = parseInt(rawTotEdicoes, 10) || 0;
 
           // Isolamento estrito por Secretaria, Departamento e Filtro de Acessibilidade no servidor
           if (filtrarPorSessao) {
@@ -633,7 +647,7 @@ function doGet(e) {
           if (secStr) secSet.add(secStr);
           if (deptoStr) depSet.add(deptoStr);
 
-          registrosNumeracao.push({
+          const itemReg = {
             dataHora: dataHoraStr,
             tipoDocumento: tipoStr,
             numero: numStr,
@@ -643,7 +657,12 @@ function doGet(e) {
             destinatario: destStr,
             secretaria: secStr,
             departamento: deptoStr
-          });
+          };
+          if (seiStr) itemReg.processoSei = seiStr;
+          if (conteudoStr) itemReg.conteudo = conteudoStr;
+          if (ultEdicaoStr) itemReg.ultimaEdicaoEm = ultEdicaoStr;
+          if (totEdicoesNum > 0) itemReg.totalEdicoes = totEdicoesNum;
+          registrosNumeracao.push(itemReg);
         }
         sugestoes.destinatarios = Array.from(destSet).filter(Boolean).sort();
         sugestoes.assuntos = Array.from(assSet).filter(Boolean).sort();
@@ -1320,6 +1339,26 @@ function doPost(e) {
       const assuntoFinal = req.assunto ? String(req.assunto).trim() : 'Sem assunto informado';
       const destinatarioFinal = req.destinatario ? String(req.destinatario).trim() : 'Administração Geral';
 
+      let idxProcessoSei = findColumnIndex(headers, ['processosei', 'processo_sei', 'sei']);
+      let idxConteudo = findColumnIndex(headers, ['conteudo', 'texto', 'corpo']);
+      let idxUltimaEdicao = findColumnIndex(headers, ['ultimaedicao', 'ultima_edicao', 'editadoem']);
+      let idxTotalEdicoes = findColumnIndex(headers, ['totaledicoes', 'total_edicoes', 'edicoes']);
+
+      const processoSeiFinal = req.processoSei ? String(req.processoSei).trim().toUpperCase() : '';
+      const conteudoFinal = req.conteudo ? String(req.conteudo).slice(0, 45000) : '';
+
+      if ((processoSeiFinal || conteudoFinal) && idxProcessoSei === -1) {
+        const colNovaSei = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, colNovaSei).setValue('ProcessoSEI').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxProcessoSei = colNovaSei - 1;
+      }
+      if (conteudoFinal && idxConteudo === -1) {
+        const colNovoCont = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, colNovoCont).setValue('Conteudo').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxConteudo = colNovoCont - 1;
+      }
+      headers = sheetNum.getRange(1, 1, 1, sheetNum.getLastColumn()).getValues()[0].map(function(h) { return String(h).trim(); });
+
       const totalColunas = Math.max(headers.length, 8);
       const rowToAppend = new Array(totalColunas).fill('');
 
@@ -1331,6 +1370,10 @@ function doPost(e) {
       rowToAppend[idxDestinatario !== -1 ? idxDestinatario : 5] = destinatarioFinal;
       rowToAppend[idxSecretaria !== -1 ? idxSecretaria : 6] = reqSecretaria;
       rowToAppend[idxDepartamento !== -1 ? idxDepartamento : 7] = reqDepartamento;
+      if (idxProcessoSei !== -1 && processoSeiFinal) rowToAppend[idxProcessoSei] = processoSeiFinal;
+      if (idxConteudo !== -1 && conteudoFinal) rowToAppend[idxConteudo] = conteudoFinal;
+      if (idxUltimaEdicao !== -1) rowToAppend[idxUltimaEdicao] = '';
+      if (idxTotalEdicoes !== -1) rowToAppend[idxTotalEdicoes] = 0;
 
       sheetNum.appendRow(rowToAppend);
 
@@ -1353,7 +1396,9 @@ function doPost(e) {
         servidor: reqServidor,
         dataHora: dataHoraIso,
         incluirSigla: incluirSigla,
-        sequenciaGlobal: usarSequenciaGlobal
+        sequenciaGlobal: usarSequenciaGlobal,
+        processoSei: processoSeiFinal,
+        conteudo: conteudoFinal
       });
     }
 
@@ -1699,6 +1744,160 @@ function doPost(e) {
           success: true,
           numero: alvoNum,
           novoAssunto: novoAssunto
+        });
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
+    // 7F. AÇÃO: EDITAR_DOCUMENTO (Permite ao criador editar documento já salvo mantendo a numeração — com Auditoria obrigatória)
+    if (action === 'EDITAR_DOCUMENTO') {
+      const sessaoEd = req.token ? validarSessao(req.token) : null;
+      const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
+      if (!sheetNum) throw new Error("Aba 'Numeração' não encontrada na planilha.");
+
+      const alvoNum = String(req.numero || '').trim();
+      const alvoTipo = normTipo(req.tipoDocumento || '');
+      const alvoSec = req.secretaria ? canonicalSigla(req.secretaria) : '';
+      if (!alvoNum) throw new Error('Número do documento é obrigatório para edição.');
+
+      const autorNome = (sessaoEd && sessaoEd.nome) ? String(sessaoEd.nome).trim() : String(req.usuarioNome || req.usuarioLogado || '').trim();
+      const autorMat = (sessaoEd && sessaoEd.matricula) ? String(sessaoEd.matricula).replace(/\\D+/g, '').trim() : String(req.matricula || '').replace(/\\D+/g, '').trim();
+      const autorIdent = req.usuarioLogado || (autorMat ? autorNome + ' (' + autorMat + ')' : (autorNome || 'Servidor Municipal'));
+
+      const novoAssunto = String(req.assunto || '').trim() || 'Sem assunto informado';
+      const novoDestinatario = String(req.destinatario || '').trim() || 'Não informado';
+      const novoDepartamento = String(req.departamento || '').trim();
+      const novoProcessoSei = String(req.processoSei || '').trim().toUpperCase();
+      const novoConteudo = req.conteudo !== undefined ? String(req.conteudo).slice(0, 45000) : '';
+      const motivoEdicao = String(req.motivo || 'Correção / atualização pelo criador').trim().slice(0, 300);
+      const resumoAlteracoes = String(req.resumoAlteracoes || '').trim().slice(0, 500);
+
+      const lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+      try {
+        let headers = sheetNum.getRange(1, 1, 1, Math.max(sheetNum.getLastColumn(), 8)).getValues()[0].map(function(h) { return String(h).trim(); });
+        let idxProcessoSei = findColumnIndex(headers, ['processosei', 'processo_sei', 'sei']);
+        let idxConteudo = findColumnIndex(headers, ['conteudo', 'texto', 'corpo']);
+        let idxUltimaEdicao = findColumnIndex(headers, ['ultimaedicao', 'ultima_edicao', 'editadoem']);
+        let idxTotalEdicoes = findColumnIndex(headers, ['totaledicoes', 'total_edicoes', 'edicoes']);
+
+        if (idxProcessoSei === -1) {
+          const c = sheetNum.getLastColumn() + 1;
+          sheetNum.getRange(1, c).setValue('ProcessoSEI').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+          idxProcessoSei = c - 1;
+        }
+        if (idxConteudo === -1) {
+          const c = sheetNum.getLastColumn() + 1;
+          sheetNum.getRange(1, c).setValue('Conteudo').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+          idxConteudo = c - 1;
+        }
+        if (idxUltimaEdicao === -1) {
+          const c = sheetNum.getLastColumn() + 1;
+          sheetNum.getRange(1, c).setValue('UltimaEdicao').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+          idxUltimaEdicao = c - 1;
+        }
+        if (idxTotalEdicoes === -1) {
+          const c = sheetNum.getLastColumn() + 1;
+          sheetNum.getRange(1, c).setValue('TotalEdicoes').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+          idxTotalEdicoes = c - 1;
+        }
+
+        const data = sheetNum.getDataRange().getValues();
+        headers = data[0] ? data[0].map(function(h) { return String(h).trim(); }) : [];
+        const idxTipo = findColumnIndex(headers, ['tipodocumento', 'tipodoc', 'tipo']);
+        const idxNum = findColumnIndex(headers, ['numero', 'num', 'nº']);
+        const idxAssunto = findColumnIndex(headers, ['assunto', 'objeto', 'descricao']);
+        const idxServidor = findColumnIndex(headers, ['servidor', 'usuario', 'autor', 'responsavel']);
+        const idxDestinatario = findColumnIndex(headers, ['destinatario', 'destino', 'orgao', 'para']);
+        const idxSec = findColumnIndex(headers, ['secretaria', 'orgao', 'pasta']);
+        const idxDepto = findColumnIndex(headers, ['departamento', 'depto', 'divisao', 'setorinterno', 'setor']);
+
+        const colTipo = idxTipo !== -1 ? idxTipo : 1;
+        const colNum = idxNum !== -1 ? idxNum : 2;
+        const colAssunto = idxAssunto !== -1 ? idxAssunto : 3;
+        const colServ = idxServidor !== -1 ? idxServidor : 4;
+        const colDest = idxDestinatario !== -1 ? idxDestinatario : 5;
+        const colSec = idxSec !== -1 ? idxSec : 6;
+        const colDepto = idxDepto !== -1 ? idxDepto : 7;
+
+        const normStrEd = function(s) {
+          return String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/\\s+/g, ' ').trim();
+        };
+
+        let targetRowIdx = -1;
+        for (let r = data.length - 1; r >= 1; r--) {
+          const rowNum = textoNumero(data[r][colNum]);
+          const rowTipo = normTipo(data[r][colTipo] || '');
+          const rowSec = canonicalSigla(data[r][colSec] || '');
+          if (rowNum !== alvoNum) continue;
+          if (alvoTipo && rowTipo && rowTipo !== alvoTipo) continue;
+          if (alvoSec && rowSec && rowSec !== alvoSec) continue;
+          targetRowIdx = r;
+          break;
+        }
+
+        if (targetRowIdx === -1) {
+          throw new Error('Registro não encontrado na aba Numeração para edição.');
+        }
+
+        const assuntoAnterior = String(data[targetRowIdx][colAssunto] || '').trim();
+        if (/^\\[ANULADO/i.test(assuntoAnterior) || /^\\[MARCO ZERO/i.test(assuntoAnterior)) {
+          throw new Error('Documentos anulados ou marcos zero não podem ser editados.');
+        }
+
+        const autorOriginalRaw = String(data[targetRowIdx][colServ] || '').trim();
+        const matMatchOrig = autorOriginalRaw.match(/\\((\\d+)\\)/);
+        const origMat = matMatchOrig ? matMatchOrig[1] : '';
+        const origNomeSemMat = normStrEd(autorOriginalRaw.replace(/\\([^)]*\\)/g, ''));
+        const reqNomeSemMat = normStrEd(autorNome.replace(/\\([^)]*\\)/g, ''));
+
+        const ehCriador =
+          (autorMat && origMat && autorMat === origMat) ||
+          (reqNomeSemMat && origNomeSemMat && reqNomeSemMat === origNomeSemMat);
+
+        if (!ehCriador) {
+          throw new Error('Acesso negado: apenas o criador original do documento (' + autorOriginalRaw + ') pode editá-lo após o salvamento.');
+        }
+
+        const destAnterior = String(data[targetRowIdx][colDest] || '').trim();
+        const edicoesAnteriores = parseInt(data[targetRowIdx][idxTotalEdicoes], 10) || 0;
+        const novoTotalEdicoes = edicoesAnteriores + 1;
+        const dataEdicaoIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+
+        sheetNum.getRange(targetRowIdx + 1, colAssunto + 1).setValue(novoAssunto);
+        sheetNum.getRange(targetRowIdx + 1, colDest + 1).setValue(novoDestinatario);
+        if (novoDepartamento && colDepto >= 0) {
+          sheetNum.getRange(targetRowIdx + 1, colDepto + 1).setValue(novoDepartamento);
+        }
+        sheetNum.getRange(targetRowIdx + 1, idxProcessoSei + 1).setValue(novoProcessoSei);
+        if (novoConteudo) {
+          sheetNum.getRange(targetRowIdx + 1, idxConteudo + 1).setValue(novoConteudo);
+        }
+        sheetNum.getRange(targetRowIdx + 1, idxUltimaEdicao + 1).setValue(dataEdicaoIso);
+        sheetNum.getRange(targetRowIdx + 1, idxTotalEdicoes + 1).setValue(novoTotalEdicoes);
+
+        const diffAuto = resumoAlteracoes || (
+          (assuntoAnterior !== novoAssunto ? 'Assunto: "' + assuntoAnterior + '" -> "' + novoAssunto + '"; ' : '') +
+          (destAnterior !== novoDestinatario ? 'Destinatário: "' + destAnterior + '" -> "' + novoDestinatario + '"; ' : '') +
+          (novoConteudo ? 'Conteúdo atualizado (' + novoConteudo.length + ' caracteres)' : 'Metadados atualizados')
+        );
+        const detalhesLog = 'Editou ' + (alvoTipo || 'DOCUMENTO') + ' nº ' + alvoNum + ' (Edição #' + novoTotalEdicoes + ' pelo criador) | Motivo: ' + motivoEdicao + ' | Alterações: ' + diffAuto;
+        registrarLog(autorIdent, 'EDITAR_DOCUMENTO', alvoNum, detalhesLog);
+
+        return createJsonResponse({
+          success: true,
+          numero: alvoNum,
+          tipoDocumento: String(data[targetRowIdx][colTipo] || req.tipoDocumento || '').trim().toUpperCase(),
+          assunto: novoAssunto,
+          destinatario: novoDestinatario,
+          departamento: novoDepartamento || String(data[targetRowIdx][colDepto] || '').trim(),
+          processoSei: novoProcessoSei,
+          conteudo: novoConteudo,
+          ultimaEdicaoEm: dataEdicaoIso,
+          ultimaEdicaoPor: autorIdent,
+          totalEdicoes: novoTotalEdicoes,
+          logDetalhes: detalhesLog
         });
       } finally {
         lock.releaseLock();

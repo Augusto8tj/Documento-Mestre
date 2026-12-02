@@ -12,17 +12,18 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'favicon.ico',
-          'apple-touch-icon.png',
-          'icon.svg',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
+          'docs-pmrc-favicon.ico',
+          'docs-pmrc-favicon-64.png',
+          'docs-pmrc-apple-180.png',
+          'docs-pmrc-icon.svg',
+          'docs-pmrc-192.png',
+          'docs-pmrc-512.png',
+          'docs-pmrc-maskable-512.png',
         ],
         manifest: {
           id: '/',
-          name: 'DOCS PMRC — Banco Mestre Administrativo de Rio Claro RJ',
-          short_name: 'DOCS PMRC',
+          name: 'Docs PMRC — Prefeitura Municipal de Rio Claro RJ',
+          short_name: 'Docs PMRC',
           description: 'Sistema Oficial de Gestão Documental e Numeração de Memorandos e Ofícios - Prefeitura Municipal de Rio Claro RJ',
           theme_color: '#082552',
           background_color: '#ffffff',
@@ -32,19 +33,19 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/docs-pmrc-192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any'
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/docs-pmrc-512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any'
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/docs-pmrc-maskable-512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable'
@@ -52,6 +53,9 @@ export default defineConfig(() => {
           ]
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [

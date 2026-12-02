@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
-export type ThemePalette = 'institucional' | 'esmeralda' | 'indigo' | 'grafite' | 'ambar';
+export type ThemePalette = 'institucional' | 'esmeralda' | 'indigo' | 'grafite' | 'ambar' | 'rosado';
 export type FormStyle = 'padrao' | 'confortavel' | 'contraste';
 
 export interface ThemePreferences {
@@ -91,6 +91,17 @@ export const THEME_PALETTES: PaletteOption[] = [
     metaLight: '#2b1908',
     metaDark: '#1c1005',
   },
+  {
+    id: 'rosado',
+    label: 'Rosa Romântico',
+    shortDesc: 'Tons rosados suaves e elegantes',
+    swatch: '#db2777',
+    headerBg: '#4a102c',
+    accentLight: '#be185d',
+    accentDark: '#f472b6',
+    metaLight: '#4a102c',
+    metaDark: '#2a0919',
+  },
 ];
 
 export const DEFAULT_THEME_PREFS: ThemePreferences = {
@@ -107,7 +118,7 @@ export function loadThemePreferences(): ThemePreferences {
     if (raw) {
       const parsed = JSON.parse(raw);
       const validModes: ThemeMode[] = ['light', 'dark', 'system'];
-      const validPalettes: ThemePalette[] = ['institucional', 'esmeralda', 'indigo', 'grafite', 'ambar'];
+      const validPalettes: ThemePalette[] = ['institucional', 'esmeralda', 'indigo', 'grafite', 'ambar', 'rosado'];
       const validForms: FormStyle[] = ['padrao', 'confortavel', 'contraste'];
       return {
         mode: validModes.includes(parsed?.mode) ? parsed.mode : DEFAULT_THEME_PREFS.mode,

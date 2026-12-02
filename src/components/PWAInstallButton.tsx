@@ -71,8 +71,8 @@ export const PWAInstallButton: React.FC = () => {
             <div className="flex items-center gap-3 mb-4">
               <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shadow-md shrink-0">
                 <img
-                  src="/pwa-192x192.png"
-                  alt="Ícone Oficial DOCS PMRC Rio Claro"
+                  src="/docs-pmrc-192.png"
+                  alt="Ícone Oficial Docs PMRC Rio Claro"
                   width={48}
                   height={48}
                   className="w-full h-full object-cover block"
@@ -92,7 +92,7 @@ export const PWAInstallButton: React.FC = () => {
                   Instalar no iPhone / iPad
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
-                  DOCS PMRC • Rio Claro – RJ
+                  Docs PMRC • Rio Claro – RJ
                 </p>
               </div>
             </div>

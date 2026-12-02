@@ -1,0 +1,927 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bot,
+  X,
+  Send,
+  Sparkles,
+  RefreshCw,
+  Copy,
+  Check,
+  Trash2,
+  BookOpen,
+  ShieldCheck,
+  ShieldAlert,
+  MessageSquare,
+  Minimize2,
+  Eye,
+  EyeOff,
+  ScanSearch,
+  Globe,
+  Search,
+  Lock,
+  GripVertical,
+  RotateCcw,
+} from 'lucide-react';
+import { analyzeAndMaskLGPD } from '../lib/piiMasking';
+
+export interface TelaContextoSnapshot {
+  telaAtual: string;
+  redator?: {
+    tipoDocumento: string;
+    modoAvancado: boolean;
+    modoSeiAtivo: boolean;
+    processoSeiStatus: 'VALIDO' | 'FORMATO_INVALIDO' | 'NAO_INFORMADO';
+    numeroGerado: string;
+    estiloVisual: string;
+    modoAssinatura: string;
+    temDestinatario: boolean;
+    temAssunto: boolean;
+    temReferencia: boolean;
+    assuntoBruto: string;
+    textoBruto: string;
+  };
+  livro?: {
+    abaAtiva: string;
+    totalRegistros: number;
+    filtroRapido: string;
+    apenasMeus: boolean;
+    termoBusca: string;
+  };
+  modelos?: {
+    totalModelos: number;
+    tipoFiltrado: string;
+    categoriaSelecionada: string | null;
+    buscaAtiva: string;
+  };
+  geral?: {
+    temRascunhoSalvo: boolean;
+    rascunhoTipo?: string;
+    pendenciasAdmin: number;
+    totalLivroEscopo: number;
+  };
+}
+
+interface ChatTurn {
+  id: string;
+  pergunta: string;
+  resposta: string;
+  fonte?: string;
+  usouVisaoTela?: boolean;
+  timestamp: string;
+}
+
+interface SuporteIAWidgetProps {
+  telaAtual: string;
+  userRole: string;
+  activeSecretaria: string;
+  userName: string;
+  contextoTela: TelaContextoSnapshot;
+  onAbrirGuiaCompleto: () => void;
+  onAbrirLerResponder: () => void;
+  onAbrirBuscaGlobal?: () => void;
+  onToggleModoSeiRedator?: (ativar: boolean) => void;
+  onCopiarParaSeiRedator?: () => void;
+}
+
+function formatModelLabel(fonte?: string | null): string | null {
+  if (!fonte) return null;
+  const f = fonte.trim();
+  if (!f) return null;
+  if (f.toLowerCase().includes('nemotron-3.5-bolt')) return 'NVIDIA Nemotron 3.5 Bolt';
+  if (f.toLowerCase().startsWith('nvidia/')) return `NVIDIA ${f.slice(7)}`;
+  if (f.toLowerCase() === 'gemini-4-hydrogen') return 'Gemini 4 Hydrogen';
+  return f;
+}
+
+function renderInlineRich(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold text-slate-900 dark:text-slate-100">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 font-mono text-[10px] text-slate-800 dark:text-slate-200"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function renderMessageBody(text: string) {
+  const lines = text.split('\n');
+  return (
+    <div className="space-y-1 text-xs leading-relaxed">
+      {lines.map((raw, idx) => {
+        const line = raw.trim();
+        if (!line) return <div key={idx} className="h-1" />;
+        if (/^[-•*]\s+/.test(line)) {
+          return (
+            <div key={idx} className="flex items-start gap-1.5 pl-0.5">
+              <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-sky-600 dark:bg-sky-400 shrink-0" />
+              <span>{renderInlineRich(line.replace(/^[-•*]\s+/, ''))}</span>
+            </div>
+          );
+        }
+        const numMatch = line.match(/^(\d+)[.)]\s+(.*)$/);
+        if (numMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-1.5">
+              <span className="mt-0.5 w-4 h-4 rounded-full bg-sky-100 dark:bg-sky-900/70 text-sky-800 dark:text-sky-200 text-[10px] font-bold flex items-center justify-center shrink-0">
+                {numMatch[1]}
+              </span>
+              <span>{renderInlineRich(numMatch[2])}</span>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInlineRich(line)}</p>;
+      })}
+    </div>
+  );
+}
+
+/** Extrai marcadores [CAMPOS] pendentes no texto do Redator sem incluir dados pessoais. */
+function extractPendingBrackets(text: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/\[[^\[\]\n]{2,60}\]/g) || [];
+  const filtered = matches.filter(
+    m => !/^\[(CPF|CNPJ|EMAIL|TELEFONE|RG|SUS|PIS|CONTA|ENDERECO|CEP|SIGILO)_/i.test(m)
+  );
+  return Array.from(new Set(filtered));
+}
+
+export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
+  telaAtual,
+  userRole,
+  activeSecretaria,
+  userName,
+  contextoTela,
+  onAbrirGuiaCompleto,
+  onAbrirLerResponder,
+  onAbrirBuscaGlobal,
+  onToggleModoSeiRedator,
+  onCopiarParaSeiRedator,
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [pergunta, setPergunta] = useState('');
+  const [historico, setHistorico] = useState<ChatTurn[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [modeloAtivo, setModeloAtivo] = useState<string | null>(null);
+
+  // Controles de Visão Contextual da Tela com Escudo LGPD
+  const [lerContextoTela, setLerContextoTela] = useState(true);
+  const [incluirTextoRedatorAnonimizado, setIncluirTextoRedatorAnonimizado] = useState(false);
+
+  // Posição flutuante arrastável do bloco de chat "Suporte IA • Docs PMRC"
+  const DIALOG_POS_STORAGE_KEY = 'bm_suporte_ia_dialog_pos_v1';
+  const [dialogPos, setDialogPos] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const saved = localStorage.getItem(DIALOG_POS_STORAGE_KEY);
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      if (parsed && typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+        return { x: parsed.x, y: parsed.y };
+      }
+    } catch {}
+    return null;
+  });
+  const [isDraggingDialog, setIsDraggingDialog] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const clampDialogPosition = (x: number, y: number) => {
+    const margin = 8;
+    const width = dialogRef.current?.offsetWidth || Math.min(420, window.innerWidth - 24);
+    const height = dialogRef.current?.offsetHeight || Math.min(630, Math.round(window.innerHeight * 0.76));
+    const maxX = Math.max(margin, window.innerWidth - width - margin);
+    const maxY = Math.max(margin, window.innerHeight - height - margin);
+    return {
+      x: Math.min(Math.max(margin, Math.round(x)), maxX),
+      y: Math.min(Math.max(margin, Math.round(y)), maxY),
+    };
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+      setDialogPos(prev => (prev ? clampDialogPosition(prev.x, prev.y) : null));
+    }, 60);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !dialogPos) return;
+    const handleResize = () => {
+      setDialogPos(prev => (prev ? clampDialogPosition(prev.x, prev.y) : null));
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [isOpen, dialogPos]);
+
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if ((e.target as HTMLElement).closest('button, input, a, select, textarea')) return;
+    const rect = dialogRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+    };
+    setIsDraggingDialog(true);
+    setDialogPos(clampDialogPosition(rect.left, rect.top));
+  };
+
+  const handleHeaderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const nextX = drag.originX + (e.clientX - drag.startX);
+    const nextY = drag.originY + (e.clientY - drag.startY);
+    setDialogPos(clampDialogPosition(nextX, nextY));
+  };
+
+  const handleHeaderPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const finalPos = clampDialogPosition(
+      drag.originX + (e.clientX - drag.startX),
+      drag.originY + (e.clientY - drag.startY)
+    );
+    dragStateRef.current = null;
+    setIsDraggingDialog(false);
+    setDialogPos(finalPos);
+    try {
+      localStorage.setItem(DIALOG_POS_STORAGE_KEY, JSON.stringify(finalPos));
+    } catch {}
+  };
+
+  const handleResetDialogPosition = () => {
+    setDialogPos(null);
+    try {
+      localStorage.removeItem(DIALOG_POS_STORAGE_KEY);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!isOpen || modeloAtivo) return;
+    let cancelled = false;
+    fetch('/api/ai/modelo-ativo')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!cancelled && data?.modelo) setModeloAtivo(String(data.modelo));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, modeloAtivo]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [historico, isLoading]);
+
+  // Análise LGPD local em tempo real sobre o conteúdo do Redator (nunca envia bruto!)
+  const escudoRedator = useMemo(() => {
+    const r = contextoTela.redator;
+    if (!r) return null;
+    const textoLimpo = (r.textoBruto || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const pendingBrackets = extractPendingBrackets(textoLimpo);
+    const escudoTexto = analyzeAndMaskLGPD(textoLimpo.slice(0, 1200));
+    const escudoAssunto = analyzeAndMaskLGPD((r.assuntoBruto || '').slice(0, 220));
+    const altoSigilo = escudoTexto.riscoSigilo === 'ALTO' || escudoAssunto.riscoSigilo === 'ALTO';
+    const alertasSigilo = Array.from(
+      new Set([...escudoTexto.alertasSigilo, ...escudoAssunto.alertasSigilo].map(a => a.titulo))
+    );
+    return {
+      textoCaracteres: textoLimpo.length,
+      pendingBrackets,
+      escudoTexto,
+      escudoAssunto,
+      altoSigilo,
+      alertasSigilo,
+    };
+  }, [contextoTela.redator]);
+
+  // Resumo curto e transparente do que o pop-up "vê" na tela atual
+  const resumoVisaoTela = useMemo(() => {
+    if (!lerContextoTela) return 'Visão da tela pausada pelo servidor';
+    if (contextoTela.redator && escudoRedator) {
+      const r = contextoTela.redator;
+      const partes = [
+        r.tipoDocumento,
+        r.modoSeiAtivo ? 'SEI-RJ ON' : 'Numeração PMRC',
+      ];
+      if (escudoRedator.pendingBrackets.length > 0) {
+        partes.push(`${escudoRedator.pendingBrackets.length} campo(s) [...]`);
+      } else if (!r.temDestinatario || !r.temAssunto) {
+        partes.push('Campos essenciais pendentes');
+      } else {
+        partes.push('Pronto p/ revisão');
+      }
+      return partes.join(' • ');
+    }
+    if (contextoTela.livro) {
+      const l = contextoTela.livro;
+      return `${l.totalRegistros} registro(s)${l.filtroRapido !== 'TODOS' ? ` • Filtro: ${l.filtroRapido}` : ''}${l.termoBusca ? ' • Busca ativa' : ''}`;
+    }
+    if (contextoTela.modelos) {
+      const m = contextoTela.modelos;
+      return `${m.totalModelos} modelo(s)${m.categoriaSelecionada ? ` • ${m.categoriaSelecionada.slice(0, 24)}` : ''}`;
+    }
+    if (contextoTela.geral) {
+      const g = contextoTela.geral;
+      const itens = [`${g.totalLivroEscopo} ato(s) no Livro`];
+      if (g.temRascunhoSalvo) itens.push('Rascunho pendente');
+      if (userRole === 'ADMIN' && g.pendenciasAdmin > 0) itens.push(`${g.pendenciasAdmin} autorização(ões)`);
+      return itens.join(' • ');
+    }
+    return telaAtual;
+  }, [lerContextoTela, contextoTela, escudoRedator, userRole, telaAtual]);
+
+  // Sugestões inteligentes adaptadas ao que realmente está na tela agora
+  const sugestoesContextuais = useMemo(() => {
+    if (contextoTela.redator && escudoRedator) {
+      const r = contextoTela.redator;
+      const sugs: string[] = [];
+      if (escudoRedator.pendingBrackets.length > 0 || !r.temDestinatario || !r.temAssunto) {
+        sugs.push('O que ainda falta preencher neste documento antes de finalizar?');
+      } else {
+        sugs.push('Confira minha tela atual: o documento está pronto para emitir ou enviar ao SEI-RJ?');
+      }
+      if (r.processoSeiStatus === 'FORMATO_INVALIDO') {
+        sugs.push('Por que o Nº Processo SEI-RJ está marcando formato inválido?');
+      } else if (!r.modoSeiAtivo) {
+        sugs.push('Quando devo ativar o Modo SEI-RJ neste documento?');
+      } else {
+        sugs.push('Como colar esta minuta no Editor Interno do SEI-RJ sem quebrar a formatação?');
+      }
+      if (['DECRETO', 'PROJETO_LEI', 'PORTARIA'].includes(r.tipoDocumento) && r.modoAssinatura === 'INDIVIDUAL') {
+        sugs.push(`Devo usar Assinatura Dupla / Referendo neste ${r.tipoDocumento}?`);
+      } else if (!r.modoAvancado) {
+        sugs.push('Quais recursos ganho ao ativar o Modo Avançado (parágrafos, ¶, Aa Itens, tabelas)?');
+      } else {
+        sugs.push('Como enviar esta minuta para a Pasta da Chefia sem queimar número oficial?');
+      }
+      return sugs;
+    }
+
+    if (contextoTela.livro) {
+      return [
+        'Como editar um documento já salvo mantendo o mesmo número oficial?',
+        'Como filtrar documentos da Pasta da Chefia ou pesquisar pelo Nº SEI-RJ?',
+        'Qual a diferença entre Higienizar (Excluir) e Anular um número?',
+      ];
+    }
+
+    if (telaAtual.toLowerCase().includes('gestão') || (userRole === 'ADMIN' && (contextoTela.geral?.pendenciasAdmin || 0) > 0)) {
+      return [
+        'Como vincular autoridades (Vínculo de Assessoria) no cadastro de um servidor?',
+        'Como aprovar ou recusar os cadastros pendentes de servidores?',
+        'Como configurar o Marco Zero ou editar o Quadro de Cargos e Funções?',
+      ];
+    }
+
+    return [
+      'Analise minha tela atual e sugira o melhor próximo passo.',
+      'Como funciona a Pasta da Chefia para secretárias e assessores?',
+      'Como usar Ler & Responder com Escudo LGPD para despachos e decisões?',
+    ];
+  }, [contextoTela, escudoRedator, telaAtual, userRole]);
+
+  // Constrói payload sanitizado da tela atual (respeitando rigorosamente o Escudo LGPD)
+  const buildSanitizedScreenPayload = () => {
+    if (!lerContextoTela) return null;
+    const payload: Record<string, any> = {
+      telaAtual,
+    };
+
+    if (contextoTela.redator && escudoRedator) {
+      const r = contextoTela.redator;
+      const podeEnviarTrecho = incluirTextoRedatorAnonimizado && !escudoRedator.altoSigilo && escudoRedator.textoCaracteres > 0;
+      payload.redator = {
+        tipoDocumento: r.tipoDocumento,
+        modoAvancado: r.modoAvancado,
+        modoSeiAtivo: r.modoSeiAtivo,
+        processoSeiStatus:
+          r.processoSeiStatus === 'VALIDO'
+            ? 'Preenchido e válido (padrão SEI-RJ)'
+            : r.processoSeiStatus === 'FORMATO_INVALIDO'
+            ? 'Preenchido, mas fora do padrão SEI-XXXXXX/XXXXXX/AAAA'
+            : 'Não informado',
+        numeroGerado: r.numeroGerado || '',
+        estiloVisual: r.estiloVisual,
+        modoAssinatura: r.modoAssinatura,
+        temDestinatario: r.temDestinatario,
+        temAssunto: r.temAssunto,
+        temReferencia: r.temReferencia,
+        textoCaracteres: escudoRedator.textoCaracteres,
+        camposPendentesColchetes: escudoRedator.pendingBrackets.length,
+        exemplosColchetes: escudoRedator.pendingBrackets.slice(0, 6),
+        assuntoAnonimizado: !escudoRedator.altoSigilo ? escudoRedator.escudoAssunto.maskedText : '',
+        trechoTextoAnonimizado: podeEnviarTrecho ? escudoRedator.escudoTexto.maskedText : '',
+      };
+    }
+
+    if (contextoTela.livro) {
+      payload.livro = {
+        abaAtiva: contextoTela.livro.abaAtiva,
+        totalRegistros: contextoTela.livro.totalRegistros,
+        filtroRapido: contextoTela.livro.filtroRapido,
+        apenasMeus: contextoTela.livro.apenasMeus,
+        termoBusca: analyzeAndMaskLGPD(contextoTela.livro.termoBusca || '').maskedText,
+      };
+    }
+
+    if (contextoTela.modelos) {
+      payload.modelos = {
+        totalModelos: contextoTela.modelos.totalModelos,
+        tipoFiltrado: contextoTela.modelos.tipoFiltrado,
+        categoriaSelecionada: contextoTela.modelos.categoriaSelecionada,
+        buscaAtiva: analyzeAndMaskLGPD(contextoTela.modelos.buscaAtiva || '').maskedText,
+      };
+    }
+
+    if (contextoTela.geral) {
+      payload.geral = contextoTela.geral;
+    }
+
+    return payload;
+  };
+
+  const enviarMensagem = async (texto?: string) => {
+    const q = (texto !== undefined ? texto : pergunta).trim();
+    if (!q || isLoading) return;
+
+    setIsLoading(true);
+    setErro(null);
+    setPergunta('');
+
+    const screenPayload = buildSanitizedScreenPayload();
+
+    try {
+      const resp = await fetch('/api/ai/ajuda-sistema', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pergunta: q,
+          historico: historico.slice(-4).map(h => ({
+            pergunta: h.pergunta,
+            resposta: h.resposta,
+          })),
+          contextoUsuario: {
+            perfil: userRole,
+            secretaria: activeSecretaria,
+            nome: userName,
+            origem: `Pop-up Suporte em Tempo Real (${telaAtual})`,
+          },
+          contextoTela: screenPayload,
+        }),
+      });
+
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.success || !data?.resposta) {
+        throw new Error(data?.error || 'Não foi possível obter resposta agora.');
+      }
+
+      if (data.fonte) setModeloAtivo(String(data.fonte));
+
+      setHistorico(prev => [
+        ...prev,
+        {
+          id: `pop-${Date.now()}`,
+          pergunta: q,
+          resposta: String(data.resposta),
+          fonte: data.fonte,
+          usouVisaoTela: Boolean(screenPayload),
+          timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+    } catch (err: any) {
+      setErro(err?.message || 'Erro de conexão com o suporte IA.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDiagnosticarTela = () => {
+    if (contextoTela.redator) {
+      enviarMensagem(
+        'Analise os dados da minha tela do Redator Oficial agora: diga o que já está ok, o que falta preencher ou corrigir (campos, colchetes [...], SEI-RJ ou assinatura) e qual o próximo passo recomendado.'
+      );
+    } else {
+      enviarMensagem(
+        `Analise minha tela atual (${telaAtual}) e me oriente sobre as ações mais úteis disponíveis aqui agora.`
+      );
+    }
+  };
+
+  const handleCopy = (turn: ChatTurn) => {
+    navigator.clipboard.writeText(turn.resposta);
+    setCopiedId(turn.id);
+    window.setTimeout(() => setCopiedId(null), 1800);
+  };
+
+  const ultimaFonte = historico.length > 0 ? historico[historico.length - 1].fonte : null;
+  const poweredLabel = formatModelLabel(ultimaFonte || modeloAtivo);
+
+  return (
+    <div className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-[75] print:hidden">
+      {/* Janela Pop-up Flutuante e Arrastável de Interação em Tempo Real com Visão Contextual da Tela */}
+      {isOpen && (
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-label="Pop-up de Suporte IA em Tempo Real"
+          style={
+            dialogPos
+              ? {
+                  position: 'fixed',
+                  left: `${dialogPos.x}px`,
+                  top: `${dialogPos.y}px`,
+                }
+              : undefined
+          }
+          className={`${
+            dialogPos
+              ? 'fixed z-[76]'
+              : 'mb-3'
+          } w-[calc(100vw-1.5rem)] sm:w-[420px] h-[76dvh] max-h-[630px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
+            isDraggingDialog
+              ? 'transition-none ring-2 ring-sky-400/70 select-none'
+              : 'animate-in slide-in-from-bottom-4 fade-in duration-200'
+          }`}
+        >
+          {/* Header do Pop-up (Arrastável para mover na tela; duplo clique restaura posição padrão) */}
+          <div
+            onPointerDown={handleHeaderPointerDown}
+            onPointerMove={handleHeaderPointerMove}
+            onPointerUp={handleHeaderPointerEnd}
+            onPointerCancel={handleHeaderPointerEnd}
+            onDoubleClick={e => {
+              if ((e.target as HTMLElement).closest('button')) return;
+              handleResetDialogPosition();
+            }}
+            title="Arraste para movimentar esta janela pela tela (duplo clique para restaurar a posição padrão)"
+            className={`sgep-ajuda-ia-header px-3.5 py-3 text-white flex items-center justify-between gap-2 shrink-0 select-none touch-none ${
+              isDraggingDialog ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <GripVertical className="w-4 h-4 text-white/60 shrink-0" aria-hidden="true" />
+              <div className="w-8 h-8 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                <Bot className="w-4 h-4 text-white" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h4 className="text-xs sm:text-sm font-bold truncate">Suporte IA • Docs PMRC</h4>
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" title="Online" />
+                </div>
+                <p className="text-[10px] text-white/80 truncate">
+                  {telaAtual} • {activeSecretaria === 'TODAS' ? 'Auditoria Geral' : activeSecretaria}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {dialogPos && (
+                <button
+                  type="button"
+                  onClick={handleResetDialogPosition}
+                  className="p-1.5 rounded-lg hover:bg-white/15 text-white/80 hover:text-white cursor-pointer"
+                  title="Restaurar posição padrão da janela"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {historico.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistorico([]);
+                    setErro(null);
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-white/15 text-white/80 hover:text-white cursor-pointer"
+                  title="Limpar conversa"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/15 text-white/80 hover:text-white cursor-pointer"
+                title="Minimizar suporte IA"
+              >
+                <Minimize2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Barra de Visão Contextual da Tela (LGPD) */}
+          <div className="px-3 py-2 bg-sky-50/80 dark:bg-sky-950/35 border-b border-sky-200/80 dark:border-sky-900/60 space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-sky-950 dark:text-sky-200">
+                {lerContextoTela ? (
+                  <Eye className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                )}
+                <span className="font-semibold truncate" title={resumoVisaoTela}>
+                  {resumoVisaoTela}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setLerContextoTela(prev => !prev)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                    lerContextoTela
+                      ? 'bg-sky-600 text-white border-sky-700'
+                      : 'bg-white dark:bg-slate-800 text-slate-500 border-slate-300 dark:border-slate-700'
+                  }`}
+                  title="Ativar ou pausar a leitura dos metadados da tela atual"
+                >
+                  {lerContextoTela ? 'Lendo tela' : 'Pausado'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isLoading || !lerContextoTela}
+                  onClick={handleDiagnosticarTela}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-bold cursor-pointer transition-colors"
+                  title="Analisar o estado atual desta tela e sugerir o próximo passo"
+                >
+                  <ScanSearch className="w-3 h-3" />
+                  <span>Diagnosticar</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Controle LGPD opcional para leitura do texto em edição no Redator */}
+            {lerContextoTela && contextoTela.redator && escudoRedator && escudoRedator.textoCaracteres > 0 && (
+              <div className="pt-1 border-t border-sky-200/70 dark:border-sky-900/50 flex items-center justify-between gap-2 text-[10px]">
+                {escudoRedator.altoSigilo ? (
+                  <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300 font-semibold">
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      Texto protegido (sigilo detectado: {escudoRedator.alertasSigilo[0] || 'LGPD'})
+                    </span>
+                  </span>
+                ) : (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-700 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={incluirTextoRedatorAnonimizado}
+                      onChange={e => setIncluirTextoRedatorAnonimizado(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                    />
+                    <span>
+                      Ler trecho do rascunho (anonimizado LGPD
+                      {escudoRedator.escudoTexto.itensMascarados.length > 0
+                        ? ` • ${escudoRedator.escudoTexto.itensMascarados.length} dado(s) mascarado(s)`
+                        : ''}
+                      )
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Atalhos Executáveis Contextuais */}
+          <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto text-[11px] shrink-0 scrollbar-none">
+            {contextoTela.redator && onToggleModoSeiRedator && !contextoTela.redator.modoSeiAtivo && (
+              <button
+                type="button"
+                onClick={() => onToggleModoSeiRedator(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <Globe className="w-3 h-3" />
+                <span>Ativar Modo SEI-RJ</span>
+              </button>
+            )}
+            {contextoTela.redator && onCopiarParaSeiRedator && contextoTela.redator.modoSeiAtivo && (
+              <button
+                type="button"
+                onClick={onCopiarParaSeiRedator}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+                <span>Copiar p/ SEI-RJ</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setIsOpen(false);
+                onAbrirLerResponder();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold whitespace-nowrap cursor-pointer"
+            >
+              <ShieldCheck className="w-3 h-3" />
+              <span>Ler &amp; Responder</span>
+            </button>
+            {!contextoTela.redator && onAbrirBuscaGlobal && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  onAbrirBuscaGlobal();
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <Search className="w-3 h-3" />
+                <span>Ctrl+K</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setIsOpen(false);
+                onAbrirGuiaCompleto();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-semibold whitespace-nowrap cursor-pointer ml-auto"
+            >
+              <BookOpen className="w-3 h-3" />
+              <span>Guia A4</span>
+            </button>
+          </div>
+
+          {/* Área de Conversa em Tempo Real */}
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50/40 dark:bg-slate-950/40">
+            {/* Boas-vindas iniciais + Sugestões Contextuais */}
+            <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-2">
+              <div className="flex items-start gap-2">
+                <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  Olá, <b>{(userName || 'Servidor').split(/\s+/)[0]}</b>! Agora acompanho o estado da tela <b>{telaAtual}</b> com <b>Escudo LGPD</b> (sem enviar dados pessoais ou sigilosos). Clique em <b>Diagnosticar</b> ou pergunte abaixo:
+                </p>
+              </div>
+              <div className="space-y-1.5 pt-1">
+                {sugestoesContextuais.map((sug, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() => enviarMensagem(sug)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 hover:bg-sky-50 dark:hover:bg-sky-950/50 border border-slate-200 dark:border-slate-700 hover:border-sky-300 dark:hover:border-sky-700 text-[11px] text-slate-700 dark:text-slate-300 hover:text-sky-900 dark:hover:text-sky-200 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {sug}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {historico.map(turn => (
+              <div key={turn.id} className="space-y-2">
+                {/* Mensagem do servidor */}
+                <div className="flex justify-end">
+                  <div className="max-w-[85%] px-3 py-2 rounded-2xl rounded-br-sm bg-sky-600 text-white text-xs leading-relaxed shadow-2xs">
+                    {turn.pergunta}
+                  </div>
+                </div>
+                {/* Resposta da IA */}
+                <div className="flex justify-start">
+                  <div className="max-w-[92%] p-3 rounded-2xl rounded-bl-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 shadow-2xs space-y-2">
+                    {renderMessageBody(turn.resposta)}
+                    <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[10px] text-slate-400">
+                      <span className="inline-flex items-center gap-1.5 tabular-nums">
+                        <span>{turn.timestamp}</span>
+                        {turn.usouVisaoTela && (
+                          <span className="text-sky-600 dark:text-sky-400 font-semibold">• Visão da tela</span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(turn)}
+                        className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {copiedId === turn.id ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span>Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copiar</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            {isLoading && (
+              <div className="flex justify-start">
+                <div className="px-3 py-2 rounded-2xl rounded-bl-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-600" />
+                  <span>Analisando sua tela e consultando IA...</span>
+                </div>
+              </div>
+            )}
+
+            {erro && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-200 flex items-start gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{erro}</span>
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
+
+          {/* Barra de Envio */}
+          <form
+            onSubmit={e => {
+              e.preventDefault();
+              enviarMensagem();
+            }}
+            className="p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5 shrink-0"
+          >
+            <div className="flex items-center gap-2">
+              <input
+                ref={inputRef}
+                type="text"
+                value={pergunta}
+                onChange={e => setPergunta(e.target.value)}
+                disabled={isLoading}
+                placeholder="Pergunte sobre o que está na sua tela..."
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+              <button
+                type="submit"
+                disabled={isLoading || !pergunta.trim()}
+                className="p-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white cursor-pointer transition-colors shrink-0"
+                title="Enviar pergunta"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+              <span>DRH/SMA • Ramal 407</span>
+              {poweredLabel && (
+                <span>
+                  Powered by <strong className="text-slate-500 dark:text-slate-300">{poweredLabel}</strong>
+                </span>
+              )}
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Botão Flutuante de Alta Visibilidade (compatível com navegadores/SOs antigos) */}
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={() => setIsOpen(prev => !prev)}
+          className={`sgep-ajuda-ia-fab inline-flex items-center gap-2 px-4 py-2.5 rounded-full font-bold transition-transform cursor-pointer active:scale-95 ${
+            isOpen ? 'sgep-ajuda-ia-fab-open' : ''
+          }`}
+          title={isOpen ? 'Fechar suporte IA' : 'Abrir suporte IA em tempo real (com visão da tela LGPD)'}
+          aria-expanded={isOpen}
+        >
+          {isOpen ? (
+            <>
+              <X className="w-4 h-4 shrink-0" />
+              <span className="text-xs font-bold hidden sm:inline">Fechar Ajuda</span>
+            </>
+          ) : (
+            <>
+              <MessageSquare className="w-4 h-4 shrink-0" />
+              <span className="text-xs font-extrabold tracking-wide">Ajuda IA</span>
+              <span className="sgep-ajuda-ia-fab-dot w-2.5 h-2.5 rounded-full shrink-0" />
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+};

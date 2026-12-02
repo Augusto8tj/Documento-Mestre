@@ -3,7 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
+import {
+  APP_BRAND_NAME,
+  APP_SUBTITLE,
+  APP_VERSION,
+  APP_VERSION_BADGE,
+  APP_VERSION_COMPACT,
+} from './config/appVersion';
+import {
+  buildSeiCleanHtml,
+  copyDocumentForSei,
+  extractProcessoSeiFromText,
+  formatProcessoSeiInput,
+  getSeiDocumentMapping,
+  isValidProcessoSei,
+  SeiApiStatusResponse,
+} from './utils/seiIntegration';
 import {
   INITIAL_MODELOS,
   INITIAL_NUMERACOES,
@@ -39,7 +55,14 @@ import {
   CARGOS_PREFEITURA_BASE,
   parseFiltroAcessibilidade,
   getEffectiveAccessibilityFilter,
-  formatAccessibilityFilterLabel
+  formatAccessibilityFilterLabel,
+  isUsuarioCriadorDocumento,
+  DELEGACAO_PREFEITO_ID,
+  parseDelegacoesAutoridades,
+  isMinutaPendenteOuDevolvida,
+  isUsuarioElaboradorDocumento,
+  isUsuarioSignatarioDocumento,
+  formatIniciaisElaborador
 } from './mockData';
 import {
   CargoComissionadoOuFG,
@@ -60,13 +83,43 @@ import {
   EmentaEstiloVisual,
   EstiloVisualExtraido,
   PerfilEstiloDocumental,
+  TamanhoFonteEstilo,
   estiloExtraidoParaPerfil,
   getAllDocumentStyles,
   getDocumentStyleById,
   loadCustomDocumentStyles,
   saveCustomDocumentStyles
 } from './documentStyles';
-import { AdminManagementModal, MarcoZeroPayload } from './components/AdminManagementModal';
+import {
+  ActiveParagraphInfo,
+  DEFAULT_DOCUMENT_TYPOGRAPHY,
+  DocumentTypographySizes,
+  FONT_SIZE_PT_OPTIONS,
+  LINE_SPACING_OPTIONS,
+  ParagraphAlignment,
+  ParagraphOverride,
+  computeParagraphIndentGeometry,
+  hasAnyParagraphOverride,
+  parseParagraphDirective,
+  parsePtNumber,
+  ptToScreenFontSize,
+  stripParagraphDirectives
+} from './utils/paragraphFormatting';
+import {
+  OFFICIAL_SYMBOLS_JURIDICOS,
+  OFFICIAL_TABLE_PRESETS,
+  TextCaseMode,
+  buildMarkdownTable,
+  countFindMatches,
+  formatDataPorExtenso,
+  isMarkdownTableLine,
+  renderTableBlockHtml,
+  replaceMatchesInMarkup
+} from './utils/editorTools';
+import type { MarcoZeroPayload } from './components/AdminManagementModal';
+const AdminManagementModal = lazy(() =>
+  import('./components/AdminManagementModal').then(m => ({ default: m.AdminManagementModal }))
+);
 import {
   RedatorRichEditor,
   RedatorRichEditorHandle,
@@ -83,6 +136,7 @@ import {
   History,
   Copy,
   Check,
+  X,
   Download,
   Code2,
   Table,
@@ -130,6 +184,7 @@ import {
   Ruler,
   AlignLeft,
   AlignCenter,
+  AlignRight,
   AlignJustify,
   Quote,
   Minus,
@@ -164,13 +219,22 @@ import {
   MapPin,
   Globe,
   Ban,
-  Palette
+  Palette,
+  Paintbrush,
+  Briefcase,
+  MessageSquare
 } from 'lucide-react';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton';
 import { BRASAO_RIO_CLARO } from './brasaoBase64';
 import { FloatingTips } from './components/FloatingTips';
-import { GuiaAjudaModal } from './components/GuiaAjudaModal';
-import { RecuperarSenhaModal } from './components/RecuperarSenhaModal';
+import { PastaChefiaModal, PastaChefiaTab } from './components/PastaChefiaModal';
+import type { GuiaAbaId } from './components/GuiaAjudaModal';
+const GuiaAjudaModal = lazy(() =>
+  import('./components/GuiaAjudaModal').then(m => ({ default: m.GuiaAjudaModal }))
+);
+const RecuperarSenhaModal = lazy(() =>
+  import('./components/RecuperarSenhaModal').then(m => ({ default: m.RecuperarSenhaModal }))
+);
 import { HelpTooltip } from './components/HelpTooltip';
 import {
   ThemeSettingsModal,
@@ -188,8 +252,25 @@ import {
   ServidorExtraidoOCR,
   DepartamentoExtraidoOCR
 } from './utils/documentUpload';
-import { ImportarCatalogarModal, CatalogedImportItem } from './components/ImportarCatalogarModal';
+import type { CatalogedImportItem } from './components/ImportarCatalogarModal';
+const ImportarCatalogarModal = lazy(() =>
+  import('./components/ImportarCatalogarModal').then(m => ({ default: m.ImportarCatalogarModal }))
+);
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then(m => ({ default: m.GlobalSearchModal }))
+);
+import type { RespostaGeradaPayload } from './components/LerResponderModal';
+const LerResponderModal = lazy(() =>
+  import('./components/LerResponderModal').then(m => ({ default: m.LerResponderModal }))
+);
+import { SuporteIAWidget } from './components/SuporteIAWidget';
 import { CentralInicioView, SavedRedatorDraftSummary } from './components/CentralInicioView';
+
+/** Remove campos sensíveis (como senha em texto puro) antes de persistir a sessão no navegador. */
+function stripSensitiveSessionFields(user: UsuarioSistema): UsuarioSistema {
+  const { senha: _omitSenha, ...safeUser } = user;
+  return safeUser;
+}
 
 function parseDataHoraSegura(val?: string | Date | null): Date | null {
   if (!val) return null;
@@ -377,10 +458,150 @@ export default function App() {
     return INITIAL_MODELOS;
   });
   
+  const DOCS_CONTEUDO_STORAGE_KEY = 'bm_docs_salvos_conteudo_v1';
+
+  const getDocSnapshotKey = (doc: Pick<RegistroNumeracao, 'tipoDocumento' | 'numero' | 'secretaria' | 'minutaId'>) => {
+    if (doc.minutaId) return `MINUTA|${String(doc.minutaId).trim().toUpperCase()}`;
+    const tipo = String(doc.tipoDocumento || '').trim().toUpperCase();
+    const num = String(doc.numero || '').trim().toUpperCase();
+    const sec = String(doc.secretaria || '').trim().toUpperCase();
+    return `${tipo}|${num}|${sec}`;
+  };
+
+  const MINUTAS_CHEFIA_STORAGE_KEY = 'sgep_minutas_chefia_v1';
+
+  const loadMinutasChefiaLocais = (): RegistroNumeracao[] => {
+    try {
+      const raw = localStorage.getItem(MINUTAS_CHEFIA_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const saveMinutasChefiaLocais = (lista: RegistroNumeracao[]) => {
+    try {
+      const apenasMinutas = lista.filter(d => isMinutaPendenteOuDevolvida(d));
+      localStorage.setItem(MINUTAS_CHEFIA_STORAGE_KEY, JSON.stringify(apenasMinutas.slice(0, 150)));
+    } catch {}
+  };
+
+  const loadDocSnapshotsMap = (): Record<string, Partial<RegistroNumeracao>> => {
+    try {
+      const raw = localStorage.getItem(DOCS_CONTEUDO_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const saveDocSnapshot = (doc: RegistroNumeracao) => {
+    try {
+      const map = loadDocSnapshotsMap();
+      const key = getDocSnapshotKey(doc);
+      map[key] = {
+        assunto: doc.assunto,
+        destinatario: doc.destinatario,
+        departamento: doc.departamento,
+        processoSei: doc.processoSei,
+        conteudo: doc.conteudo,
+        referenciaDoc: doc.referenciaDoc,
+        vocativo: doc.vocativo,
+        fecho: doc.fecho,
+        estiloId: doc.estiloId,
+        ultimaEdicaoEm: doc.ultimaEdicaoEm,
+        ultimaEdicaoPor: doc.ultimaEdicaoPor,
+        totalEdicoes: doc.totalEdicoes,
+        elaboradoPor: doc.elaboradoPor,
+        elaboradoPorMatricula: doc.elaboradoPorMatricula,
+        assinadoPor: doc.assinadoPor,
+        assinadoPorCargo: doc.assinadoPorCargo,
+        assinadoPorMatricula: doc.assinadoPorMatricula,
+        redigidoEmNomeDe: doc.redigidoEmNomeDe,
+        exibirRodapeElaborador: doc.exibirRodapeElaborador,
+        statusFluxo: doc.statusFluxo,
+        minutaId: doc.minutaId,
+        notaAssessoria: doc.notaAssessoria,
+        aprovadoEm: doc.aprovadoEm,
+        aprovadoPor: doc.aprovadoPor,
+        devolvidoEm: doc.devolvidoEm,
+        devolvidoPor: doc.devolvidoPor,
+        observacaoChefia: doc.observacaoChefia,
+        modoAssinatura: doc.modoAssinatura,
+        segundoSignatario: doc.segundoSignatario,
+        segundoCargo: doc.segundoCargo,
+        segundaSecretaria: doc.segundaSecretaria,
+        segundaMatricula: doc.segundaMatricula,
+      };
+      // Mantém os últimos 250 documentos salvos localmente para não exceder cota do navegador
+      const entries = Object.entries(map);
+      const trimmed = entries.length > 250 ? Object.fromEntries(entries.slice(entries.length - 250)) : map;
+      localStorage.setItem(DOCS_CONTEUDO_STORAGE_KEY, JSON.stringify(trimmed));
+    } catch {}
+  };
+
+  const mergeNumeracoesWithSnapshots = (lista: RegistroNumeracao[]): RegistroNumeracao[] => {
+    const snaps = loadDocSnapshotsMap();
+    const minutasLocais = loadMinutasChefiaLocais();
+
+    const hydrated = lista.map(item => {
+      const snap = snaps[getDocSnapshotKey(item)];
+      if (!snap) return item;
+      const snapEdicoes = Number(snap.totalEdicoes || 0);
+      const itemEdicoes = Number(item.totalEdicoes || 0);
+      const preferSnap = snapEdicoes > itemEdicoes;
+      return {
+        ...item,
+        assunto: preferSnap && snap.assunto ? snap.assunto : item.assunto,
+        destinatario: preferSnap && snap.destinatario ? snap.destinatario : item.destinatario,
+        departamento: preferSnap && snap.departamento ? snap.departamento : item.departamento,
+        processoSei: item.processoSei || snap.processoSei,
+        conteudo: preferSnap ? (snap.conteudo || item.conteudo) : (item.conteudo || snap.conteudo),
+        referenciaDoc: item.referenciaDoc || snap.referenciaDoc,
+        vocativo: preferSnap && snap.vocativo !== undefined ? snap.vocativo : (item.vocativo !== undefined ? item.vocativo : snap.vocativo),
+        fecho: item.fecho || snap.fecho,
+        estiloId: item.estiloId || snap.estiloId,
+        ultimaEdicaoEm: preferSnap ? (snap.ultimaEdicaoEm || item.ultimaEdicaoEm) : (item.ultimaEdicaoEm || snap.ultimaEdicaoEm),
+        ultimaEdicaoPor: preferSnap ? (snap.ultimaEdicaoPor || item.ultimaEdicaoPor) : (item.ultimaEdicaoPor || snap.ultimaEdicaoPor),
+        totalEdicoes: Math.max(itemEdicoes, snapEdicoes) || undefined,
+        elaboradoPor: item.elaboradoPor || snap.elaboradoPor,
+        elaboradoPorMatricula: item.elaboradoPorMatricula || snap.elaboradoPorMatricula,
+        assinadoPor: item.assinadoPor || snap.assinadoPor,
+        assinadoPorCargo: item.assinadoPorCargo || snap.assinadoPorCargo,
+        assinadoPorMatricula: item.assinadoPorMatricula || snap.assinadoPorMatricula,
+        redigidoEmNomeDe: item.redigidoEmNomeDe ?? snap.redigidoEmNomeDe,
+        exibirRodapeElaborador: item.exibirRodapeElaborador ?? snap.exibirRodapeElaborador,
+        statusFluxo: item.statusFluxo || snap.statusFluxo,
+        minutaId: item.minutaId || snap.minutaId,
+        notaAssessoria: item.notaAssessoria || snap.notaAssessoria,
+        aprovadoEm: item.aprovadoEm || snap.aprovadoEm,
+        aprovadoPor: item.aprovadoPor || snap.aprovadoPor,
+        devolvidoEm: item.devolvidoEm || snap.devolvidoEm,
+        devolvidoPor: item.devolvidoPor || snap.devolvidoPor,
+        observacaoChefia: item.observacaoChefia || snap.observacaoChefia,
+        modoAssinatura: item.modoAssinatura || snap.modoAssinatura,
+        segundoSignatario: item.segundoSignatario || snap.segundoSignatario,
+        segundoCargo: item.segundoCargo || snap.segundoCargo,
+        segundaSecretaria: item.segundaSecretaria || snap.segundaSecretaria,
+        segundaMatricula: item.segundaMatricula || snap.segundaMatricula,
+      };
+    });
+
+    // Preserva minutas não numeradas (AGUARDANDO_APROVACAO / DEVOLVIDO) mesmo após sync com Google Sheets
+    const existingMinutaIds = new Set(hydrated.map(d => d.minutaId).filter(Boolean));
+    const missingMinutas = minutasLocais.filter(m => m.minutaId && !existingMinutaIds.has(m.minutaId));
+    return missingMinutas.length > 0 ? [...missingMinutas, ...hydrated] : hydrated;
+  };
+
   const [numeracoes, setNumeracoes] = useState<RegistroNumeracao[]>(() => {
     try {
       const saved = localStorage.getItem('bm_numeracoes');
-      return saved ? JSON.parse(saved) : INITIAL_NUMERACOES;
+      const baseList: RegistroNumeracao[] = saved ? JSON.parse(saved) : INITIAL_NUMERACOES;
+      return mergeNumeracoesWithSnapshots(baseList);
     } catch {
       return INITIAL_NUMERACOES;
     }
@@ -621,8 +842,17 @@ export default function App() {
   const [passwordError, setPasswordError] = useState('');
   const [isChangingPassword, setIsChangingPassword] = useState(false);
 
-  // Guia de Uso & Ajuda e Recuperação de Senha
+  // Guia de Uso & Ajuda, Busca Global (Ctrl+K) e Recuperação de Senha
   const [isGuiaAjudaOpen, setIsGuiaAjudaOpen] = useState(false);
+  const [guiaInitialTab, setGuiaInitialTab] = useState<GuiaAbaId | undefined>(undefined);
+  const [guiaInitialIaQuestion, setGuiaInitialIaQuestion] = useState<string>('');
+  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+  const [isLerResponderOpen, setIsLerResponderOpen] = useState(false);
+  const [redatorAvisosRevisao, setRedatorAvisosRevisao] = useState<{
+    pontos: string[];
+    modo: string;
+    fonte: string;
+  } | null>(null);
   const [isRecuperarSenhaOpen, setIsRecuperarSenhaOpen] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const redatorFileInputRef = useRef<HTMLInputElement>(null);
@@ -1470,7 +1700,18 @@ export default function App() {
   const [redatorTipo, setRedatorTipo] = useState<RedatorTipoDocumento>('MEMORANDO');
   const [redatorTipoGrupo, setRedatorTipoGrupo] = useState<'PRINCIPAIS' | 'EXPEDIENTE' | 'NORMATIVO' | 'PGM' | 'TODOS'>('PRINCIPAIS');
   const [redatorNumero, setRedatorNumero] = useState('');
+  const [editingSavedDoc, setEditingSavedDoc] = useState<RegistroNumeracao | null>(null);
+  const [isEditAuditConfirmOpen, setIsEditAuditConfirmOpen] = useState(false);
+  const [editDocMotivo, setEditDocMotivo] = useState('');
+  const [isSavingDocEdit, setIsSavingDocEdit] = useState(false);
   const [redatorEmailCc, setRedatorEmailCc] = useState('');
+
+  useEffect(() => {
+    if (!redatorNumero) {
+      setEditingSavedDoc(null);
+      setIsEditAuditConfirmOpen(false);
+    }
+  }, [redatorNumero]);
   const [isLoadingFromGas, setIsLoadingFromGas] = useState(false);
   const MESES_EXTENSO_PT = [
     'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
@@ -1526,6 +1767,75 @@ export default function App() {
   const [redatorTexto, setRedatorTexto] = useState(
     'Cumprimentando-o cordialmente, sirvo-me do presente para encaminhar a Vossa Senhoria as informações e levantamentos administrativos pertinentes a este departamento, em atendimento às diretrizes institucionais vigentes.\n\nInformo que as medidas foram devidamente instruídas no âmbito desta unidade administrativa, visando a assegurar a máxima celeridade e transparência aos atos da gestão de pessoal desta municipalidade.'
   );
+  const VOCATIVO_OCULTAR_VALOR = '__OCULTAR_VOCATIVO__';
+  const VOCATIVO_PERSONALIZADO_VALOR = '__VOCATIVO_PERSONALIZADO__';
+  const VOCATIVO_PRESET_GROUPS: { grupo: string; opcoes: { valor: string; label: string }[] }[] = [
+    {
+      grupo: 'Padrões Administrativos e Gerais',
+      opcoes: [
+        { valor: 'Prezados,', label: 'Prezados, (Padrão Memorando / Interno)' },
+        { valor: 'Prezados(as),', label: 'Prezados(as), (Padrão E-mail / Equipes)' },
+        { valor: 'Prezado(a) Senhor(a),', label: 'Prezado(a) Senhor(a), (Formal geral)' },
+        { valor: 'Prezado(a) Colega,', label: 'Prezado(a) Colega, (Comunicação interna)' },
+        { valor: 'Senhor(a) Servidor(a),', label: 'Senhor(a) Servidor(a), (Dirigido a servidor)' },
+        { valor: 'Ao(À) Interessado(a),', label: 'Ao(À) Interessado(a), (Requerentes / Processos)' },
+      ],
+    },
+    {
+      grupo: 'Autoridades Municipais e Chefias',
+      opcoes: [
+        { valor: 'Senhor(a) Secretário(a),', label: 'Senhor(a) Secretário(a), (Padrão Ofício)' },
+        { valor: 'Excelentíssimo Senhor Prefeito,', label: 'Excelentíssimo Senhor Prefeito, (Executivo Municipal)' },
+        { valor: 'Senhor Prefeito,', label: 'Senhor Prefeito, (Manual de Redação Oficial)' },
+        { valor: 'Senhor(a) Vice-Prefeito(a),', label: 'Senhor(a) Vice-Prefeito(a), (Vice-Prefeitura)' },
+        { valor: 'Senhor(a) Procurador(a)-Geral,', label: 'Senhor(a) Procurador(a)-Geral, (PGM)' },
+        { valor: 'Senhor(a) Controlador(a)-Geral,', label: 'Senhor(a) Controlador(a)-Geral, (CGM)' },
+        { valor: 'Senhor(a) Chefe de Gabinete,', label: 'Senhor(a) Chefe de Gabinete, (Gabinete)' },
+        { valor: 'Senhor(a) Diretor(a),', label: 'Senhor(a) Diretor(a), (Diretorias / Departamentos)' },
+        { valor: 'Senhor(a) Coordenador(a),', label: 'Senhor(a) Coordenador(a), (Coordenações / Unidades)' },
+        { valor: 'Aos(Às) Senhores(as) Secretários(as),', label: 'Aos(Às) Senhores(as) Secretários(as), (Circular)' },
+      ],
+    },
+    {
+      grupo: 'Órgãos Externos, Legislativo e Judiciário',
+      opcoes: [
+        { valor: 'Excelentíssimo(a) Senhor(a) Presidente da Câmara,', label: 'Excelentíssimo(a) Sr.(a) Presidente da Câmara,' },
+        { valor: 'Senhor(a) Vereador(a),', label: 'Senhor(a) Vereador(a), (Câmara Municipal)' },
+        { valor: 'Excelentíssimo(a) Senhor(a) Juiz(a) de Direito,', label: 'Excelentíssimo(a) Sr.(a) Juiz(a) de Direito,' },
+        { valor: 'Excelentíssimo(a) Senhor(a) Promotor(a) de Justiça,', label: 'Excelentíssimo(a) Sr.(a) Promotor(a) de Justiça,' },
+        { valor: 'Ilustríssimo(a) Senhor(a),', label: 'Ilustríssimo(a) Senhor(a), (Empresas / Entidades)' },
+        { valor: 'Excelentíssimo(a) Senhor(a),', label: 'Excelentíssimo(a) Senhor(a), (Altas autoridades)' },
+      ],
+    },
+  ];
+  const VOCATIVO_ALL_PRESET_VALUES = VOCATIVO_PRESET_GROUPS.flatMap(g => g.opcoes.map(o => o.valor));
+  const getDefaultVocativoForTipo = (tipo: RedatorTipoDocumento): string => {
+    if (tipo === 'OFICIO') return 'Senhor(a) Secretário(a),';
+    if (tipo === 'EMAIL') return 'Prezados(as),';
+    if (tipo === 'CIRCULAR') return 'Aos(Às) Senhores(as) Secretários(as),';
+    return 'Prezados,';
+  };
+  const isTipoComVocativo = (tipo: RedatorTipoDocumento): boolean => {
+    if (tipo === 'EMAIL') return true;
+    return getDocumentTypeDefinition(tipo).layout === 'CORRESPONDENCIA';
+  };
+  const escapeHtmlVocativo = (str: string): string =>
+    String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  const [redatorVocativo, setRedatorVocativo] = useState<string>('Prezados,');
+  const redatorVocativoInputRef = useRef<HTMLInputElement | null>(null);
+  const focusVocativoEditor = () => {
+    const el = redatorVocativoInputRef.current;
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    window.setTimeout(() => {
+      el.focus();
+      el.select();
+    }, 150);
+  };
   const [redatorFecho, setRedatorFecho] = useState('Permanecemos à disposição para eventuais esclarecimentos adicionais.');
   const [redatorSignatario, setRedatorSignatario] = useState(() => currentUser?.nome || 'Servidor Municipal');
   const [redatorCargo, setRedatorCargo] = useState(() => getCargoAssinaturaPreferencial(currentUser));
@@ -1555,6 +1865,44 @@ export default function App() {
     });
   };
 
+  // Modo SEI-RJ (Sistema Eletrônico de Informações do Estado do Rio de Janeiro)
+  const [redatorModoSei, setRedatorModoSei] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('bm_redator_modo_sei') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleRedatorModoSei = (nextValue?: boolean) => {
+    setRedatorModoSei(prev => {
+      const next = typeof nextValue === 'boolean' ? nextValue : !prev;
+      try {
+        localStorage.setItem('bm_redator_modo_sei', next ? 'true' : 'false');
+      } catch {}
+      return next;
+    });
+  };
+  const [redatorProcessoSei, setRedatorProcessoSei] = useState<string>('');
+  const [seiApiStatus, setSeiApiStatus] = useState<SeiApiStatusResponse | null>(null);
+  const [isSendingToSei, setIsSendingToSei] = useState<boolean>(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/sei/status')
+      .then(res => (res.ok ? res.json() : null))
+      .then((data: SeiApiStatusResponse | null) => {
+        if (!cancelled && data && data.success) {
+          setSeiApiStatus(data);
+        }
+      })
+      .catch(() => {
+        // Silencioso em modo offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Rascunho Automático (Auto-save) no Redator Oficial por matrícula
   type RedatorDraftPayload = {
     tipo: RedatorTipoDocumento;
@@ -1562,13 +1910,19 @@ export default function App() {
     destinatario: string;
     tratamento: string;
     referenciaDoc: string;
+    processoSei?: string;
+    modoSei?: boolean;
     texto: string;
+    vocativo?: string;
     fecho: string;
     emailCc: string;
     setorOrigem: string;
     secretaria: string;
     dataDocumento?: string;
     dataModo?: 'AUTOMATICO' | 'PERSONALIZADO';
+    tamanhoFonte?: TamanhoFonteEstilo;
+    espacamentoLinhas?: number;
+    tipografia?: DocumentTypographySizes;
     savedAt: string;
   };
   const [redatorDraftSavedAt, setRedatorDraftSavedAt] = useState<string>('');
@@ -1583,8 +1937,93 @@ export default function App() {
 
   // Estados e Referências da Barra de Ferramentas de Edição Oficial e Régua de Parágrafo
   const [redatorFonte, setRedatorFonte] = useState<'Times New Roman' | 'Arial' | 'Calibri'>('Times New Roman');
-  const [redatorTamanhoFonte, setRedatorTamanhoFonte] = useState<'12pt' | '11pt' | '10pt'>('12pt');
+  const [redatorTamanhoFonte, setRedatorTamanhoFonte] = useState<TamanhoFonteEstilo>('12pt');
   const [redatorAlinhamento, setRedatorAlinhamento] = useState<'justify' | 'left' | 'center'>('justify');
+  const [redatorEspacamentoLinhas, setRedatorEspacamentoLinhas] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('bm_redator_espacamento_linhas');
+      const parsed = saved !== null ? parseFloat(saved) : 1.5;
+      return Number.isFinite(parsed) && parsed >= 1.0 && parsed <= 2.5 ? parsed : 1.5;
+    } catch {
+      return 1.5;
+    }
+  });
+  const handleAlterarEspacamentoLinhas = (novoValor: number) => {
+    const clamped = Math.round(Math.max(1.0, Math.min(2.5, novoValor)) * 100) / 100;
+    setRedatorEspacamentoLinhas(clamped);
+    try {
+      localStorage.setItem('bm_redator_espacamento_linhas', String(clamped));
+    } catch {}
+  };
+  const [redatorMostrarCaracteresOcultos, setRedatorMostrarCaracteresOcultos] = useState<boolean>(false);
+  const [redatorEscopoParagrafo, setRedatorEscopoParagrafo] = useState<'documento' | 'paragrafo'>('documento');
+  const [redatorParagrafoAtivo, setRedatorParagrafoAtivo] = useState<ActiveParagraphInfo | null>(null);
+  const [isPainelParagrafoAberto, setIsPainelParagrafoAberto] = useState<boolean>(false);
+  const [isPainelFontesSecoesAberto, setIsPainelFontesSecoesAberto] = useState<boolean>(false);
+  // Ferramentas Extras do Modo Avançado: Buscar/Substituir, Tabelas Oficiais, Símbolos, Caixa, Pincel de Parágrafo e Modo Foco
+  const [isPainelBuscarAberto, setIsPainelBuscarAberto] = useState<boolean>(false);
+  const [buscaTermo, setBuscaTermo] = useState<string>('');
+  const [substituirTermo, setSubstituirTermo] = useState<string>('');
+  const [buscaCaseSensitive, setBuscaCaseSensitive] = useState<boolean>(false);
+  const [buscaPalavraInteira, setBuscaPalavraInteira] = useState<boolean>(false);
+  const [isPainelTabelaAberto, setIsPainelTabelaAberto] = useState<boolean>(false);
+  const [tabelaCols, setTabelaCols] = useState<number>(3);
+  const [tabelaLinhas, setTabelaLinhas] = useState<number>(3);
+  const [isPainelSimbolosAberto, setIsPainelSimbolosAberto] = useState<boolean>(false);
+  const [isMenuCaixaAberto, setIsMenuCaixaAberto] = useState<boolean>(false);
+  const [pincelParagrafoEstilo, setPincelParagrafoEstilo] = useState<ParagraphOverride | null>(null);
+  const [isEditorExpandido, setIsEditorExpandido] = useState<boolean>(false);
+  const [redatorTipografia, setRedatorTipografia] = useState<DocumentTypographySizes>(() => {
+    try {
+      const saved = localStorage.getItem('bm_redator_tipografia_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<DocumentTypographySizes>;
+        return {
+          cabecalho: typeof parsed.cabecalho === 'number' ? parsed.cabecalho : DEFAULT_DOCUMENT_TYPOGRAPHY.cabecalho,
+          metadados: typeof parsed.metadados === 'number' ? parsed.metadados : DEFAULT_DOCUMENT_TYPOGRAPHY.metadados,
+          vocativo: typeof parsed.vocativo === 'number' ? parsed.vocativo : DEFAULT_DOCUMENT_TYPOGRAPHY.vocativo,
+          fecho: typeof parsed.fecho === 'number' ? parsed.fecho : DEFAULT_DOCUMENT_TYPOGRAPHY.fecho,
+          assinatura: typeof parsed.assinatura === 'number' ? parsed.assinatura : DEFAULT_DOCUMENT_TYPOGRAPHY.assinatura,
+        };
+      }
+    } catch {}
+    return { ...DEFAULT_DOCUMENT_TYPOGRAPHY };
+  });
+  const handleAtualizarTipografia = (patch: Partial<DocumentTypographySizes>) => {
+    setRedatorTipografia(prev => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem('bm_redator_tipografia_v1', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+  const aplicarTamanhoFonteTodoDocumento = (pt: number) => {
+    const safePt = Math.max(8, Math.min(16, Math.round(pt)));
+    const corpoPt = Math.max(9, Math.min(14, safePt));
+    setRedatorTamanhoFonte(`${corpoPt}pt` as TamanhoFonteEstilo);
+    const next: DocumentTypographySizes = {
+      cabecalho: safePt,
+      metadados: safePt,
+      vocativo: safePt,
+      fecho: safePt,
+      assinatura: safePt,
+    };
+    setRedatorTipografia(next);
+    try {
+      localStorage.setItem('bm_redator_tipografia_v1', JSON.stringify(next));
+    } catch {}
+    showToast(`Fonte ${safePt} pt aplicada a todos os itens do documento (Cabeçalho, Dados, Vocativo, Corpo, Fecho e Assinatura).`);
+  };
+  const restaurarTipografiaPadrao = () => {
+    setRedatorTamanhoFonte('12pt');
+    const next = { ...DEFAULT_DOCUMENT_TYPOGRAPHY };
+    setRedatorTipografia(next);
+    try {
+      localStorage.setItem('bm_redator_tipografia_v1', JSON.stringify(next));
+    } catch {}
+    showToast('Tamanhos de fonte restaurados para o Padrão Oficial PMRC.');
+  };
   const [redatorRecuoParagrafo, setRedatorRecuoParagrafo] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('bm_redator_recuo');
@@ -1605,6 +2044,8 @@ export default function App() {
     underline: false,
     strike: false,
     mark: false,
+    sup: false,
+    sub: false,
     ul: false,
     ol: false,
     quote: false
@@ -1682,6 +2123,19 @@ export default function App() {
   const [redatorSegundoSignatario, setRedatorSegundoSignatario] = useState<string>('[Nome do(a) Secretário(a) / Procurador-Geral]');
   const [redatorSegundoCargo, setRedatorSegundoCargo] = useState<string>('Secretário(a) Municipal / Referendo');
   const [redatorSegundaSecretaria, setRedatorSegundaSecretaria] = useState<string>('Secretaria Municipal de Administração (SMA)');
+  const [redatorSegundaMatricula, setRedatorSegundaMatricula] = useState<string>('');
+
+  // Estados de Assessoria / Delegação de Redação & Pasta da Chefia
+  const [redatorEmNomeDe, setRedatorEmNomeDe] = useState<boolean>(false);
+  const [redatorAutoridadeDelegadaId, setRedatorAutoridadeDelegadaId] = useState<string>('PROPRIO');
+  const [redatorExibirRodapeElaborador, setRedatorExibirRodapeElaborador] = useState<boolean>(true);
+  const [redatorNotaAssessoria, setRedatorNotaAssessoria] = useState<string>('');
+  const [isPastaChefiaOpen, setIsPastaChefiaOpen] = useState<boolean>(false);
+  const [pastaChefiaInitialTab, setPastaChefiaInitialTab] = useState<PastaChefiaTab | undefined>(undefined);
+  const [isProcessingApproval, setIsProcessingApproval] = useState<boolean>(false);
+  const [isRedatorDevolucaoOpen, setIsRedatorDevolucaoOpen] = useState<boolean>(false);
+  const [redatorDevolucaoMotivo, setRedatorDevolucaoMotivo] = useState<string>('');
+
   const [redatorMembrosComissao, setRedatorMembrosComissao] = useState<MembroComissao[]>([
     {
       id: 'm1',
@@ -1763,6 +2217,7 @@ export default function App() {
     setRedatorFonte(style.fonte);
     setRedatorTamanhoFonte(style.tamanhoFonte);
     setRedatorAlinhamento(style.alinhamento);
+    handleAlterarEspacamentoLinhas(style.espacamentoLinhas || 1.5);
     setRedatorRecuoParagrafo(style.recuoParagrafoCm);
     setRedatorMargemSuperior(style.margens.superior);
     setRedatorMargemInferior(style.margens.inferior);
@@ -1804,7 +2259,7 @@ export default function App() {
       fonte: redatorFonte,
       tamanhoFonte: redatorTamanhoFonte,
       alinhamento: redatorAlinhamento,
-      espacamentoLinhas: activeDocumentStyle.espacamentoLinhas || 1.5,
+      espacamentoLinhas: redatorEspacamentoLinhas || 1.5,
       recuoParagrafoCm: redatorRecuoParagrafo,
       margens: {
         superior: redatorMargemSuperior,
@@ -2074,6 +2529,7 @@ export default function App() {
         setRedatorSetorOrigem('Gabinete do Prefeito');
         setRedatorSignatario('Prefeito Municipal de Rio Claro');
         setRedatorCargo('Prefeito Municipal');
+        setRedatorMatricula('');
       } else {
         showToast(`Minuta de ${def.label} carregada mantendo a emissão vinculada à sua Secretaria autorizada.`, 'Escopo Mantido');
       }
@@ -2084,6 +2540,15 @@ export default function App() {
     }
 
     setRedatorFecho(def.defaultFecho);
+    const vocativosPadraoPorTipo = [
+      'Prezados,',
+      'Prezados(as),',
+      'Senhor(a) Secretário(a),',
+      'Aos(Às) Senhores(as) Secretários(as),',
+    ];
+    if (vocativosPadraoPorTipo.includes(redatorVocativo.trim())) {
+      setRedatorVocativo(getDefaultVocativoForTipo(t));
+    }
 
     if (isRedatorAssuntoBoilerplate(redatorAssunto)) {
       setRedatorAssunto(def.defaultAssunto);
@@ -2465,15 +2930,17 @@ export default function App() {
     return list.sort((a, b) => a.assunto.localeCompare(b.assunto, 'pt-BR'));
   }, [modelos, numeracoes, currentUser, activeSecretaria, secretarias]);
 
-  // Lista consolidada de Signatários / Autoridades / Servidores da base (filtrada por escopo para não-ADMIN)
+  // Lista consolidada de Signatários / Autoridades / Servidores da base (inclui autoridades delegadas ao servidor)
   const listaSignatariosBase = useMemo(() => {
     const map = new Map<string, { nome: string; cargo: string; cargoEfetivo: string; funcaoGratificada: string; departamento: string; secretaria: string; matricula: string }>();
+    const delegacoesSet = new Set(currentUser?.delegacoesAutoridades || []);
 
-    const adicionarSignatario = (u: UsuarioSistema) => {
+    const adicionarSignatario = (u: UsuarioSistema, forceInclude = false) => {
       if (u.ativo === false) return;
       const secPrincipalU = resolveCanonicalSecretariaName(u.secretaria || 'Secretaria Municipal de Administração (SMA)', secretarias);
+      const isDelegatedToCurrentUser = delegacoesSet.has(u.matricula);
 
-      if (currentUser && currentUser.nivel !== 'ADMIN') {
+      if (!forceInclude && !isDelegatedToCurrentUser && currentUser && currentUser.nivel !== 'ADMIN') {
         const hasAuthorizedSec =
           isUserAuthorizedForSecretaria(currentUser, secPrincipalU, secretarias) ||
           (u.secretarias || []).some(s => isUserAuthorizedForSecretaria(currentUser, s, secretarias));
@@ -2500,13 +2967,116 @@ export default function App() {
       });
     };
 
-    usuarios.forEach(adicionarSignatario);
+    usuarios.forEach(u => adicionarSignatario(u, false));
     if (currentUser && !map.has(currentUser.matricula)) {
-      adicionarSignatario(currentUser);
+      adicionarSignatario(currentUser, true);
     }
 
     return Array.from(map.values());
   }, [usuarios, currentUser, secretarias]);
+
+  // Lista de autoridades/chefias disponíveis para redigir em nome de (Atalhos vinculados + catálogo geral)
+  const autoridadesDelegacaoCatalogo = useMemo(() => {
+    type AutoridadeItem = {
+      id: string;
+      nome: string;
+      cargo: string;
+      matricula: string;
+      secretaria: string;
+      departamento: string;
+      vinculada: boolean;
+    };
+
+    const delegacoesSet = new Set(currentUser?.delegacoesAutoridades || []);
+    const items: AutoridadeItem[] = [];
+    const seenIds = new Set<string>();
+
+    // Verifica se já existe usuário cadastrado como Prefeito Municipal
+    const prefeitoUser = usuarios.find(u => {
+      if (u.ativo === false) return false;
+      const fg = `${u.funcaoGratificada || ''} ${u.cargo || ''}`.toLowerCase();
+      return fg.includes('prefeito') && !fg.includes('vice') && !fg.includes('secretaria do prefeito') && !fg.includes('assessor');
+    });
+
+    const secGabinete = resolveCanonicalSecretariaName(
+      prefeitoUser?.secretaria || 'Secretaria Municipal de Governo (SEGOV)',
+      secretarias
+    );
+
+    items.push({
+      id: DELEGACAO_PREFEITO_ID,
+      nome: prefeitoUser?.nome || 'Prefeito Municipal',
+      cargo: 'Prefeito Municipal de Rio Claro',
+      matricula: prefeitoUser?.matricula || '',
+      secretaria: secGabinete,
+      departamento: 'Gabinete do Prefeito',
+      vinculada: delegacoesSet.has(DELEGACAO_PREFEITO_ID) || (prefeitoUser ? delegacoesSet.has(prefeitoUser.matricula) : false),
+    });
+    seenIds.add(DELEGACAO_PREFEITO_ID);
+    if (prefeitoUser) seenIds.add(prefeitoUser.matricula);
+
+    // Adiciona servidores da base (priorizando autoridades vinculadas e chefias)
+    usuarios.forEach(u => {
+      if (u.ativo === false) return;
+      if (currentUser && u.matricula === currentUser.matricula) return;
+      if (seenIds.has(u.matricula)) return;
+
+      const vinculada = delegacoesSet.has(u.matricula);
+      const secU = resolveCanonicalSecretariaName(u.secretaria || 'Secretaria Municipal de Administração (SMA)', secretarias);
+      const isSameScope =
+        !currentUser ||
+        currentUser.nivel === 'ADMIN' ||
+        isUserAuthorizedForSecretaria(currentUser, secU, secretarias) ||
+        (u.secretarias || []).some(s => isUserAuthorizedForSecretaria(currentUser, s, secretarias));
+
+      if (!vinculada && !isSameScope) return;
+
+      const cargoAssinatura = getCargoAssinaturaPreferencial(u) || u.cargo || 'Autoridade / Chefia Municipal';
+      items.push({
+        id: u.matricula,
+        nome: u.nome,
+        cargo: cargoAssinatura,
+        matricula: u.matricula,
+        secretaria: secU,
+        departamento: u.departamento || 'Gabinete',
+        vinculada,
+      });
+      seenIds.add(u.matricula);
+    });
+
+    return items;
+  }, [usuarios, currentUser, secretarias]);
+
+  // Contadores em tempo real da Pasta da Chefia & Assessoria
+  const minutasAguardandoChefiaList = useMemo(() => {
+    if (!currentUser) return [];
+    const isAdmin = currentUser.nivel === 'ADMIN';
+    return numeracoes.filter(doc => {
+      if (doc.statusFluxo !== 'AGUARDANDO_APROVACAO') return false;
+      return isAdmin || isUsuarioSignatarioDocumento(currentUser, doc);
+    });
+  }, [numeracoes, currentUser]);
+
+  const minutasDevolvidasList = useMemo(() => {
+    if (!currentUser) return [];
+    const isAdmin = currentUser.nivel === 'ADMIN';
+    return numeracoes.filter(doc => {
+      if (doc.statusFluxo !== 'DEVOLVIDO') return false;
+      return isAdmin || isUsuarioElaboradorDocumento(currentUser, doc);
+    });
+  }, [numeracoes, currentUser]);
+
+  const totalDelegadosEnviados = useMemo(() => {
+    if (!currentUser) return 0;
+    const isAdmin = currentUser.nivel === 'ADMIN';
+    return numeracoes.filter(doc => {
+      const isDelegated = Boolean(doc.redigidoEmNomeDe || doc.statusFluxo === 'AGUARDANDO_APROVACAO' || doc.statusFluxo === 'DEVOLVIDO');
+      if (!isDelegated) return false;
+      return isAdmin || isUsuarioElaboradorDocumento(currentUser, doc);
+    }).length;
+  }, [numeracoes, currentUser]);
+
+  const totalAlertasPastaChefia = minutasAguardandoChefiaList.length + minutasDevolvidasList.length;
 
   // Lista consolidada de Secretarias e Órgãos de Lotação Municipais para o Combo (canonizada)
   const listaSecretariasBase = useMemo(() => {
@@ -2572,7 +3142,7 @@ export default function App() {
   const [filtroLivroApenasMeus, setFiltroLivroApenasMeus] = useState<boolean>(false);
   const [filtroLivroTermo, setFiltroLivroTermo] = useState<string>('');
   const [filtroLivroOrdemData, setFiltroLivroOrdemData] = useState<'desc' | 'asc'>('desc');
-  const [filtroLivroRapido, setFiltroLivroRapido] = useState<'TODOS' | 'HOJE' | 'MES' | 'OFICIO' | 'MEMORANDO'>('TODOS');
+  const [filtroLivroRapido, setFiltroLivroRapido] = useState<'TODOS' | 'HOJE' | 'MES' | 'OFICIO' | 'MEMORANDO' | 'ASSESSORIA' | 'AGUARDANDO_CHEFIA' | 'DEVOLVIDO'>('TODOS');
 
   // Lista dinâmica de departamentos disponíveis para a Secretaria Ativa (respeitando escopo do servidor)
   const departamentosDaSecretariaAtiva = useMemo(() => {
@@ -2617,16 +3187,15 @@ export default function App() {
           }
         }
 
-        // 3. Filtro "Meus Documentos"
+        // 3. Filtro "Meus Documentos" (inclui os que elaborei e os que assino)
         if (filtroLivroApenasMeus && currentUser) {
-          const docUser = ((n.servidor || '') + ' ' + (n.usuario || '')).toLowerCase();
-          const userName = (currentUser.nome || '').toLowerCase();
-          const userMat = (currentUser.matricula || '').toLowerCase();
-          const matchUser = (userName && docUser.includes(userName)) || (userMat && docUser.includes(userMat));
-          if (!matchUser) return false;
+          const isMe =
+            isUsuarioElaboradorDocumento(currentUser, n) ||
+            isUsuarioSignatarioDocumento(currentUser, n);
+          if (!isMe) return false;
         }
 
-        // 4. Filtros Rápidos (Hoje, Este mês, Ofícios, Memorandos)
+        // 4. Filtros Rápidos (Hoje, Este mês, Ofícios, Memorandos, Assessoria, Status de Conferência)
         if (filtroLivroRapido !== 'TODOS') {
           if (filtroLivroRapido === 'HOJE') {
             const dt = parseDataHoraSegura(n.dataHora);
@@ -2652,10 +3221,16 @@ export default function App() {
           } else if (filtroLivroRapido === 'MEMORANDO') {
             const tipoUp = (n.tipoDocumento || '').toUpperCase();
             if (!tipoUp.includes('MEMORANDO')) return false;
+          } else if (filtroLivroRapido === 'ASSESSORIA') {
+            if (!n.redigidoEmNomeDe && !n.statusFluxo) return false;
+          } else if (filtroLivroRapido === 'AGUARDANDO_CHEFIA') {
+            if (n.statusFluxo !== 'AGUARDANDO_APROVACAO') return false;
+          } else if (filtroLivroRapido === 'DEVOLVIDO') {
+            if (n.statusFluxo !== 'DEVOLVIDO') return false;
           }
         }
 
-        // 5. Busca por Termo (Número, Assunto, Destinatário, Servidor, Departamento)
+        // 5. Busca por Termo (Número, Assunto, Destinatário, Servidor, Elaborador, Signatário, Departamento)
         if (filtroLivroTermo.trim()) {
           const t = filtroLivroTermo.trim().toLowerCase();
           const matchTermo =
@@ -2664,6 +3239,8 @@ export default function App() {
             (n.destinatario && n.destinatario.toLowerCase().includes(t)) ||
             (n.servidor && n.servidor.toLowerCase().includes(t)) ||
             (n.usuario && n.usuario.toLowerCase().includes(t)) ||
+            (n.elaboradoPor && n.elaboradoPor.toLowerCase().includes(t)) ||
+            (n.assinadoPor && n.assinadoPor.toLowerCase().includes(t)) ||
             (n.departamento && n.departamento.toLowerCase().includes(t)) ||
             (n.secretaria && n.secretaria.toLowerCase().includes(t));
           if (!matchTermo) return false;
@@ -2785,7 +3362,12 @@ export default function App() {
     setRedatorDestinatario(draft.destinatario || '');
     setRedatorTratamento(draft.tratamento || 'À / Ao');
     setRedatorReferenciaDoc(draft.referenciaDoc || '');
+    setRedatorProcessoSei(draft.processoSei || '');
+    if (typeof draft.modoSei === 'boolean') {
+      toggleRedatorModoSei(draft.modoSei);
+    }
     setRedatorTexto(draft.texto || '');
+    setRedatorVocativo(draft.vocativo !== undefined ? draft.vocativo : getDefaultVocativoForTipo(draft.tipo || 'MEMORANDO'));
     setRedatorFecho(draft.fecho || 'Permanecemos à disposição para eventuais esclarecimentos adicionais.');
     setRedatorEmailCc(draft.emailCc || '');
     if (draft.secretaria && (currentUser?.nivel === 'ADMIN' || isUserAuthorizedForSecretaria(currentUser, draft.secretaria, secretarias))) {
@@ -2799,6 +3381,15 @@ export default function App() {
       setRedatorData(draft.dataDocumento.trim());
     } else {
       ativarLocalDataAutomatico();
+    }
+    if (draft.tamanhoFonte) {
+      setRedatorTamanhoFonte(draft.tamanhoFonte);
+    }
+    if (typeof draft.espacamentoLinhas === 'number' && Number.isFinite(draft.espacamentoLinhas)) {
+      handleAlterarEspacamentoLinhas(draft.espacamentoLinhas);
+    }
+    if (draft.tipografia) {
+      handleAtualizarTipografia(draft.tipografia);
     }
     setRedatorNumero('');
     setRedatorDraftSavedAt(draft.savedAt || '');
@@ -2855,7 +3446,9 @@ export default function App() {
             setRedatorDestinatario(parsed.destinatario || '');
             setRedatorTratamento(parsed.tratamento || 'À / Ao');
             setRedatorReferenciaDoc(parsed.referenciaDoc || '');
+            setRedatorProcessoSei(parsed.processoSei || '');
             setRedatorTexto(parsed.texto || '');
+            setRedatorVocativo(parsed.vocativo !== undefined ? parsed.vocativo : getDefaultVocativoForTipo(parsed.tipo || 'MEMORANDO'));
             setRedatorFecho(parsed.fecho || 'Permanecemos à disposição para eventuais esclarecimentos adicionais.');
             setRedatorEmailCc(parsed.emailCc || '');
             if (parsed.secretaria && (currentUser.nivel === 'ADMIN' || isUserAuthorizedForSecretaria(currentUser, parsed.secretaria, secretarias))) {
@@ -2867,6 +3460,15 @@ export default function App() {
             if (parsed.dataModo === 'PERSONALIZADO' && parsed.dataDocumento?.trim()) {
               setRedatorDataModo('PERSONALIZADO');
               setRedatorData(parsed.dataDocumento.trim());
+            }
+            if (parsed.tamanhoFonte) {
+              setRedatorTamanhoFonte(parsed.tamanhoFonte);
+            }
+            if (typeof parsed.espacamentoLinhas === 'number' && Number.isFinite(parsed.espacamentoLinhas)) {
+              handleAlterarEspacamentoLinhas(parsed.espacamentoLinhas);
+            }
+            if (parsed.tipografia) {
+              handleAtualizarTipografia(parsed.tipografia);
             }
             setRedatorDraftSavedAt(parsed.savedAt || '');
             setPendingRedatorDraft(null);
@@ -2941,13 +3543,19 @@ export default function App() {
         destinatario: redatorDestinatario,
         tratamento: redatorTratamento,
         referenciaDoc: redatorReferenciaDoc,
+        processoSei: redatorProcessoSei,
+        modoSei: redatorModoSei,
         texto: redatorTexto,
+        vocativo: redatorVocativo,
         fecho: redatorFecho,
         emailCc: redatorEmailCc,
         setorOrigem: redatorSetorOrigem,
         secretaria: redatorSecretaria,
         dataDocumento: redatorData,
         dataModo: redatorDataModo,
+        tamanhoFonte: redatorTamanhoFonte,
+        espacamentoLinhas: redatorEspacamentoLinhas,
+        tipografia: redatorTipografia,
         savedAt
       };
       localStorage.setItem(redatorDraftStorageKey, JSON.stringify(payload));
@@ -2971,13 +3579,19 @@ export default function App() {
     redatorDestinatario,
     redatorTratamento,
     redatorReferenciaDoc,
+    redatorProcessoSei,
+    redatorModoSei,
     redatorTexto,
+    redatorVocativo,
     redatorFecho,
     redatorEmailCc,
     redatorSetorOrigem,
     redatorSecretaria,
     redatorData,
     redatorDataModo,
+    redatorTamanhoFonte,
+    redatorEspacamentoLinhas,
+    redatorTipografia,
     redatorDraftStorageKey
   ]);
 
@@ -3003,8 +3617,10 @@ export default function App() {
     setRedatorTipo(tipoFinal);
     setRedatorNumero('');
     setRedatorReferenciaDoc('');
+    setRedatorProcessoSei(doc.processoSei || extractProcessoSeiFromText(doc.assunto) || '');
     setRedatorDestinatario(doc.destinatario && doc.destinatario !== 'Não informado' ? doc.destinatario : '');
     setRedatorAssunto(doc.assunto || '');
+    setRedatorVocativo(doc.vocativo !== undefined ? doc.vocativo : getDefaultVocativoForTipo(tipoFinal));
 
     if (doc.secretaria && (currentUser?.nivel === 'ADMIN' || isUserAuthorizedForSecretaria(currentUser, doc.secretaria, secretarias))) {
       setRedatorSecretaria(resolveCanonicalSecretariaName(doc.secretaria, secretarias));
@@ -3028,8 +3644,10 @@ export default function App() {
     setPendingRedatorDraft(null);
     setRedatorTipo(tipoResp);
     setRedatorReferenciaDoc(`${doc.tipoDocumento} nº ${doc.numero}`);
+    setRedatorProcessoSei(doc.processoSei || extractProcessoSeiFromText(doc.assunto) || '');
     setRedatorDestinatario(doc.destinatario && doc.destinatario !== 'Não informado' ? doc.destinatario : '');
     setRedatorAssunto(`Em resposta ao ${doc.tipoDocumento} nº ${doc.numero} – ${doc.assunto}`);
+    setRedatorVocativo(getDefaultVocativoForTipo(tipoResp));
     setRedatorTexto(
       `Cumprimentando-o cordialmente, sirvo-me do presente para apresentar as manifestações e informações pertinentes em resposta ao ${doc.tipoDocumento} nº ${doc.numero}, concernente a ${doc.assunto}.\n\nInformo que as medidas foram devidamente instruídas, visando à regular continuidade dos serviços públicos desta municipalidade.`
     );
@@ -3037,6 +3655,358 @@ export default function App() {
     setIsSheetsDrawerOpen(false);
     setIsRedatorModalOpen(true);
     showToast(`Referência e modelo de resposta ao ${doc.numero} carregados no Redator!`);
+  };
+
+  // Abrir documento já salvo (ou minuta em revisão) para edição pelo elaborador ou autoridade signatária (com Auditoria)
+  const handleEditarDocumentoSalvo = (doc: RegistroNumeracao) => {
+    const canEditAsAdminMinuta = currentUser?.nivel === 'ADMIN' && isMinutaPendenteOuDevolvida(doc);
+    if (!currentUser || (!isUsuarioCriadorDocumento(currentUser, doc) && !canEditAsAdminMinuta)) {
+      showToast(
+        'Apenas o elaborador original ou a autoridade signatária podem editar este documento após o salvamento (registros anulados não são editáveis).',
+        'Acesso Restrito',
+        true
+      );
+      return;
+    }
+
+    const snaps = loadDocSnapshotsMap();
+    const snap = snaps[getDocSnapshotKey(doc)];
+    const mergedDoc: RegistroNumeracao = {
+      ...doc,
+      conteudo: doc.conteudo || snap?.conteudo || '',
+      referenciaDoc: doc.referenciaDoc || snap?.referenciaDoc || '',
+      vocativo: doc.vocativo !== undefined ? doc.vocativo : snap?.vocativo,
+      fecho: doc.fecho || snap?.fecho || '',
+      estiloId: doc.estiloId || snap?.estiloId || '',
+      processoSei: doc.processoSei || snap?.processoSei || extractProcessoSeiFromText(doc.assunto) || '',
+      ultimaEdicaoEm: doc.ultimaEdicaoEm || snap?.ultimaEdicaoEm,
+      ultimaEdicaoPor: doc.ultimaEdicaoPor || snap?.ultimaEdicaoPor,
+      totalEdicoes: Math.max(Number(doc.totalEdicoes || 0), Number(snap?.totalEdicoes || 0)) || undefined,
+      elaboradoPor: doc.elaboradoPor || snap?.elaboradoPor,
+      elaboradoPorMatricula: doc.elaboradoPorMatricula || snap?.elaboradoPorMatricula,
+      assinadoPor: doc.assinadoPor || snap?.assinadoPor,
+      assinadoPorCargo: doc.assinadoPorCargo || snap?.assinadoPorCargo,
+      assinadoPorMatricula: doc.assinadoPorMatricula || snap?.assinadoPorMatricula,
+      redigidoEmNomeDe: doc.redigidoEmNomeDe ?? snap?.redigidoEmNomeDe,
+      exibirRodapeElaborador: doc.exibirRodapeElaborador ?? snap?.exibirRodapeElaborador,
+      statusFluxo: doc.statusFluxo || snap?.statusFluxo,
+      minutaId: doc.minutaId || snap?.minutaId,
+      notaAssessoria: doc.notaAssessoria || snap?.notaAssessoria,
+      observacaoChefia: doc.observacaoChefia || snap?.observacaoChefia,
+    };
+
+    const tipoFinal = normalizeDocumentTypeCode(mergedDoc.tipoDocumento || 'MEMORANDO');
+    const seiExtraido = mergedDoc.processoSei || extractProcessoSeiFromText(mergedDoc.assunto) || '';
+    const assuntoSemTagSei = String(mergedDoc.assunto || '')
+      .replace(/\s*\[SEI-\d{6}\/\d{6}\/\d{4}\]\s*/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    redatorDraftSkipNextPromptRef.current = true;
+    setPendingRedatorDraft(null);
+    setRedatorModoSei(false);
+    setRedatorTipo(tipoFinal);
+    setRedatorNumero(isMinutaPendenteOuDevolvida(mergedDoc) ? '' : mergedDoc.numero);
+    setRedatorAssunto(assuntoSemTagSei);
+    setRedatorDestinatario(mergedDoc.destinatario && mergedDoc.destinatario !== 'Não informado' ? mergedDoc.destinatario : '');
+    setRedatorProcessoSei(seiExtraido);
+    setRedatorReferenciaDoc(mergedDoc.referenciaDoc || '');
+    setRedatorVocativo(
+      mergedDoc.vocativo !== undefined ? mergedDoc.vocativo : getDefaultVocativoForTipo(tipoFinal)
+    );
+    if (mergedDoc.fecho) {
+      setRedatorFecho(mergedDoc.fecho);
+    }
+    if (mergedDoc.estiloId) {
+      const styleObj = allDocumentStyles.find(s => s.id === mergedDoc.estiloId);
+      if (styleObj) aplicarPerfilEstiloDocumental(styleObj);
+    }
+    if (mergedDoc.secretaria) {
+      setRedatorSecretaria(resolveCanonicalSecretariaName(mergedDoc.secretaria, secretarias));
+    }
+    if (mergedDoc.departamento) {
+      setRedatorSetorOrigem(mergedDoc.departamento);
+    }
+    if (mergedDoc.assinadoPor) {
+      setRedatorSignatario(mergedDoc.assinadoPor);
+      setRedatorCargo(mergedDoc.assinadoPorCargo || '');
+      setRedatorMatricula(mergedDoc.assinadoPorMatricula || '');
+    }
+    if (mergedDoc.modoAssinatura) {
+      setRedatorModoAssinatura(mergedDoc.modoAssinatura);
+    }
+    if (mergedDoc.segundoSignatario) setRedatorSegundoSignatario(mergedDoc.segundoSignatario);
+    if (mergedDoc.segundoCargo) setRedatorSegundoCargo(mergedDoc.segundoCargo);
+    if (mergedDoc.segundaSecretaria) setRedatorSegundaSecretaria(mergedDoc.segundaSecretaria);
+    if (mergedDoc.segundaMatricula !== undefined) setRedatorSegundaMatricula(mergedDoc.segundaMatricula);
+
+    const isDelegatedDoc = Boolean(mergedDoc.redigidoEmNomeDe);
+    setRedatorEmNomeDe(isDelegatedDoc);
+    setRedatorExibirRodapeElaborador(mergedDoc.exibirRodapeElaborador !== false);
+    setRedatorNotaAssessoria(mergedDoc.notaAssessoria || '');
+    if (isDelegatedDoc) {
+      const matchedAuth = autoridadesDelegacaoCatalogo.find(
+        a =>
+          (mergedDoc.assinadoPorMatricula && a.matricula === mergedDoc.assinadoPorMatricula) ||
+          (mergedDoc.assinadoPor && a.nome.toLowerCase() === mergedDoc.assinadoPor.toLowerCase()) ||
+          (a.id === DELEGACAO_PREFEITO_ID && /prefeito/i.test(`${mergedDoc.assinadoPor || ''} ${mergedDoc.assinadoPorCargo || ''}`))
+      );
+      setRedatorAutoridadeDelegadaId(matchedAuth ? matchedAuth.id : 'CUSTOM');
+    } else {
+      setRedatorAutoridadeDelegadaId('PROPRIO');
+    }
+
+    if (mergedDoc.conteudo && mergedDoc.conteudo.trim()) {
+      setRedatorTexto(mergedDoc.conteudo);
+    } else {
+      setRedatorTexto(
+        `[Texto original não armazenado no registro anterior — redija ou revise o corpo integral do ${mergedDoc.tipoDocumento} nº ${mergedDoc.numero} abaixo.]`
+      );
+    }
+
+    setEditingSavedDoc(mergedDoc);
+    setEditDocMotivo('');
+    setIsEditAuditConfirmOpen(false);
+    setIsRedatorDevolucaoOpen(false);
+    setRedatorDevolucaoMotivo('');
+    setIsSheetsDrawerOpen(false);
+    setIsRedatorModalOpen(true);
+
+    if (mergedDoc.statusFluxo === 'AGUARDANDO_APROVACAO') {
+      showToast(
+        `Minuta ${mergedDoc.minutaId || ''} aberta para conferência. Você pode ajustar o texto, aprovar/numerar ou devolver para a assessoria.`,
+        'Conferência da Chefia'
+      );
+    } else if (mergedDoc.statusFluxo === 'DEVOLVIDO') {
+      showToast(
+        `Minuta devolvida pela chefia aberta para correção. Após ajustar, clique em "Reenviar p/ Conferência".`,
+        'Ajuste Solicitado'
+      );
+    } else {
+      showToast(
+        `${mergedDoc.tipoDocumento} nº ${mergedDoc.numero} aberto em Modo de Edição Auditada. Toda alteração será gravada nos Logs.`,
+        'Edição Auditada'
+      );
+    }
+  };
+
+  // Calcula lista legível das alterações entre o documento salvo e o estado atual do Redator
+  const computeSavedDocChanges = (): string[] => {
+    if (!editingSavedDoc) return [];
+    const changes: string[] = [];
+    const processoSeiLimpo = isValidProcessoSei(redatorProcessoSei) ? redatorProcessoSei.trim().toUpperCase() : '';
+    const assuntoBase = redatorAssunto.trim() || 'Sem Assunto Definido';
+    const assuntoFinal =
+      processoSeiLimpo && !assuntoBase.toUpperCase().includes(processoSeiLimpo)
+        ? `${assuntoBase} [${processoSeiLimpo}]`
+        : assuntoBase;
+    const destFinal = redatorDestinatario.trim() || 'Não informado';
+    const deptoFinal = redatorSetorOrigem.trim() || editingSavedDoc.departamento || '';
+
+    const oldAssunto = String(editingSavedDoc.assunto || '').trim();
+    const oldDest = String(editingSavedDoc.destinatario || '').trim();
+    const oldDepto = String(editingSavedDoc.departamento || '').trim();
+    const oldSei = String(editingSavedDoc.processoSei || extractProcessoSeiFromText(oldAssunto) || '').trim().toUpperCase();
+    const oldConteudo = String(editingSavedDoc.conteudo || '').trim();
+    const newConteudo = String(redatorTexto || '').trim();
+
+    if (oldAssunto !== assuntoFinal) {
+      changes.push(`Assunto: "${oldAssunto.slice(0, 70)}" → "${assuntoFinal.slice(0, 70)}"`);
+    }
+    if (oldDest !== destFinal) {
+      changes.push(`Destinatário: "${oldDest || 'Não informado'}" → "${destFinal}"`);
+    }
+    if (deptoFinal && oldDepto && oldDepto !== deptoFinal) {
+      changes.push(`Departamento: "${oldDepto}" → "${deptoFinal}"`);
+    }
+    if (oldSei !== processoSeiLimpo) {
+      changes.push(`Processo SEI-RJ: "${oldSei || 'Nenhum'}" → "${processoSeiLimpo || 'Removido'}"`);
+    }
+    if (oldConteudo !== newConteudo) {
+      const diffChars = newConteudo.length - oldConteudo.length;
+      const sinal = diffChars > 0 ? `+${diffChars}` : `${diffChars}`;
+      changes.push(`Corpo do texto revisado (${newConteudo.length} caracteres; variação ${sinal})`);
+    }
+    if ((editingSavedDoc.referenciaDoc || '') !== (redatorReferenciaDoc || '').trim()) {
+      changes.push('Referência documental atualizada');
+    }
+    const oldVocativo =
+      editingSavedDoc.vocativo !== undefined
+        ? editingSavedDoc.vocativo.trim()
+        : getDefaultVocativoForTipo(normalizeDocumentTypeCode(editingSavedDoc.tipoDocumento || 'MEMORANDO'));
+    const newVocativo = redatorVocativo.trim();
+    if (isTipoComVocativo(normalizeDocumentTypeCode(editingSavedDoc.tipoDocumento || 'MEMORANDO')) && oldVocativo !== newVocativo) {
+      changes.push(
+        newVocativo
+          ? `Chamamento inicial alterado para "${newVocativo}"`
+          : 'Chamamento inicial ocultado'
+      );
+    }
+    if (editingSavedDoc.fecho && editingSavedDoc.fecho !== redatorFecho) {
+      changes.push(`Fecho alterado para "${redatorFecho}"`);
+    }
+    return changes;
+  };
+
+  // Persiste a edição do documento salvo pelo criador (Google Sheets + Local + Auditoria obrigatória)
+  const handleConfirmarSalvarEdicaoDocumento = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!editingSavedDoc || !currentUser) return;
+    if (!isUsuarioCriadorDocumento(currentUser, editingSavedDoc)) {
+      showToast('Apenas o criador original do documento pode salvar edições.', 'Acesso Negado', true);
+      return;
+    }
+
+    const motivoLimpo = editDocMotivo.trim() || 'Correção e atualização de conteúdo pelo criador';
+    const changes = computeSavedDocChanges();
+    const resumoAlteracoes = changes.length > 0 ? changes.join(' | ') : 'Revisão geral confirmada pelo criador';
+
+    const processoSeiLimpo = isValidProcessoSei(redatorProcessoSei) ? redatorProcessoSei.trim().toUpperCase() : '';
+    const assuntoBase = redatorAssunto.trim() || 'Sem Assunto Definido';
+    const assuntoFinal =
+      processoSeiLimpo && !assuntoBase.toUpperCase().includes(processoSeiLimpo)
+        ? `${assuntoBase} [${processoSeiLimpo}]`
+        : assuntoBase;
+    const destinatarioFinal = redatorDestinatario.trim() || 'Não informado';
+    const deptoFinal = redatorSetorOrigem.trim() || editingSavedDoc.departamento || '';
+    const servidorIdentificado = currentUser.matricula
+      ? `${currentUser.nome} (${currentUser.matricula})`
+      : currentUser.nome;
+    const nowIso = new Date().toISOString();
+    const novoTotalEdicoes = Number(editingSavedDoc.totalEdicoes || 0) + 1;
+
+    setIsSavingDocEdit(true);
+    let sincronizadoSheets = false;
+
+    if (useRealApi) {
+      try {
+        const response = await fetchWithTimeout(
+          realApiUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'EDITAR_DOCUMENTO',
+              numero: editingSavedDoc.numero,
+              tipoDocumento: editingSavedDoc.tipoDocumento,
+              secretaria: editingSavedDoc.secretaria || redatorSecretaria,
+              departamento: deptoFinal,
+              assunto: assuntoFinal,
+              destinatario: destinatarioFinal,
+              processoSei: processoSeiLimpo,
+              conteudo: redatorTexto,
+              motivo: motivoLimpo,
+              resumoAlteracoes,
+              usuarioLogado: servidorIdentificado,
+              usuarioNome: currentUser.nome,
+              matricula: currentUser.matricula,
+              token: currentUser.token || '',
+            }),
+          },
+          10000
+        );
+        const textResp = await response.text();
+        const json = JSON.parse(textResp);
+        if (json.success) {
+          sincronizadoSheets = true;
+        } else if (json.error && /acesso negado|anulados/i.test(String(json.error))) {
+          showToast(String(json.error), 'Edição Bloqueada', true);
+          setIsSavingDocEdit(false);
+          return;
+        }
+      } catch (err) {
+        console.warn('Não foi possível sincronizar EDITAR_DOCUMENTO com o Apps Script (aplicando atualização + auditoria local):', err);
+      }
+    }
+
+    const updatedDoc: RegistroNumeracao = {
+      ...editingSavedDoc,
+      assunto: assuntoFinal,
+      destinatario: destinatarioFinal,
+      departamento: deptoFinal || editingSavedDoc.departamento,
+      processoSei: processoSeiLimpo || undefined,
+      conteudo: redatorTexto,
+      referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+      vocativo: redatorVocativo.trim(),
+      fecho: redatorFecho,
+      estiloId: activeDocumentStyle.id,
+      ultimaEdicaoEm: nowIso,
+      ultimaEdicaoPor: servidorIdentificado,
+      totalEdicoes: novoTotalEdicoes,
+      assinadoPor: redatorSignatario.trim() || editingSavedDoc.assinadoPor,
+      assinadoPorCargo: redatorCargo.trim() || editingSavedDoc.assinadoPorCargo,
+      assinadoPorMatricula: redatorMatricula.trim() || undefined,
+      redigidoEmNomeDe: redatorEmNomeDe,
+      exibirRodapeElaborador: redatorExibirRodapeElaborador,
+    };
+
+    const targetKey = getDocSnapshotKey(editingSavedDoc);
+    setNumeracoes(prev =>
+      prev.map(item => (getDocSnapshotKey(item) === targetKey ? updatedDoc : item))
+    );
+    saveDocSnapshot(updatedDoc);
+    setEditingSavedDoc(updatedDoc);
+
+    const logDetalhes = `Editou ${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} (Edição #${novoTotalEdicoes} pelo criador) | Motivo: ${motivoLimpo} | Alterações: ${resumoAlteracoes}`;
+    const novoLog: RegistroLog = {
+      dataHora: nowIso,
+      usuario: servidorIdentificado,
+      acao: 'EDITAR_DOCUMENTO',
+      docId: updatedDoc.numero,
+      detalhes: logDetalhes,
+    };
+    setLogs(prev => [novoLog, ...prev]);
+
+    setIsEditAuditConfirmOpen(false);
+    setEditDocMotivo('');
+    setIsSavingDocEdit(false);
+    showToast(
+      sincronizadoSheets
+        ? `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado no Google Sheets e registrado na Auditoria (Edição #${novoTotalEdicoes})!`
+        : `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado e registrado na Auditoria local (Edição #${novoTotalEdicoes})!`,
+      'Edição Auditada'
+    );
+  };
+
+  // Abrir minuta revisável gerada pelo módulo "Ler, Entender & Responder com IA (Escudo LGPD)" direto no Redator Oficial
+  const handleAbrirRespostaDaTriagem = (payload: RespostaGeradaPayload) => {
+    if (currentUser) {
+      syncUserScopeState(currentUser, false);
+      if (currentUser.nivel !== 'ADMIN') {
+        const secScope = activeSecretaria !== 'TODAS' ? activeSecretaria : listaSecretariasDoUsuario[0];
+        setRedatorSecretaria(resolveCanonicalSecretariaName(secScope, secretarias));
+        if (isUserRestrictedToDepartamento(currentUser)) {
+          setRedatorSetorOrigem(currentUser.departamento!.trim());
+        }
+      }
+    }
+    redatorDraftSkipNextPromptRef.current = true;
+    setPendingRedatorDraft(null);
+    handleSelecionarTipoRedator(payload.tipoDocumento);
+    setRedatorDestinatario(payload.destinatario || '');
+    setRedatorAssunto(payload.assunto || '');
+    setRedatorReferenciaDoc(payload.referencia || '');
+    setRedatorProcessoSei(payload.processoSei || '');
+    setRedatorTexto(payload.texto || '');
+    setRedatorNumero('');
+    if (payload.estiloSetorSugerido) {
+      const styleObj = getDocumentStyleById(payload.estiloSetorSugerido, customDocumentStyles);
+      if (styleObj?.id) {
+        setRedatorEstiloId(styleObj.id);
+      }
+    }
+    setRedatorAvisosRevisao({
+      pontos: Array.isArray(payload.pontosRevisao) ? payload.pontosRevisao : [],
+      modo: payload.modoExecutado || 'IA_ANONIMIZADA',
+      fonte: payload.fonte || '',
+    });
+    setIsSheetsDrawerOpen(false);
+    setIsLerResponderOpen(false);
+    setIsRedatorModalOpen(true);
+    showToast(
+      `Minuta de ${payload.tipoDocumento} aberta no Redator Oficial! Revise os pontos destacados antes de emitir.`,
+      'Resposta Gerada (Revisável)'
+    );
   };
 
   // Trocar Secretaria Ativa (usado tanto no cabeçalho quanto na Central de Início)
@@ -3062,8 +4032,51 @@ export default function App() {
     showToast(`Secretaria de atuação alterada para: ${novaPasta}`);
   };
 
+  // Selecionar 1-clique "Elaborando para: [Eu mesmo / Prefeito / Secretário / Chefe]"
+  const handleSelecionarAutoridadeRedator = (autoridadeId: string) => {
+    if (!currentUser) return;
+    if (autoridadeId === 'PROPRIO') {
+      setRedatorAutoridadeDelegadaId('PROPRIO');
+      setRedatorEmNomeDe(false);
+      setRedatorNotaAssessoria('');
+      setRedatorSignatario(currentUser.nome || '');
+      setRedatorCargo(getCargoAssinaturaPreferencial(currentUser) || currentUser.cargo || 'Servidor Municipal');
+      setRedatorMatricula(currentUser.matricula || '');
+      const secAtiva = activeSecretaria !== 'TODAS' ? activeSecretaria : (listaSecretariasDoUsuario[0] || currentUser.secretaria || '');
+      if (secAtiva) setRedatorSecretaria(resolveCanonicalSecretariaName(secAtiva, secretarias));
+      if (currentUser.departamento) setRedatorSetorOrigem(currentUser.departamento);
+      showToast(`Assinatura definida para seu próprio nome (${currentUser.nome}).`);
+      return;
+    }
+
+    const alvo = autoridadesDelegacaoCatalogo.find(a => a.id === autoridadeId);
+    if (!alvo) return;
+
+    setRedatorAutoridadeDelegadaId(alvo.id);
+    setRedatorEmNomeDe(true);
+    setRedatorExibirRodapeElaborador(true);
+    setRedatorSignatario(alvo.nome);
+    setRedatorCargo(alvo.cargo);
+    setRedatorMatricula(alvo.matricula || '');
+    if (alvo.secretaria) {
+      setRedatorSecretaria(resolveCanonicalSecretariaName(alvo.secretaria, secretarias));
+    }
+    if (alvo.departamento) {
+      setRedatorSetorOrigem(alvo.departamento);
+    }
+    showToast(
+      `Modo Assessoria ativo: elaborando em nome de ${alvo.nome} (${alvo.cargo}).`,
+      'Redigindo para Chefia'
+    );
+  };
+
   // Abrir Redator Oficial a partir da Central de Início ou cabeçalho (opcionalmente pré-selecionando o tipo)
-  const handleAbrirRedatorComTipo = (tipoInicial?: RedatorTipoDocumento) => {
+  const handleAbrirRedatorComTipo = (tipoInicial?: RedatorTipoDocumento, iniciarParaChefia: boolean = false) => {
+    setEditingSavedDoc(null);
+    setIsRedatorDevolucaoOpen(false);
+    setRedatorDevolucaoMotivo('');
+    setRedatorNotaAssessoria('');
+
     if (currentUser) {
       syncUserScopeState(currentUser, false);
       const secAtiva = activeSecretaria !== 'TODAS' ? activeSecretaria : (listaSecretariasDoUsuario[0] || currentUser.secretaria || '');
@@ -3076,6 +4089,26 @@ export default function App() {
         if (isUserRestrictedToDepartamento(currentUser)) {
           setRedatorSetorOrigem(currentUser.departamento!.trim());
         }
+      }
+      if (iniciarParaChefia) {
+        const primeiraVinculada = autoridadesDelegacaoCatalogo.find(a => a.vinculada) || autoridadesDelegacaoCatalogo[0];
+        if (primeiraVinculada) {
+          setRedatorAutoridadeDelegadaId(primeiraVinculada.id);
+          setRedatorEmNomeDe(true);
+          setRedatorExibirRodapeElaborador(true);
+          setRedatorSignatario(primeiraVinculada.nome);
+          setRedatorCargo(primeiraVinculada.cargo);
+          setRedatorMatricula(primeiraVinculada.matricula || '');
+          if (primeiraVinculada.secretaria) {
+            setRedatorSecretaria(resolveCanonicalSecretariaName(primeiraVinculada.secretaria, secretarias));
+          }
+          if (primeiraVinculada.departamento) {
+            setRedatorSetorOrigem(primeiraVinculada.departamento);
+          }
+        }
+      } else {
+        setRedatorEmNomeDe(false);
+        setRedatorAutoridadeDelegadaId('PROPRIO');
       }
     }
     if (tipoInicial) {
@@ -3243,9 +4276,16 @@ export default function App() {
     }
   };
 
-  // Fechamento de Modais secundários com a tecla ESC (o Redator Oficial só fecha pelos botões Fechar / ✕ para evitar perda acidental de trabalho)
+  // Atalho global Ctrl+K / Cmd+K para Busca Global Instantânea e fechamento de Modais secundários com ESC
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (!currentUser) return;
+        e.preventDefault();
+        setIsGlobalSearchOpen(prev => !prev);
+        return;
+      }
+
       if (e.key !== 'Escape') return;
 
       // Não fechar modais se o usuário pressionou ESC dentro de campo editável (ex.: fechar lista de <select>, calendário ou autocomplete)
@@ -3256,6 +4296,11 @@ export default function App() {
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
         Boolean(target?.isContentEditable);
+
+      if (isGlobalSearchOpen) {
+        setIsGlobalSearchOpen(false);
+        return;
+      }
 
       if (isEditingControl && isRedatorModalOpen && !isRedatorLetterheadOpen && !isThemeModalOpen && !isImportCatalogModalOpen) {
         return;
@@ -3288,6 +4333,8 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    currentUser,
+    isGlobalSearchOpen,
     isThemeModalOpen,
     isImportCatalogModalOpen,
     isAiHelperOpen,
@@ -3324,7 +4371,6 @@ export default function App() {
 
     try {
       let result: any = null;
-      let postFailed = false;
 
       if (useRealApi) {
         try {
@@ -3332,23 +4378,11 @@ export default function App() {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
             body: JSON.stringify({ action: 'LOGIN', matricula: mat, senha: sen })
-          }, 8000);
+          }, 10000);
           const textResp = await response.text();
           result = JSON.parse(textResp);
         } catch (postErr) {
-          console.warn('Tentativa POST de login falhou ou atingiu timeout. Tentando fallback GET:', postErr);
-          postFailed = true;
-        }
-
-        if (postFailed || (!result && postFailed)) {
-          try {
-            const getUrl = `${realApiUrl}?action=LOGIN&matricula=${encodeURIComponent(mat)}&senha=${encodeURIComponent(sen)}&t=${Date.now()}`;
-            const getResp = await fetchWithTimeout(getUrl, {}, 7000);
-            const getText = await getResp.text();
-            result = JSON.parse(getText);
-          } catch (getErr) {
-            console.error('Tentativa GET de login também falhou:', getErr);
-          }
+          console.warn('Tentativa POST de login falhou ou atingiu timeout:', postErr);
         }
       }
 
@@ -3371,21 +4405,28 @@ export default function App() {
           funcaoGratificada: result.usuario.funcaoGratificada || '',
           departamento: (result.usuario.departamento || result.usuario.local || '').trim(),
           ativo: true,
-          senha: sen,
           token: result.usuario.token,
           filtroAcessibilidade: parseFiltroAcessibilidade(
             result.usuario.filtroAcessibilidade || result.usuario.acessibilidadeDocs
-          )
+          ),
+          delegacoesAutoridades: parseDelegacoesAutoridades(result.usuario.delegacoesAutoridades)
         };
         setCurrentUser(authUser);
-        localStorage.setItem('sgep_user_session', JSON.stringify(authUser));
+        localStorage.setItem('sgep_user_session', JSON.stringify(stripSensitiveSessionFields(authUser)));
         try { localStorage.removeItem(getUiNavStorageKey(authUser.matricula)); } catch {}
         const shouldSkipHub = localStorage.getItem(`bm_skip_home_hub_${authUser.matricula}`) === '1';
         setSkipHomeHub(shouldSkipHub);
         setActiveAppView(shouldSkipHub ? 'modelos' : 'inicio');
         syncUserScopeState(authUser, true);
         handleSyncData(result.usuario.token);
-        showToast(`Bem-vindo(a), ${authUser.nome}! Pasta ativa: ${primarySec}`);
+        if (sen === '123456') {
+          showToast(
+            `Bem-vindo(a), ${authUser.nome}! Recomendamos personalizar sua senha provisória clicando no ícone da chave (🔑) no topo.`,
+            'Segurança da Conta'
+          );
+        } else {
+          showToast(`Bem-vindo(a), ${authUser.nome}! Pasta ativa: ${primarySec}`);
+        }
         setIsLoggingIn(false);
         return;
       }
@@ -3411,20 +4452,27 @@ export default function App() {
         }
         if (matFound.senha === sen) {
           const primarySec = resolveCanonicalSecretariaName(matFound.secretaria || matFound.secretarias?.[0], secretarias);
-          const normalizedUser: UsuarioSistema = {
+          const normalizedUser: UsuarioSistema = stripSensitiveSessionFields({
             ...matFound,
             secretaria: primarySec,
             secretarias: matFound.secretarias && matFound.secretarias.length > 0
               ? matFound.secretarias.map(s => resolveCanonicalSecretariaName(s, secretarias))
               : [primarySec]
-          };
+          });
           setCurrentUser(normalizedUser);
           localStorage.setItem('sgep_user_session', JSON.stringify(normalizedUser));
           const shouldSkipHub = localStorage.getItem(`bm_skip_home_hub_${normalizedUser.matricula}`) === '1';
           setSkipHomeHub(shouldSkipHub);
           setActiveAppView(shouldSkipHub ? 'modelos' : 'inicio');
           syncUserScopeState(normalizedUser, true);
-          showToast(`Bem-vindo(a), ${normalizedUser.nome}! Pasta ativa: ${primarySec}`);
+          if (sen === '123456') {
+            showToast(
+              `Bem-vindo(a), ${normalizedUser.nome}! Recomendamos personalizar sua senha provisória pelo ícone da chave (🔑) no topo.`,
+              'Segurança da Conta'
+            );
+          } else {
+            showToast(`Bem-vindo(a), ${normalizedUser.nome}! Pasta ativa: ${primarySec}`);
+          }
           setIsLoggingIn(false);
           return;
         } else {
@@ -3613,7 +4661,8 @@ export default function App() {
                     ? true
                     : (s.ativo === true || String(s.ativo).trim().toUpperCase() === 'TRUE' || String(s.ativo).trim() === '1'),
                   secretarias: secsList.length > 0 ? Array.from(new Set(secsList)) : [primarySec],
-                  filtroAcessibilidade: parseFiltroAcessibilidade(s.filtroAcessibilidade || s.acessibilidadeDocs)
+                  filtroAcessibilidade: parseFiltroAcessibilidade(s.filtroAcessibilidade || s.acessibilidadeDocs),
+                  delegacoesAutoridades: parseDelegacoesAutoridades(s.delegacoesAutoridades)
                 };
               });
 
@@ -3651,7 +4700,7 @@ export default function App() {
                   try { localStorage.setItem('bm_matriculas_recusadas', JSON.stringify(Array.from(recusadasSet))); } catch {}
                 }
 
-                // Preservar usuário master 1001 e dados de sessão/senha/filtro configurados
+                // Preservar usuário master 1001 e dados de sessão/senha/filtro/delegações configurados
                 prev.forEach(u => {
                   const key = u.matricula.toLowerCase();
                   if (map.has(key)) {
@@ -3662,7 +4711,11 @@ export default function App() {
                       token: u.token || fromSheet.token,
                       funcaoGratificada: fromSheet.funcaoGratificada || u.funcaoGratificada || '',
                       nivel: (fromSheet.nivel && fromSheet.nivel !== 'PADRAO') ? fromSheet.nivel : (u.nivel || fromSheet.nivel),
-                      filtroAcessibilidade: fromSheet.filtroAcessibilidade || u.filtroAcessibilidade
+                      filtroAcessibilidade: fromSheet.filtroAcessibilidade || u.filtroAcessibilidade,
+                      delegacoesAutoridades:
+                        fromSheet.delegacoesAutoridades && fromSheet.delegacoesAutoridades.length > 0
+                          ? fromSheet.delegacoesAutoridades
+                          : (u.delegacoesAutoridades || [])
                     });
                   } else if (u.matricula === '1001') {
                     map.set('1001', u);
@@ -3717,7 +4770,7 @@ export default function App() {
             return;
           }
           if (json.registrosNumeracao && Array.isArray(json.registrosNumeracao)) {
-            setNumeracoes(json.registrosNumeracao);
+            setNumeracoes(mergeNumeracoesWithSnapshots(json.registrosNumeracao));
           }
           if (json.configNumeracao && Array.isArray(json.configNumeracao.tiposSequenciaGlobal)) {
             setConfigNumeracao(json.configNumeracao);
@@ -3808,8 +4861,8 @@ export default function App() {
       return;
     }
     if (senhaAlterada) {
-      if (senhaDigitada.length < 3) {
-        setPasswordError('A nova senha deve possuir pelo menos 3 caracteres.');
+      if (senhaDigitada.length < 6) {
+        setPasswordError('A nova senha deve possuir pelo menos 6 caracteres.');
         return;
       }
       if (newPasswordInput !== confirmPasswordInput) {
@@ -3890,11 +4943,10 @@ export default function App() {
       setUsuarios(updatedUsers);
       localStorage.setItem('bm_usuarios', JSON.stringify(updatedUsers));
 
-      const updatedCurrent: UsuarioSistema = {
+      const updatedCurrent: UsuarioSistema = stripSensitiveSessionFields({
         ...currentUser,
-        ...(nomeAlterado ? { nome: novoNome } : {}),
-        ...(senhaAlterada ? { senha: newPasswordInput } : {})
-      };
+        ...(nomeAlterado ? { nome: novoNome } : {})
+      });
       setCurrentUser(updatedCurrent);
       localStorage.setItem('sgep_user_session', JSON.stringify(updatedCurrent));
 
@@ -3941,18 +4993,42 @@ export default function App() {
     setIsRedatorGeneratingNumber(true);
     const tipoDoc = redatorTipo.toUpperCase();
     const anoAtual = new Date().getFullYear().toString();
-    const assuntoFinal = redatorAssunto.trim() || 'Sem Assunto Definido';
+    const processoSeiLimpo = isValidProcessoSei(redatorProcessoSei) ? redatorProcessoSei.trim().toUpperCase() : '';
+    const assuntoBase = redatorAssunto.trim() || 'Sem Assunto Definido';
+    const assuntoFinal = processoSeiLimpo && !assuntoBase.toUpperCase().includes(processoSeiLimpo)
+      ? `${assuntoBase} [${processoSeiLimpo}]`
+      : assuntoBase;
     const destinatarioFinal = redatorDestinatario.trim() || 'Não informado';
     const usuarioLogado = currentUser?.nome || 'Servidor Municipal';
     const servidorIdentificado = currentUser ? (currentUser.matricula ? `${currentUser.nome} (${currentUser.matricula})` : currentUser.nome) : 'Servidor Municipal';
 
-    // Portão de Segurança na Emissão: garante que Secretaria e Departamento pertençam ao escopo do servidor
+    const signatarioLimpo = redatorSignatario.trim() || usuarioLogado;
+    const cargoSignatarioLimpo = redatorCargo.trim() || '';
+    const matSignatarioLimpa = redatorMatricula.trim() || '';
+    const isRedigidoParaTerceiro =
+      redatorEmNomeDe ||
+      Boolean(
+        currentUser &&
+        signatarioLimpo &&
+        signatarioLimpo.toLowerCase() !== currentUser.nome.trim().toLowerCase() &&
+        (!matSignatarioLimpa || matSignatarioLimpa !== String(currentUser.matricula || '').trim())
+      );
+
+    // Portão de Segurança na Emissão: permite a pasta da autoridade delegada quando redigindo em nome dela
     const userPrimarySec = resolveCanonicalSecretariaName(currentUser?.secretaria || listaSecretariasDoUsuario[0] || 'Secretaria Municipal de Administração (SMA)', secretarias);
     let secAlvo = (redatorSecretaria && redatorSecretaria !== 'TODAS')
       ? resolveCanonicalSecretariaName(redatorSecretaria, secretarias)
       : (activeSecretaria && activeSecretaria !== 'TODAS' ? resolveCanonicalSecretariaName(activeSecretaria, secretarias) : userPrimarySec);
 
-    if (currentUser?.nivel !== 'ADMIN' && !isUserAuthorizedForSecretaria(currentUser, secAlvo, secretarias)) {
+    const hasDelegatedSecPermission =
+      isRedigidoParaTerceiro &&
+      Boolean(
+        autoridadesDelegacaoCatalogo.find(
+          a => a.vinculada && isSameSecretaria(a.secretaria, secAlvo, secretarias)
+        )
+      );
+
+    if (currentUser?.nivel !== 'ADMIN' && !hasDelegatedSecPermission && !isUserAuthorizedForSecretaria(currentUser, secAlvo, secretarias)) {
       if (isUserAuthorizedForSecretaria(currentUser, activeSecretaria, secretarias)) {
         secAlvo = resolveCanonicalSecretariaName(activeSecretaria, secretarias);
       } else {
@@ -3964,11 +5040,29 @@ export default function App() {
 
     const siglaAlvo = getSecretariaSigla(secAlvo, secretarias);
     const deptoPadraoPasta = siglaAlvo === 'SMA' ? 'Departamento de Recursos Humanos (DRH)' : 'Gabinete';
-    const deptoAlvo = isUserRestrictedToDepartamento(currentUser)
+    const deptoAlvo = isUserRestrictedToDepartamento(currentUser) && !hasDelegatedSecPermission
       ? currentUser!.departamento!.trim()
       : (redatorSetorOrigem.trim() || currentUser?.departamento?.trim() || deptoPadraoPasta);
 
     const isTipoGlobal = isTipoSequenciaGlobal(tipoDoc, configNumeracao);
+
+    const delegationMeta: Partial<RegistroNumeracao> = {
+      elaboradoPor: servidorIdentificado,
+      elaboradoPorMatricula: currentUser?.matricula || undefined,
+      assinadoPor: signatarioLimpo,
+      assinadoPorCargo: cargoSignatarioLimpo || undefined,
+      assinadoPorMatricula: matSignatarioLimpa || undefined,
+      redigidoEmNomeDe: isRedigidoParaTerceiro,
+      exibirRodapeElaborador: isRedigidoParaTerceiro ? redatorExibirRodapeElaborador : false,
+      statusFluxo: 'EMITIDO',
+      modoAssinatura: redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO' || redatorModoAssinatura === 'COMISSAO_PAD' || redatorModoAssinatura === 'TAC_CAC' ? redatorModoAssinatura : 'INDIVIDUAL',
+      ...(redatorModoAssinatura === 'DUPLA_REFERENDO' ? {
+        segundoSignatario: redatorSegundoSignatario.trim() || undefined,
+        segundoCargo: redatorSegundoCargo.trim() || undefined,
+        segundaSecretaria: redatorSegundaSecretaria.trim() || undefined,
+        segundaMatricula: redatorSegundaMatricula.trim() || undefined,
+      } : {}),
+    };
 
     if (useRealApi) {
       try {
@@ -3983,9 +5077,14 @@ export default function App() {
             secretaria: secAlvo,
             departamento: deptoAlvo,
             servidor: servidorIdentificado,
+            elaboradoPor: servidorIdentificado,
+            assinadoPor: signatarioLimpo,
+            redigidoEmNomeDe: isRedigidoParaTerceiro,
             sigla: siglaAlvo,
             incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
             sequenciaGlobal: isTipoGlobal,
+            processoSei: processoSeiLimpo,
+            conteudo: redatorTexto,
             usuarioLogado: servidorIdentificado,
             token: currentUser?.token || ''
           })
@@ -3994,7 +5093,11 @@ export default function App() {
         const json = JSON.parse(textResp);
         if (json.success && json.numeroGerado) {
           setRedatorNumero(json.numeroGerado);
-          showToast(`Número ${json.numeroGerado} gerado e gravado no Google Sheets!`);
+          showToast(
+            isRedigidoParaTerceiro
+              ? `Número ${json.numeroGerado} emitido em nome de ${signatarioLimpo} e gravado no Google Sheets!`
+              : `Número ${json.numeroGerado} gerado e gravado no Google Sheets!`
+          );
           const novoReg: RegistroNumeracao = {
             dataHora: json.dataHora || new Date().toISOString(),
             tipoDocumento: tipoDoc,
@@ -4005,9 +5108,34 @@ export default function App() {
             destinatario: destinatarioFinal,
             secretaria: json.secretaria || secAlvo,
             departamento: json.departamento || deptoAlvo,
-            incluirSigla: incluirSiglaNoNumero && !isTipoGlobal
+            incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+            ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
+            conteudo: redatorTexto,
+            referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+            vocativo: redatorVocativo.trim(),
+            fecho: redatorFecho,
+            estiloId: activeDocumentStyle.id,
+            ...delegationMeta,
           };
-          setNumeracoes(prev => [novoReg, ...prev]);
+          saveDocSnapshot(novoReg);
+          setNumeracoes(prev => {
+            const withoutOldMinuta = editingSavedDoc?.minutaId
+              ? prev.filter(item => item.minutaId !== editingSavedDoc.minutaId)
+              : prev;
+            const next = [novoReg, ...withoutOldMinuta];
+            saveMinutasChefiaLocais(next);
+            return next;
+          });
+          setLogs(prev => [{
+            dataHora: novoReg.dataHora,
+            usuario: servidorIdentificado,
+            acao: isRedigidoParaTerceiro ? 'EMITIR_POR_ASSESSORIA' : 'GERAR_NUMERO',
+            docId: json.numeroGerado,
+            detalhes: isRedigidoParaTerceiro
+              ? `Elaborado por ${servidorIdentificado} em nome de ${signatarioLimpo} (${cargoSignatarioLimpo || 'Chefia'}) • ${tipoDoc} ${json.numeroGerado} (${secAlvo}) | Assunto: ${assuntoFinal}`
+              : `Emitiu ${tipoDoc} ${json.numeroGerado} (${secAlvo} - ${deptoAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
+          }, ...prev]);
+          setEditingSavedDoc(novoReg);
           limparRascunhoRedator();
           setIsRedatorGeneratingNumber(false);
           return;
@@ -4037,20 +5165,38 @@ export default function App() {
       destinatario: destinatarioFinal,
       secretaria: secAlvo,
       departamento: deptoAlvo,
-      incluirSigla: incluirSiglaNoNumero && !isTipoGlobal
+      incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+      ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
+      conteudo: redatorTexto,
+      referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+      vocativo: redatorVocativo.trim(),
+      fecho: redatorFecho,
+      estiloId: activeDocumentStyle.id,
+      ...delegationMeta,
     };
 
     const novoLog: RegistroLog = {
       dataHora: nowIso,
       usuario: servidorIdentificado,
-      acao: 'GERAR_NUMERO',
+      acao: isRedigidoParaTerceiro ? 'EMITIR_POR_ASSESSORIA' : 'GERAR_NUMERO',
       docId: nextNum,
-      detalhes: `Emitiu ${tipoDoc} ${nextNum} (${secAlvo} - ${deptoAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
+      detalhes: isRedigidoParaTerceiro
+        ? `Elaborado por ${servidorIdentificado} em nome de ${signatarioLimpo} (${cargoSignatarioLimpo || 'Chefia'}) • ${tipoDoc} ${nextNum} (${secAlvo} - ${deptoAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
+        : `Emitiu ${tipoDoc} ${nextNum} (${secAlvo} - ${deptoAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
     };
 
-    setNumeracoes(prev => [novoReg, ...prev]);
+    saveDocSnapshot(novoReg);
+    setNumeracoes(prev => {
+      const withoutOldMinuta = editingSavedDoc?.minutaId
+        ? prev.filter(item => item.minutaId !== editingSavedDoc.minutaId)
+        : prev;
+      const next = [novoReg, ...withoutOldMinuta];
+      saveMinutasChefiaLocais(next);
+      return next;
+    });
     setLogs(prev => [novoLog, ...prev]);
     setRedatorNumero(nextNum);
+    setEditingSavedDoc(novoReg);
 
     // Adiciona aos datalists de sugestões
     setSugestoes(prev => {
@@ -4065,16 +5211,417 @@ export default function App() {
     });
 
     limparRascunhoRedator();
-    showToast(`Número oficial ${nextNum} gerado com sucesso para ${secAlvo}!`);
+    showToast(
+      isRedigidoParaTerceiro
+        ? `Número oficial ${nextNum} emitido em nome de ${signatarioLimpo} (${secAlvo})!`
+        : `Número oficial ${nextNum} gerado com sucesso para ${secAlvo}!`
+    );
     setIsRedatorGeneratingNumber(false);
   };
 
+  // Modo Conferência (Sem Queimar Número): envia minuta para a Pasta da Chefia aprovar/assinar
+  const handleEnviarMinutaParaChefia = () => {
+    if (!currentUser) return;
+    if (!redatorTexto.trim() && !redatorAssunto.trim()) {
+      showToast('Preencha pelo menos o assunto e o texto do documento antes de enviar para conferência da chefia.', 'Minuta Vazia', true);
+      return;
+    }
+
+    const tipoDoc = redatorTipo.toUpperCase();
+    const processoSeiLimpo = isValidProcessoSei(redatorProcessoSei) ? redatorProcessoSei.trim().toUpperCase() : '';
+    const assuntoBase = redatorAssunto.trim() || 'Sem Assunto Definido';
+    const assuntoFinal = processoSeiLimpo && !assuntoBase.toUpperCase().includes(processoSeiLimpo)
+      ? `${assuntoBase} [${processoSeiLimpo}]`
+      : assuntoBase;
+    const destinatarioFinal = redatorDestinatario.trim() || 'Não informado';
+    const servidorIdentificado = currentUser.matricula
+      ? `${currentUser.nome} (${currentUser.matricula})`
+      : currentUser.nome;
+    const signatarioLimpo = redatorSignatario.trim() || 'Autoridade Signatária';
+    const cargoSignatarioLimpo = redatorCargo.trim() || '';
+    const matSignatarioLimpa = redatorMatricula.trim() || '';
+    const secAlvo = resolveCanonicalSecretariaName(
+      redatorSecretaria || activeSecretaria || currentUser.secretaria || 'Secretaria Municipal de Administração (SMA)',
+      secretarias
+    );
+    const deptoAlvo = redatorSetorOrigem.trim() || currentUser.departamento?.trim() || 'Gabinete';
+    const nowIso = new Date().toISOString();
+    const isReenvio = Boolean(editingSavedDoc?.minutaId && isMinutaPendenteOuDevolvida(editingSavedDoc));
+    const minutaIdFinal = isReenvio
+      ? editingSavedDoc!.minutaId!
+      : `MIN-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
+
+    const novaMinuta: RegistroNumeracao = {
+      dataHora: nowIso,
+      tipoDocumento: tipoDoc,
+      numero: `MINUTA (${minutaIdFinal})`,
+      assunto: assuntoFinal,
+      usuario: servidorIdentificado,
+      servidor: servidorIdentificado,
+      destinatario: destinatarioFinal,
+      secretaria: secAlvo,
+      departamento: deptoAlvo,
+      incluirSigla: incluirSiglaNoNumero,
+      ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
+      conteudo: redatorTexto,
+      referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+      vocativo: redatorVocativo.trim(),
+      fecho: redatorFecho,
+      estiloId: activeDocumentStyle.id,
+      elaboradoPor: editingSavedDoc?.elaboradoPor || servidorIdentificado,
+      elaboradoPorMatricula: editingSavedDoc?.elaboradoPorMatricula || currentUser.matricula,
+      assinadoPor: signatarioLimpo,
+      assinadoPorCargo: cargoSignatarioLimpo || undefined,
+      assinadoPorMatricula: matSignatarioLimpa || undefined,
+      redigidoEmNomeDe: true,
+      exibirRodapeElaborador: redatorExibirRodapeElaborador,
+      statusFluxo: 'AGUARDANDO_APROVACAO',
+      minutaId: minutaIdFinal,
+      notaAssessoria: redatorNotaAssessoria.trim() || undefined,
+      observacaoChefia: undefined,
+      devolvidoEm: undefined,
+      devolvidoPor: undefined,
+      modoAssinatura: redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO' || redatorModoAssinatura === 'COMISSAO_PAD' || redatorModoAssinatura === 'TAC_CAC' ? redatorModoAssinatura : 'INDIVIDUAL',
+      ...(redatorModoAssinatura === 'DUPLA_REFERENDO' ? {
+        segundoSignatario: redatorSegundoSignatario.trim() || undefined,
+        segundoCargo: redatorSegundoCargo.trim() || undefined,
+        segundaSecretaria: redatorSegundaSecretaria.trim() || undefined,
+        segundaMatricula: redatorSegundaMatricula.trim() || undefined,
+      } : {}),
+    };
+
+    saveDocSnapshot(novaMinuta);
+    setNumeracoes(prev => {
+      const filtered = prev.filter(item => item.minutaId !== minutaIdFinal);
+      const next = [novaMinuta, ...filtered];
+      saveMinutasChefiaLocais(next);
+      return next;
+    });
+
+    setLogs(prev => [{
+      dataHora: nowIso,
+      usuario: servidorIdentificado,
+      acao: isReenvio ? 'REENVIAR_MINUTA_CHEFIA' : 'ENVIAR_MINUTA_CHEFIA',
+      docId: minutaIdFinal,
+      detalhes: `${isReenvio ? 'Reenviou' : 'Enviou'} minuta de ${tipoDoc} para conferência/assinatura de ${signatarioLimpo} (${cargoSignatarioLimpo || 'Chefia'}) sem consumir numeração oficial | Assunto: ${assuntoFinal}${redatorNotaAssessoria.trim() ? ` | Nota: ${redatorNotaAssessoria.trim()}` : ''}`
+    }, ...prev]);
+
+    limparRascunhoRedator();
+    setEditingSavedDoc(novaMinuta);
+    setIsRedatorModalOpen(false);
+    showToast(
+      `Minuta ${minutaIdFinal} enviada para a Pasta de Conferência de ${signatarioLimpo} (nenhum número oficial foi consumido ainda).`,
+      'Enviado para Chefia'
+    );
+  };
+
+  // Aprovação pela Chefia: gera número oficial sequencial real e promove a minuta para EMITIDO
+  const handleAprovarENumerarMinuta = async (doc: RegistroNumeracao, abrirTimbradoDepois: boolean = false) => {
+    if (!currentUser) return;
+    setIsProcessingApproval(true);
+    try {
+      const tipoDoc = normalizeDocumentTypeCode(doc.tipoDocumento || 'MEMORANDO');
+      const anoAtual = new Date().getFullYear().toString();
+      const secAlvo = resolveCanonicalSecretariaName(
+        doc.secretaria || activeSecretaria || currentUser.secretaria || 'Secretaria Municipal de Administração (SMA)',
+        secretarias
+      );
+      const siglaAlvo = getSecretariaSigla(secAlvo, secretarias);
+      const deptoAlvo = doc.departamento || 'Gabinete';
+      const isTipoGlobal = isTipoSequenciaGlobal(tipoDoc, configNumeracao);
+      const usarSigla = doc.incluirSigla !== undefined ? doc.incluirSigla : incluirSiglaNoNumero;
+      const aprovadorIdentificado = currentUser.matricula
+        ? `${currentUser.nome} (${currentUser.matricula})`
+        : currentUser.nome;
+      const nowIso = new Date().toISOString();
+
+      let numeroFinal = '';
+      if (useRealApi) {
+        try {
+          const response = await fetchWithTimeout(realApiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'GERAR_NUMERO',
+              tipoDocumento: tipoDoc,
+              assunto: doc.assunto,
+              destinatario: doc.destinatario || 'Não informado',
+              secretaria: secAlvo,
+              departamento: deptoAlvo,
+              servidor: doc.elaboradoPor || doc.servidor || aprovadorIdentificado,
+              elaboradoPor: doc.elaboradoPor || doc.servidor || aprovadorIdentificado,
+              assinadoPor: doc.assinadoPor || currentUser.nome,
+              redigidoEmNomeDe: true,
+              sigla: siglaAlvo,
+              incluirSigla: usarSigla && !isTipoGlobal,
+              sequenciaGlobal: isTipoGlobal,
+              processoSei: doc.processoSei || '',
+              conteudo: doc.conteudo || '',
+              usuarioLogado: aprovadorIdentificado,
+              token: currentUser.token || ''
+            })
+          }, 8000);
+          const textResp = await response.text();
+          const json = JSON.parse(textResp);
+          if (json.success && json.numeroGerado) {
+            numeroFinal = json.numeroGerado;
+          }
+        } catch (err) {
+          console.warn('Fallback local ao numerar minuta aprovada:', err);
+        }
+      }
+
+      if (!numeroFinal) {
+        const proximoSeq = getNextSequentialForSecretaria(numeracoes, tipoDoc, secAlvo, anoAtual, secretarias, configNumeracao);
+        numeroFinal = formatNumeroOficialSequencial(proximoSeq, anoAtual, usarSigla, siglaAlvo, isTipoGlobal);
+      }
+
+      const docAprovado: RegistroNumeracao = {
+        ...doc,
+        dataHora: nowIso,
+        numero: numeroFinal,
+        secretaria: secAlvo,
+        departamento: deptoAlvo,
+        statusFluxo: 'EMITIDO',
+        aprovadoEm: nowIso,
+        aprovadoPor: aprovadorIdentificado,
+        observacaoChefia: undefined,
+        devolvidoEm: undefined,
+        devolvidoPor: undefined,
+      };
+
+      saveDocSnapshot(docAprovado);
+      setNumeracoes(prev => {
+        const withoutMinuta = prev.filter(item =>
+          doc.minutaId ? item.minutaId !== doc.minutaId : getNumeracaoRowKey(item) !== getNumeracaoRowKey(doc)
+        );
+        const next = [docAprovado, ...withoutMinuta];
+        saveMinutasChefiaLocais(next);
+        return next;
+      });
+
+      setLogs(prev => [{
+        dataHora: nowIso,
+        usuario: aprovadorIdentificado,
+        acao: 'APROVAR_NUMERAR_MINUTA',
+        docId: numeroFinal,
+        detalhes: `Aprovou e numerou ${tipoDoc} ${numeroFinal} (origem minuta ${doc.minutaId || 's/id'}) • Elaborado por: ${doc.elaboradoPor || doc.servidor || 'Assessoria'} • Signatário: ${doc.assinadoPor || currentUser.nome} | Assunto: ${doc.assunto}`
+      }, ...prev]);
+
+      if (editingSavedDoc?.minutaId && editingSavedDoc.minutaId === doc.minutaId) {
+        setRedatorNumero(numeroFinal);
+        setEditingSavedDoc(docAprovado);
+      }
+
+      showToast(
+        `Documento aprovado pela chefia e numerado oficialmente como ${tipoDoc} nº ${numeroFinal}!`,
+        'Aprovado e Numerado'
+      );
+
+      if (abrirTimbradoDepois) {
+        setRedatorTipo(tipoDoc);
+        setRedatorNumero(numeroFinal);
+        setRedatorAssunto(docAprovado.assunto);
+        setRedatorDestinatario(docAprovado.destinatario || '');
+        if (docAprovado.conteudo) setRedatorTexto(docAprovado.conteudo);
+        if (docAprovado.assinadoPor) setRedatorSignatario(docAprovado.assinadoPor);
+        if (docAprovado.assinadoPorCargo) setRedatorCargo(docAprovado.assinadoPorCargo);
+        setRedatorMatricula(docAprovado.assinadoPorMatricula || '');
+        setRedatorSecretaria(secAlvo);
+        setRedatorSetorOrigem(deptoAlvo);
+        setRedatorEmNomeDe(Boolean(docAprovado.redigidoEmNomeDe));
+        setRedatorExibirRodapeElaborador(docAprovado.exibirRodapeElaborador !== false);
+        setIsRedatorLetterheadOpen(true);
+      }
+    } finally {
+      setIsProcessingApproval(false);
+    }
+  };
+
+  // Devolução pela Chefia com observação para a secretária/assessor ajustar
+  const handleDevolverMinutaParaAjuste = (doc: RegistroNumeracao, observacao: string) => {
+    if (!currentUser) return;
+    const obsLimpa = observacao.trim();
+    if (!obsLimpa) return;
+    const chefiaIdentificada = currentUser.matricula
+      ? `${currentUser.nome} (${currentUser.matricula})`
+      : currentUser.nome;
+    const nowIso = new Date().toISOString();
+
+    const docDevolvido: RegistroNumeracao = {
+      ...doc,
+      statusFluxo: 'DEVOLVIDO',
+      devolvidoEm: nowIso,
+      devolvidoPor: chefiaIdentificada,
+      observacaoChefia: obsLimpa,
+    };
+
+    saveDocSnapshot(docDevolvido);
+    setNumeracoes(prev => {
+      const next = prev.map(item =>
+        (doc.minutaId && item.minutaId === doc.minutaId) || getNumeracaoRowKey(item) === getNumeracaoRowKey(doc)
+          ? docDevolvido
+          : item
+      );
+      saveMinutasChefiaLocais(next);
+      return next;
+    });
+
+    setLogs(prev => [{
+      dataHora: nowIso,
+      usuario: chefiaIdentificada,
+      acao: 'DEVOLVER_MINUTA_ASSESSORIA',
+      docId: doc.minutaId || doc.numero,
+      detalhes: `Devolveu minuta de ${doc.tipoDocumento} para ajuste por ${doc.elaboradoPor || doc.servidor || 'Assessoria'} | Observação da chefia: "${obsLimpa}"`
+    }, ...prev]);
+
+    if (editingSavedDoc?.minutaId && editingSavedDoc.minutaId === doc.minutaId) {
+      setEditingSavedDoc(docDevolvido);
+      setIsRedatorModalOpen(false);
+    }
+
+    showToast(
+      `Minuta devolvida para ${doc.elaboradoPor || 'a assessoria'} com sua observação.`,
+      'Devolvida para Ajuste'
+    );
+  };
+
+  // Descartar minuta não numerada (sem impacto na sequência)
+  const handleExcluirMinuta = (doc: RegistroNumeracao) => {
+    if (!isMinutaPendenteOuDevolvida(doc)) return;
+    const servidorIdentificado = currentUser
+      ? (currentUser.matricula ? `${currentUser.nome} (${currentUser.matricula})` : currentUser.nome)
+      : 'Servidor';
+    const nowIso = new Date().toISOString();
+
+    setNumeracoes(prev => {
+      const next = prev.filter(item =>
+        doc.minutaId ? item.minutaId !== doc.minutaId : getNumeracaoRowKey(item) !== getNumeracaoRowKey(doc)
+      );
+      saveMinutasChefiaLocais(next);
+      return next;
+    });
+
+    setLogs(prev => [{
+      dataHora: nowIso,
+      usuario: servidorIdentificado,
+      acao: 'DESCARTAR_MINUTA',
+      docId: doc.minutaId || doc.numero,
+      detalhes: `Descartou minuta não numerada de ${doc.tipoDocumento} (${doc.assunto}) sem consumir numeração oficial.`
+    }, ...prev]);
+
+    if (editingSavedDoc?.minutaId && editingSavedDoc.minutaId === doc.minutaId) {
+      setEditingSavedDoc(null);
+      setRedatorNumero('');
+    }
+    showToast('Minuta descartada com sucesso (nenhum número oficial foi consumido).');
+  };
+
   const handleFinalizarDocumentoRedator = async () => {
+    if (editingSavedDoc && redatorNumero && !isMinutaPendenteOuDevolvida(editingSavedDoc) && isUsuarioCriadorDocumento(currentUser, editingSavedDoc)) {
+      const alteracoes = computeSavedDocChanges();
+      if (alteracoes.length > 0) {
+        setIsEditAuditConfirmOpen(true);
+        return;
+      }
+      setIsRedatorLetterheadOpen(true);
+      return;
+    }
     if (!redatorNumero) {
       await handleGerarNumeroNoRedator();
     }
     showToast('Documento oficial registrado no Livro de Numeração!');
     setIsRedatorLetterheadOpen(true);
+  };
+
+  const handleCopiarParaSei = async () => {
+    if (!redatorTexto.trim()) {
+      showToast('Redija o corpo do documento antes de copiar para o SEI-RJ.', 'Atenção', true);
+      return;
+    }
+    const seiMap = getSeiDocumentMapping(redatorTipo);
+    const res = await copyDocumentForSei({
+      tipoDocumento: redatorTipo,
+      assunto: redatorAssunto,
+      destinatario: redatorDestinatario,
+      referenciaDoc: redatorReferenciaDoc,
+      processoSei: redatorProcessoSei,
+      texto: redatorTexto,
+      vocativo: isTipoComVocativo(redatorTipo) ? redatorVocativo : '',
+      fecho: redatorFecho,
+      incluirAssunto: true,
+      incluirFecho: true,
+      recuoPrimeiraLinhaCm: redatorRecuoParagrafo,
+      recuoSegundaLinhaCm: redatorRecuoSegundaLinha,
+      espacamentoLinhas: redatorEspacamentoLinhas,
+    });
+    if (res.ok) {
+      showToast(
+        `HTML limpo copiado! Cole com Ctrl+V no Editor Interno "${seiMap.serieSei}" do SEI-RJ (sem brasão nem assinatura duplicada).`,
+        'Pronto para o SEI-RJ'
+      );
+    } else {
+      showToast('Não foi possível acessar a área de transferência do navegador.', 'Erro ao Copiar', true);
+    }
+  };
+
+  const handleEnviarDiretoSei = async () => {
+    const procLimpo = formatProcessoSeiInput(redatorProcessoSei);
+    if (!isValidProcessoSei(procLimpo)) {
+      showToast('Informe um Nº Processo SEI-RJ válido (SEI-XXXXXX/XXXXXX/AAAA) para envio via API.', 'Processo SEI-RJ', true);
+      return;
+    }
+    if (!redatorTexto.trim()) {
+      showToast('Redija o conteúdo antes de enviar a minuta ao SEI-RJ.', 'Atenção', true);
+      return;
+    }
+    setIsSendingToSei(true);
+    try {
+      const seiMap = getSeiDocumentMapping(redatorTipo);
+      const { html, plainText } = buildSeiCleanHtml({
+        tipoDocumento: redatorTipo,
+        assunto: redatorAssunto,
+        destinatario: redatorDestinatario,
+        referenciaDoc: redatorReferenciaDoc,
+        processoSei: procLimpo,
+        texto: redatorTexto,
+        vocativo: isTipoComVocativo(redatorTipo) ? redatorVocativo : '',
+        fecho: redatorFecho,
+        incluirAssunto: true,
+        incluirFecho: true,
+        recuoPrimeiraLinhaCm: redatorRecuoParagrafo,
+        recuoSegundaLinhaCm: redatorRecuoSegundaLinha,
+        espacamentoLinhas: redatorEspacamentoLinhas,
+      });
+      const response = await fetch('/api/sei/enviar-minuta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          protocoloProcedimento: procLimpo,
+          tipoDocumento: redatorTipo,
+          serieSei: seiMap.serieSei,
+          assunto: redatorAssunto || seiMap.serieSei,
+          destinatario: redatorDestinatario,
+          htmlLimpo: html,
+          textoPlano: plainText,
+        }),
+      });
+      const data = await response.json();
+      if (response.ok && data?.success) {
+        showToast(
+          data.protocoloDocumento
+            ? `Minuta incluída no SEI-RJ sob protocolo ${data.protocoloDocumento}!`
+            : 'Minuta enviada com sucesso ao processo no SEI-RJ!',
+          'SEI-RJ Conectado'
+        );
+      } else {
+        showToast(data?.mensagem || data?.error || 'API SEI-RJ (Fase 2) aguardando ativação em dezembro.', 'SEI-RJ Fase 2', true);
+      }
+    } catch {
+      showToast('Erro de comunicação com o gateway SEI-RJ.', 'Erro', true);
+    } finally {
+      setIsSendingToSei(false);
+    }
   };
 
   // Geração e Aprimoramento de Texto com IA (Gemini)
@@ -4174,7 +5721,13 @@ export default function App() {
       .replace(/\r\n?/g, '\n')
       .replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000\t]+/g, ' ')
       .split('\n')
-      .map(linha => linha.replace(/^[ ]+|[ ]+$/g, '').replace(/[ ]{2,}/g, ' '))
+      .map(linha => {
+        const dirMatch = linha.match(/^(\{\{p:[^}]+\}\})\s*([\s\S]*)$/);
+        if (dirMatch) {
+          return `${dirMatch[1]}${dirMatch[2].replace(/^[ ]+|[ ]+$/g, '').replace(/[ ]{2,}/g, ' ')}`;
+        }
+        return linha.replace(/^[ ]+|[ ]+$/g, '').replace(/[ ]{2,}/g, ' ');
+      })
       .join('\n');
   };
 
@@ -4248,7 +5801,9 @@ export default function App() {
       '<u>': 'underline',
       '~~': 'strike',
       '<mark>': 'mark',
-      '[': 'campo'
+      '[': 'campo',
+      '<sup>': 'sup',
+      '<sub>': 'sub'
     };
     const kind = kindMap[antes];
     if (kind && redatorRichEditorRef.current) {
@@ -4401,11 +5956,21 @@ export default function App() {
     } else if (alvo === 'primeira') {
       const maxRecuo = Math.min(8, Math.max(0, 21 - redatorMargemEsquerda - redatorMargemDireita - 1));
       const recuo = Math.max(0, Math.min(maxRecuo, cmA4 - redatorMargemEsquerda));
-      handleAlterarRecuo(Math.round(recuo * 4) / 4);
+      const snapped = Math.round(recuo * 4) / 4;
+      if (redatorModoAvancado && redatorEscopoParagrafo === 'paragrafo' && redatorEditorModo === 'visual' && redatorRichEditorRef.current) {
+        redatorRichEditorRef.current.updateActiveParagraph({ i1: snapped });
+      } else {
+        handleAlterarRecuo(snapped);
+      }
     } else {
       const maxRecuo = Math.min(8, Math.max(0, 21 - redatorMargemEsquerda - redatorMargemDireita - 1));
       const recuo = Math.max(0, Math.min(maxRecuo, cmA4 - redatorMargemEsquerda));
-      handleAlterarRecuoSegundaLinha(Math.round(recuo * 4) / 4);
+      const snapped = Math.round(recuo * 4) / 4;
+      if (redatorModoAvancado && redatorEscopoParagrafo === 'paragrafo' && redatorEditorModo === 'visual' && redatorRichEditorRef.current) {
+        redatorRichEditorRef.current.updateActiveParagraph({ i2: snapped });
+      } else {
+        handleAlterarRecuoSegundaLinha(snapped);
+      }
     }
   };
 
@@ -4434,11 +5999,15 @@ export default function App() {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [isArrastandoRegua, reguaArrastandoAlvo, redatorMargemEsquerda, redatorMargemDireita]);
+  }, [isArrastandoRegua, reguaArrastandoAlvo, redatorMargemEsquerda, redatorMargemDireita, redatorModoAvancado, redatorEscopoParagrafo, redatorEditorModo]);
 
-  // Ferramenta de Tabulação e Recuo (Tab / Shift+Tab): controlada exclusivamente pela régua do editor,
-  // sem inserir espaços/tabs residuais no texto bruto.
+  // Ferramenta de Tabulação e Recuo (Tab / Shift+Tab): respeita o escopo (Documento todo ou Parágrafo atual)
   const handleTabularTexto = (direcao: 'aumentar' | 'diminuir' = 'aumentar') => {
+    if (redatorModoAvancado && redatorEscopoParagrafo === 'paragrafo' && redatorEditorModo === 'visual' && redatorRichEditorRef.current) {
+      redatorRichEditorRef.current.adjustActiveParagraphTab(direcao);
+      return;
+    }
+
     const delta = direcao === 'aumentar' ? 0.5 : -0.5;
     const maxRecuo = Math.min(8, Math.max(0, 21 - redatorMargemEsquerda - redatorMargemDireita - 1));
     const novoRecuo = Math.max(0, Math.min(maxRecuo, Math.round((redatorRecuoParagrafo + delta) * 100) / 100));
@@ -4456,10 +6025,11 @@ export default function App() {
     texto: string,
     modo: 'preview' | 'word' | 'print' = 'preview',
     fonte: 'Times New Roman' | 'Arial' | 'Calibri' = redatorFonte,
-    tamanho: '12pt' | '11pt' | '10pt' = redatorTamanhoFonte,
+    tamanho: TamanhoFonteEstilo = redatorTamanhoFonte,
     alinhamento: 'justify' | 'left' | 'center' = redatorAlinhamento,
     recuoPrimeiraLinha: number = redatorRecuoParagrafo,
-    recuoSegundaLinha: number = redatorRecuoSegundaLinha
+    recuoSegundaLinha: number = redatorRecuoSegundaLinha,
+    espacamentoLinhas: number = redatorEspacamentoLinhas
   ) => {
     if (!texto) return '';
 
@@ -4478,7 +6048,9 @@ export default function App() {
       .replace(/&lt;b&gt;([\s\S]*?)&lt;\/b&gt;/gi, '<strong>$1</strong>')
       .replace(/&lt;i&gt;([\s\S]*?)&lt;\/i&gt;/gi, '<em>$1</em>')
       .replace(/&lt;s&gt;([\s\S]*?)&lt;\/s&gt;/gi, '<del>$1</del>')
-      .replace(/&lt;del&gt;([\s\S]*?)&lt;\/del&gt;/gi, '<del>$1</del>');
+      .replace(/&lt;del&gt;([\s\S]*?)&lt;\/del&gt;/gi, '<del>$1</del>')
+      .replace(/&lt;sup&gt;([\s\S]*?)&lt;\/sup&gt;/gi, '<sup>$1</sup>')
+      .replace(/&lt;sub&gt;([\s\S]*?)&lt;\/sub&gt;/gi, '<sub>$1</sub>');
 
     // Negrito: **texto**
     seguro = seguro.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
@@ -4520,31 +6092,27 @@ export default function App() {
     let emListaUL = false;
     let emListaOL = false;
     let paragrafoAtual: string[] = [];
+    let paragrafoOverrideAtual: ParagraphOverride | null = null;
+
+    const baseLineHeight = Number.isFinite(espacamentoLinhas) && espacamentoLinhas >= 1 ? espacamentoLinhas : 1.5;
+    const screenFontSize = ptToScreenFontSize(parsePtNumber(tamanho), modo === 'print' ? 'print' : 'preview');
 
     const fecharP = () => {
       if (paragrafoAtual.length > 0) {
         const conteudo = paragrafoAtual.join('<br>');
-        // Cálculo exato de recuo da 1ª e 2ª linha controlado exclusivamente pela régua do editor:
-        // Se 1ª linha = A cm e 2ª linha = B cm:
-        // No CSS: padding-left: B cm; text-indent: (A - B) cm;
-        // No Word: margin-left: B cm; text-indent: (A - B) cm;
-        const recuo1 = Number.isFinite(recuoPrimeiraLinha) ? Math.max(0, recuoPrimeiraLinha) : 0;
-        const recuo2 = Number.isFinite(recuoSegundaLinha) ? Math.max(0, recuoSegundaLinha) : 0;
-        const diffIndent = (recuo1 - recuo2).toFixed(2);
-        const padLeft = recuo2.toFixed(2);
+        const geom = computeParagraphIndentGeometry(recuoPrimeiraLinha, recuoSegundaLinha, paragrafoOverrideAtual);
+        const effAlign = paragrafoOverrideAtual?.al || alinhamento;
+        const effLineHeight = paragrafoOverrideAtual?.lh || baseLineHeight;
 
-        const indentCss = recuo2 > 0
-          ? `margin-left: 0; margin-right: 0; padding-left: ${padLeft}cm; text-indent: ${diffIndent}cm;`
-          : `margin-left: 0; margin-right: 0; padding-left: 0; text-indent: ${recuo1 > 0 ? `${recuo1.toFixed(2)}cm` : '0'};`;
+        const indentCss = `margin-left: 0; margin-right: 0; padding-left: ${geom.cssPaddingLeft}; text-indent: ${geom.cssTextIndent};`;
 
         if (modo === 'word') {
-          const wordMarginLeft = recuo2 > 0 ? `${padLeft}cm` : '0';
-          const wordIndent = recuo2 > 0 ? `${diffIndent}cm` : (recuo1 > 0 ? `${recuo1.toFixed(2)}cm` : '0');
-          htmlFinal += `<p style="margin: 0 0 10pt ${wordMarginLeft}; padding: 0; text-indent: ${wordIndent}; mso-char-indent-count: 0; text-align: ${alinhamento}; line-height: 1.5; font-size: ${tamanho}; mso-line-height-rule: exactly;">${conteudo}</p>`;
+          htmlFinal += `<p style="margin: 0 0 10pt ${geom.wordMarginLeft}; padding: 0; text-indent: ${geom.wordTextIndent}; mso-char-indent-count: 0; text-align: ${effAlign}; line-height: ${effLineHeight}; font-size: ${tamanho}; mso-line-height-rule: exactly;">${conteudo}</p>`;
         } else {
-          htmlFinal += `<p class="mb-3 leading-relaxed" style="text-align: ${alinhamento}; ${indentCss} font-size: ${tamanho};">${conteudo}</p>`;
+          htmlFinal += `<p class="mb-3" style="text-align: ${effAlign}; ${indentCss} font-size: ${screenFontSize}; line-height: ${effLineHeight};">${conteudo}</p>`;
         }
         paragrafoAtual = [];
+        paragrafoOverrideAtual = null;
       }
     };
 
@@ -4559,12 +6127,32 @@ export default function App() {
       }
     };
 
+    let tableBuffer: string[] = [];
+    const tableFontCss = modo === 'word' ? tamanho : screenFontSize;
+
+    const fecharTabela = () => {
+      if (tableBuffer.length === 0) return;
+      const { html } = renderTableBlockHtml(tableBuffer, modo, (cell) => cell, tableFontCss);
+      if (html) htmlFinal += html;
+      tableBuffer = [];
+    };
+
     for (let i = 0; i < linhas.length; i++) {
       const l = linhas[i].replace(/^[\s\u00A0\u2000-\u200B\u202F\u205F\u3000\t]+|[\s\u00A0\u2000-\u200B\u202F\u205F\u3000\t]+$/g, '');
       if (!l) {
         fecharP();
         fecharListas();
+        fecharTabela();
         continue;
+      }
+
+      if (isMarkdownTableLine(l)) {
+        fecharP();
+        fecharListas();
+        tableBuffer.push(l);
+        continue;
+      } else if (tableBuffer.length > 0) {
+        fecharTabela();
       }
 
       // Linha horizontal divisória
@@ -4628,13 +6216,25 @@ export default function App() {
         continue;
       }
 
-      // Parágrafo comum (inclui incisos/alíneas sob controle exclusivo das margens e recuos do editor)
+      // Parágrafo comum (suporta diretiva individual {{p:...}} e recuos globais da régua)
       fecharListas();
-      paragrafoAtual.push(l);
+      const parsedDir = parseParagraphDirective(l);
+      if (hasAnyParagraphOverride(parsedDir.override)) {
+        if (paragrafoAtual.length > 0) {
+          fecharP();
+        }
+        paragrafoOverrideAtual = parsedDir.override;
+        if (parsedDir.cleanLine) {
+          paragrafoAtual.push(parsedDir.cleanLine);
+        }
+      } else {
+        paragrafoAtual.push(l);
+      }
     }
 
     fecharP();
     fecharListas();
+    fecharTabela();
 
     return htmlFinal;
   };
@@ -4660,20 +6260,42 @@ export default function App() {
       : `${tipoNome} ${numLimpo} - ${sigla} - ${assuntoLimpo}.${extension}`;
   };
 
+  // Texto discreto de controle de gabinete no rodapé (quando elaborado por secretária/assessor em nome da chefia)
+  const getRodapeElaboracaoTexto = (): string => {
+    if (!redatorEmNomeDe || !redatorExibirRodapeElaborador) return '';
+    const nomeElab = editingSavedDoc?.elaboradoPor
+      ? editingSavedDoc.elaboradoPor.replace(/\([^)]*\)/g, '').trim()
+      : (currentUser?.nome || '');
+    const matElab = editingSavedDoc?.elaboradoPorMatricula || currentUser?.matricula || '';
+    if (!nomeElab && !matElab) return '';
+    return formatIniciaisElaborador(nomeElab, matElab);
+  };
+
   // Helper para renderizar assinaturas individuais, dupla/referendo ou Comissão Processante no Word (.doc / MHTML)
   const renderAssinaturasHtmlWord = () => {
     const sec = redatorSecretaria.trim() || 'Secretaria Municipal de Administração (SMA)';
     const accentColor = activeDocumentStyle.corPrimaria || '#002b82';
+    const sigNamePt = redatorTipografia.assinatura;
+    const sigCargoPt = Math.max(7.5, sigNamePt - 1.5);
+    const sigSecPt = Math.max(7.5, sigNamePt - 2);
+    const sigFootPt = Math.max(7, sigNamePt - 2.5);
+    const rodapeElabTxt = getRodapeElaboracaoTexto();
+    const rodapeElabWord = rodapeElabTxt
+      ? `<div style="margin-top: 14pt; text-align: left; font-family: Arial, sans-serif; font-size: 7.5pt; color: #64748b; text-indent: 0;">${rodapeElabTxt}</div>`
+      : '';
     if (redatorModoAssinatura === 'INDIVIDUAL') {
       const sig = redatorSignatario.trim() || (redatorTipo === 'DECRETO' ? 'Prefeito Municipal' : 'Augusto Lourenço da Silva Júnior');
       const cargo = redatorCargo.trim() || (redatorTipo === 'DECRETO' ? 'Prefeito Municipal de Rio Claro' : 'Chefe de Divisão de Treinamento e RH');
+      const mat1 = redatorMatricula.trim();
       return `
         <div class="sig-block" style="margin-top: 36pt; text-align: center; text-indent: 0; page-break-inside: avoid;">
           <div class="sig-line" style="width: 240pt; border-top: 1pt solid #000000; margin: 0 auto 6pt auto;"></div>
-          <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: 11pt; color: #000000;">${sig}</div>
-          <div style="font-family: Arial, sans-serif; font-style: italic; font-size: 9.5pt; color: #333333;">${cargo}</div>
-          <div style="font-family: Arial, sans-serif; font-size: 9pt; color: ${accentColor}; font-weight: bold;">${sec}</div>
-          <div style="font-family: Arial, sans-serif; font-size: 8.5pt; color: #666666;">Prefeitura Municipal de Rio Claro – RJ</div>
+          <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${sigNamePt}pt; color: #000000;">${sig}</div>
+          <div style="font-family: Arial, sans-serif; font-style: italic; font-size: ${sigCargoPt}pt; color: #333333;">${cargo}</div>
+          ${mat1 ? `<div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; color: #475569;">Matrícula nº ${mat1}</div>` : ''}
+          <div style="font-family: Arial, sans-serif; font-size: ${sigSecPt}pt; color: ${accentColor}; font-weight: bold;">${sec}</div>
+          <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; color: #666666;">Prefeitura Municipal de Rio Claro – RJ</div>
+          ${rodapeElabWord}
         </div>
       `;
     }
@@ -4681,30 +6303,35 @@ export default function App() {
     if (redatorModoAssinatura === 'DUPLA_REFERENDO') {
       const sig1 = redatorSignatario.trim() || 'Prefeito Municipal';
       const cargo1 = redatorCargo.trim() || 'Prefeito Municipal de Rio Claro';
+      const mat1 = redatorMatricula.trim();
       const sig2 = redatorSegundoSignatario.trim() || '[Autoridade Referendante]';
       const cargo2 = redatorSegundoCargo.trim() || 'Secretário(a) Municipal';
       const sec2 = redatorSegundaSecretaria.trim() || sec;
+      const mat2 = redatorSegundaMatricula.trim();
       return `
         <div style="margin-top: 36pt; page-break-inside: avoid; mso-page-break-inside: avoid;">
           <table border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; text-align: center;">
             <tr>
               <td width="50%" valign="top" style="width: 50%; text-align: center; padding: 6pt 12pt;">
                 <div style="border-top: 1pt solid #000000; width: 175pt; margin: 0 auto 6pt auto;"></div>
-                <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: 10.5pt; color: #000000;">${sig1}</div>
-                <div style="font-family: Arial, sans-serif; font-size: 9pt; font-style: italic; color: #333333;">${cargo1}</div>
-                <div style="font-family: Arial, sans-serif; font-size: 8.5pt; font-weight: bold; color: ${accentColor};">${sec}</div>
+                <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 0.5)}pt; color: #000000;">${sig1}</div>
+                <div style="font-family: Arial, sans-serif; font-size: ${sigCargoPt}pt; font-style: italic; color: #333333;">${cargo1}</div>
+                ${mat1 ? `<div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; color: #475569;">Matrícula nº ${mat1}</div>` : ''}
+                <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-weight: bold; color: ${accentColor};">${sec}</div>
               </td>
               <td width="50%" valign="top" style="width: 50%; text-align: center; padding: 6pt 12pt;">
                 <div style="border-top: 1pt solid #000000; width: 175pt; margin: 0 auto 6pt auto;"></div>
-                <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: 10.5pt; color: #000000;">${sig2}</div>
-                <div style="font-family: Arial, sans-serif; font-size: 9pt; font-style: italic; color: #333333;">${cargo2}</div>
-                <div style="font-family: Arial, sans-serif; font-size: 8.5pt; font-weight: bold; color: ${accentColor};">${sec2}</div>
+                <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 0.5)}pt; color: #000000;">${sig2}</div>
+                <div style="font-family: Arial, sans-serif; font-size: ${sigCargoPt}pt; font-style: italic; color: #333333;">${cargo2}</div>
+                ${mat2 ? `<div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; color: #475569;">Matrícula nº ${mat2}</div>` : ''}
+                <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-weight: bold; color: ${accentColor};">${sec2}</div>
               </td>
             </tr>
           </table>
-          <p style="text-align: center; font-family: Arial, sans-serif; font-size: 8pt; color: #64748b; margin-top: 12pt; text-indent: 0;">
+          <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b; margin-top: 12pt; text-indent: 0;">
             Prefeitura Municipal de Rio Claro – RJ
           </p>
+          ${rodapeElabWord}
         </div>
       `;
     }
@@ -4712,7 +6339,7 @@ export default function App() {
     if (redatorModoAssinatura === 'COMISSAO_PAD' || redatorMembrosComissao.length === 3) {
       return `
         <div style="margin-top: 36pt; page-break-inside: avoid; mso-page-break-inside: avoid;">
-          <p style="text-align: center; font-family: Arial, sans-serif; font-weight: bold; font-size: 10pt; color: ${accentColor}; text-transform: uppercase; margin-bottom: 20pt; text-indent: 0;">
+          <p style="text-align: center; font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: ${accentColor}; text-transform: uppercase; margin-bottom: 20pt; text-indent: 0;">
             COMISSÃO PROCESSANTE DE SINDICÂNCIA E PAD
           </p>
           <table border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; text-align: center;">
@@ -4720,17 +6347,18 @@ export default function App() {
               ${redatorMembrosComissao.map(m => `
                 <td width="33%" valign="top" style="width: 33%; text-align: center; padding: 0 6pt;">
                   <div style="border-top: 1pt solid #000000; width: 130pt; margin: 0 auto 6pt auto;"></div>
-                  <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: 10pt; color: #000000;">${m.nome}</div>
-                  <div style="font-family: Arial, sans-serif; font-size: 9pt; font-weight: bold; color: ${accentColor};">${m.funcao}</div>
-                  <div style="font-family: Arial, sans-serif; font-size: 8.5pt; font-style: italic; color: #475569;">${m.cargoEfetivo}</div>
-                  <div style="font-family: Arial, sans-serif; font-size: 8pt; color: #64748b;">Matrícula nº ${m.matricula}</div>
+                  <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: #000000;">${m.nome}</div>
+                  <div style="font-family: Arial, sans-serif; font-size: ${sigSecPt}pt; font-weight: bold; color: ${accentColor};">${m.funcao}</div>
+                  <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-style: italic; color: #475569;">${m.cargoEfetivo}</div>
+                  ${m.matricula?.trim() ? `<div style="font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b;">Matrícula nº ${m.matricula.trim()}</div>` : ''}
                 </td>
               `).join('')}
             </tr>
           </table>
-          <p style="text-align: center; font-family: Arial, sans-serif; font-size: 8pt; color: #64748b; margin-top: 14pt; text-indent: 0;">
+          <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b; margin-top: 14pt; text-indent: 0;">
             Prefeitura Municipal de Rio Claro – RJ
           </p>
+          ${rodapeElabWord}
         </div>
       `;
     }
@@ -4746,28 +6374,29 @@ export default function App() {
                 <td width="50%" valign="top" style="width: 50%; text-align: center; padding: 10pt 12pt;">
                   ${m1 ? `
                     <div style="border-top: 1pt solid #000000; width: 150pt; margin: 0 auto 6pt auto;"></div>
-                    <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: 10pt; color: #000000;">${m1.nome}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: 9pt; font-weight: bold; color: ${accentColor};">${m1.funcao}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: 8.5pt; font-style: italic; color: #475569;">${m1.cargoEfetivo}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: 8pt; color: #64748b;">Matrícula nº ${m1.matricula}</div>
+                    <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: #000000;">${m1.nome}</div>
+                    <div style="font-family: Arial, sans-serif; font-size: ${sigSecPt}pt; font-weight: bold; color: ${accentColor};">${m1.funcao}</div>
+                    <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-style: italic; color: #475569;">${m1.cargoEfetivo}</div>
+                    ${m1.matricula?.trim() ? `<div style="font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b;">Matrícula nº ${m1.matricula.trim()}</div>` : ''}
                   ` : ''}
                 </td>
                 <td width="50%" valign="top" style="width: 50%; text-align: center; padding: 10pt 12pt;">
                   ${m2 ? `
                     <div style="border-top: 1pt solid #000000; width: 150pt; margin: 0 auto 6pt auto;"></div>
-                    <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: 10pt; color: #000000;">${m2.nome}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: 9pt; font-weight: bold; color: ${accentColor};">${m2.funcao}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: 8.5pt; font-style: italic; color: #475569;">${m2.cargoEfetivo}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: 8pt; color: #64748b;">Matrícula nº ${m2.matricula}</div>
+                    <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: #000000;">${m2.nome}</div>
+                    <div style="font-family: Arial, sans-serif; font-size: ${sigSecPt}pt; font-weight: bold; color: ${accentColor};">${m2.funcao}</div>
+                    <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-style: italic; color: #475569;">${m2.cargoEfetivo}</div>
+                    ${m2.matricula?.trim() ? `<div style="font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b;">Matrícula nº ${m2.matricula.trim()}</div>` : ''}
                   ` : ''}
                 </td>
               </tr>
             `;
           }).join('')}
         </table>
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: 8pt; color: #64748b; margin-top: 10pt; text-indent: 0;">
+        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b; margin-top: 10pt; text-indent: 0;">
           Prefeitura Municipal de Rio Claro – RJ
         </p>
+        ${rodapeElabWord}
       </div>
     `;
   };
@@ -4775,36 +6404,68 @@ export default function App() {
   // Helper para renderizar assinaturas individuais, dupla/referendo ou Comissão em JSX (Prévia e Impressão Nativa)
   const renderAssinaturasJSX = (isPrint: boolean = false) => {
     const accentColor = activeDocumentStyle.corPrimaria || '#002b82';
+    const mode: 'preview' | 'print' = isPrint ? 'print' : 'preview';
+    const sigBasePt = redatorTipografia.assinatura;
+    const szNome = ptToScreenFontSize(sigBasePt, mode);
+    const szCargo = ptToScreenFontSize(Math.max(7.5, sigBasePt - 1.5), mode);
+    const szSec = ptToScreenFontSize(Math.max(7.5, sigBasePt - 2), mode);
+    const szFoot = ptToScreenFontSize(Math.max(7, sigBasePt - 2.5), mode);
+    const rodapeElabTxt = getRodapeElaboracaoTexto();
+    const rodapeElabNode = rodapeElabTxt ? (
+      <p
+        className="text-left text-slate-400 font-sans mt-5 pt-2 border-t border-slate-100"
+        style={{ fontSize: isPrint ? '7.5pt' : '9px' }}
+      >
+        {rodapeElabTxt}
+      </p>
+    ) : null;
+
     if (redatorModoAssinatura === 'INDIVIDUAL') {
+      const mat1 = redatorMatricula.trim();
       return (
-        <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break text-center pt-6 max-w-sm mx-auto font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
-          <div className="w-52 h-[1px] bg-slate-400 mx-auto mb-2"></div>
-          <p className="font-bold text-xs sm:text-sm text-slate-900">{redatorSignatario}</p>
-          <p className="text-[11px] text-slate-700 italic">{redatorCargo}</p>
-          <p className="text-[10px] font-semibold" style={{ color: accentColor }}>{redatorSecretaria}</p>
-          <p className="text-[10px] text-slate-500 mt-0.5">Prefeitura Municipal de Rio Claro – RJ</p>
+        <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+          <div className="text-center max-w-sm mx-auto">
+            <div className="w-52 h-[1px] bg-slate-400 mx-auto mb-2"></div>
+            <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{redatorSignatario}</p>
+            <p className="text-slate-700 italic leading-tight mt-0.5" style={{ fontSize: szCargo }}>{redatorCargo}</p>
+            {mat1 && (
+              <p className="text-slate-600 font-medium leading-tight mt-0.5" style={{ fontSize: szFoot }}>Matrícula nº {mat1}</p>
+            )}
+            <p className="font-semibold leading-tight mt-0.5" style={{ color: accentColor, fontSize: szSec }}>{redatorSecretaria}</p>
+            <p className="text-slate-500 mt-0.5 leading-tight" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+          </div>
+          {rodapeElabNode}
         </div>
       );
     }
 
     if (redatorModoAssinatura === 'DUPLA_REFERENDO') {
+      const mat1 = redatorMatricula.trim();
+      const mat2 = redatorSegundaMatricula.trim();
       return (
         <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-center">
             <div className="flex flex-col items-center">
               <div className="w-48 h-[1px] bg-slate-400 mb-2"></div>
-              <p className="font-bold text-xs sm:text-sm text-slate-900 leading-tight">{redatorSignatario}</p>
-              <p className="text-[11px] text-slate-700 italic mt-0.5 leading-tight">{redatorCargo}</p>
-              <p className="text-[10px] font-semibold mt-0.5 leading-tight" style={{ color: accentColor }}>{redatorSecretaria}</p>
+              <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{redatorSignatario}</p>
+              <p className="text-slate-700 italic mt-0.5 leading-tight" style={{ fontSize: szCargo }}>{redatorCargo}</p>
+              {mat1 && (
+                <p className="text-slate-600 font-medium mt-0.5 leading-tight" style={{ fontSize: szFoot }}>Matrícula nº {mat1}</p>
+              )}
+              <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szSec }}>{redatorSecretaria}</p>
             </div>
             <div className="flex flex-col items-center">
               <div className="w-48 h-[1px] bg-slate-400 mb-2"></div>
-              <p className="font-bold text-xs sm:text-sm text-slate-900 leading-tight">{redatorSegundoSignatario}</p>
-              <p className="text-[11px] text-slate-700 italic mt-0.5 leading-tight">{redatorSegundoCargo}</p>
-              <p className="text-[10px] font-semibold mt-0.5 leading-tight" style={{ color: accentColor }}>{redatorSegundaSecretaria || redatorSecretaria}</p>
+              <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{redatorSegundoSignatario}</p>
+              <p className="text-slate-700 italic mt-0.5 leading-tight" style={{ fontSize: szCargo }}>{redatorSegundoCargo}</p>
+              {mat2 && (
+                <p className="text-slate-600 font-medium mt-0.5 leading-tight" style={{ fontSize: szFoot }}>Matrícula nº {mat2}</p>
+              )}
+              <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szSec }}>{redatorSegundaSecretaria || redatorSecretaria}</p>
             </div>
           </div>
-          <p className="text-center text-[10px] text-slate-500 mt-3">Prefeitura Municipal de Rio Claro – RJ</p>
+          <p className="text-center text-slate-500 mt-3" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+          {rodapeElabNode}
         </div>
       );
     }
@@ -4813,7 +6474,7 @@ export default function App() {
       return (
         <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 border-t border-slate-200 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
           <div className="text-center mb-4">
-            <span className="text-[11px] font-black tracking-wider uppercase" style={{ color: accentColor }}>
+            <span className="font-black tracking-wider uppercase" style={{ color: accentColor, fontSize: szCargo }}>
               COMISSÃO PROCESSANTE DE SINDICÂNCIA E PAD
             </span>
           </div>
@@ -4821,14 +6482,17 @@ export default function App() {
             {redatorMembrosComissao.map((m, idx) => (
               <div key={m.id || idx} className="p-2.5 rounded-lg border border-slate-200/60 bg-slate-50/40 flex flex-col items-center">
                 <div className="w-36 h-[1px] bg-slate-400 mb-2"></div>
-                <p className="font-bold text-xs text-slate-900 leading-tight">{m.nome}</p>
-                <p className="text-[11px] font-semibold mt-0.5 leading-tight" style={{ color: accentColor }}>{m.funcao}</p>
-                <p className="text-[10px] text-slate-600 italic mt-0.5 leading-tight">{m.cargoEfetivo}</p>
-                <p className="text-[9px] text-slate-500 mt-0.5">Matrícula nº {m.matricula}</p>
+                <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{m.nome}</p>
+                <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szCargo }}>{m.funcao}</p>
+                <p className="text-slate-600 italic mt-0.5 leading-tight" style={{ fontSize: szSec }}>{m.cargoEfetivo}</p>
+                {m.matricula?.trim() && (
+                  <p className="text-slate-500 mt-0.5" style={{ fontSize: szFoot }}>Matrícula nº {m.matricula.trim()}</p>
+                )}
               </div>
             ))}
           </div>
-          <p className="text-center text-[10px] text-slate-500 mt-3">Prefeitura Municipal de Rio Claro – RJ</p>
+          <p className="text-center text-slate-500 mt-3" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+          {rodapeElabNode}
         </div>
       );
     }
@@ -4836,7 +6500,7 @@ export default function App() {
     return (
       <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 border-t border-slate-200 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
         <div className="text-center mb-3">
-          <span className="text-[11px] font-black tracking-wider uppercase" style={{ color: accentColor }}>
+          <span className="font-black tracking-wider uppercase" style={{ color: accentColor, fontSize: szCargo }}>
             {redatorModoAssinatura === 'TAC_CAC' ? 'TERMO DE AJUSTAMENTO DE CONDUTA (CAC / TAC)' : 'ASSINATURAS DO EXPEDIENTE DISCIPLINAR'}
           </span>
         </div>
@@ -4844,14 +6508,17 @@ export default function App() {
           {redatorMembrosComissao.map((m, idx) => (
             <div key={m.id || idx} className="p-2.5 rounded-lg border border-slate-200/60 bg-slate-50/40 flex flex-col items-center">
               <div className="w-44 h-[1px] bg-slate-400 mb-2"></div>
-              <p className="font-bold text-xs text-slate-900 leading-tight">{m.nome}</p>
-              <p className="text-[11px] font-semibold mt-0.5 leading-tight" style={{ color: accentColor }}>{m.funcao}</p>
-              <p className="text-[10px] text-slate-600 italic mt-0.5 leading-tight">{m.cargoEfetivo}</p>
-              <p className="text-[9px] text-slate-500 mt-0.5">Matrícula nº {m.matricula}</p>
+              <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{m.nome}</p>
+              <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szCargo }}>{m.funcao}</p>
+              <p className="text-slate-600 italic mt-0.5 leading-tight" style={{ fontSize: szSec }}>{m.cargoEfetivo}</p>
+              {m.matricula?.trim() && (
+                <p className="text-slate-500 mt-0.5" style={{ fontSize: szFoot }}>Matrícula nº {m.matricula.trim()}</p>
+              )}
             </div>
           ))}
         </div>
-        <p className="text-center text-[10px] text-slate-500 mt-3">Prefeitura Municipal de Rio Claro – RJ</p>
+        <p className="text-center text-slate-500 mt-3" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+        {rodapeElabNode}
       </div>
     );
   };
@@ -4876,22 +6543,28 @@ export default function App() {
     const fontSizeDocx = redatorTamanhoFonte || '12pt';
     const textAlignDocx = redatorAlinhamento || 'justify';
 
-    const corpoHTML = converterTextoOficialHTML(texto, 'word', redatorFonte, redatorTamanhoFonte, redatorAlinhamento);
+    const corpoHTML = converterTextoOficialHTML(texto, 'word', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas);
 
     const boundary = "----=_NextPart_SGEP_DOC_" + Date.now();
 
     const corInst = activeDocumentStyle.corPrimaria || '#002b82';
-    const lineHeightDocx = activeDocumentStyle.espacamentoLinhas || 1.5;
+    const lineHeightDocx = redatorEspacamentoLinhas || activeDocumentStyle.espacamentoLinhas || 1.5;
     const subtituloCabecalho = activeDocumentStyle.cabecalhoSubtituloCustom || sec;
     const rodapeDoc = (activeDocumentStyle.rodapeTexto || '').trim();
 
+    const cabBasePt = redatorTipografia.cabecalho;
+    const metaPt = redatorTipografia.metadados;
+    const vocPt = redatorTipografia.vocativo;
+    const fechoPt = redatorTipografia.fecho;
+
     const buildEmentaWordHtml = (textoEmenta: string, larguraDir: string) => {
       if (!textoEmenta) return '';
+      const ementaPt = Math.max(8, metaPt - 1);
       if (activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA') {
-        return `<div style="margin: 0 0 18pt 0; padding: 8pt 12pt; background-color: #f8fafc; border-left: 3pt solid ${corInst}; border-top: 0.75pt solid #cbd5e1; border-right: 0.75pt solid #cbd5e1; border-bottom: 0.75pt solid #cbd5e1; text-align: justify; font-family: 'Times New Roman', serif; font-style: italic; font-size: 10pt; color: #1e293b; line-height: 1.35; mso-line-height-rule: exactly;">${textoEmenta}</div>`;
+        return `<div style="margin: 0 0 18pt 0; padding: 8pt 12pt; background-color: #f8fafc; border-left: 3pt solid ${corInst}; border-top: 0.75pt solid #cbd5e1; border-right: 0.75pt solid #cbd5e1; border-bottom: 0.75pt solid #cbd5e1; text-align: justify; font-family: 'Times New Roman', serif; font-style: italic; font-size: ${ementaPt}pt; color: #1e293b; line-height: 1.35; mso-line-height-rule: exactly;">${textoEmenta}</div>`;
       }
       if (activeDocumentStyle.ementaEstilo === 'SIMPLES') {
-        return `<p style="margin: 0 0 16pt 0; text-indent: 0; text-align: justify; font-family: 'Times New Roman', serif; font-style: italic; font-size: 10pt; color: #1e293b; line-height: 1.35; mso-line-height-rule: exactly;"><strong>Ementa:</strong> ${textoEmenta}</p>`;
+        return `<p style="margin: 0 0 16pt 0; text-indent: 0; text-align: justify; font-family: 'Times New Roman', serif; font-style: italic; font-size: ${ementaPt}pt; color: #1e293b; line-height: 1.35; mso-line-height-rule: exactly;"><strong>Ementa:</strong> ${textoEmenta}</p>`;
       }
       const leftPct = larguraDir === '58%' ? '42%' : '38%';
       const borderLeftCss = activeDocumentStyle.ementaEstilo === 'DIREITA_SEM_BORDA'
@@ -4901,7 +6574,7 @@ export default function App() {
         <table border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; margin-bottom: 18pt; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">
           <tr>
             <td width="${leftPct}" style="width: ${leftPct};"></td>
-            <td width="${larguraDir}" style="width: ${larguraDir}; text-align: justify; font-family: 'Times New Roman', serif; font-style: italic; font-size: 10pt; color: #1e293b; ${borderLeftCss} line-height: 1.35; mso-line-height-rule: exactly;">
+            <td width="${larguraDir}" style="width: ${larguraDir}; text-align: justify; font-family: 'Times New Roman', serif; font-style: italic; font-size: ${ementaPt}pt; color: #1e293b; ${borderLeftCss} line-height: 1.35; mso-line-height-rule: exactly;">
               ${textoEmenta}
             </td>
           </tr>
@@ -4912,75 +6585,81 @@ export default function App() {
     let headerAndBodyHtml = "";
     if (redatorTipo === 'DECRETO' || redatorTipo === 'PROJETO_LEI') {
       headerAndBodyHtml = `
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: 13pt; font-weight: bold; color: ${corInst}; margin: 0 0 16pt 0;">${numTexto}</p>
+        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 16pt 0;">${numTexto}</p>
         ${buildEmentaWordHtml(ass, '58%')}
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 24pt; margin-bottom: 12pt; font-style: italic;">Gabinete do Prefeito, ${dataFormatada}.</p>
+        <p style="text-indent: 0; margin-top: 24pt; margin-bottom: 12pt; font-style: italic; font-size: ${fechoPt}pt;">Gabinete do Prefeito, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'SOLENE') {
       headerAndBodyHtml = `
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: 13pt; font-weight: bold; color: ${corInst}; margin: 0 0 14pt 0;">${numTexto}</p>
+        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 14pt 0;">${numTexto}</p>
         ${buildEmentaWordHtml(ass, '62%')}
         <div class="doc-body">${corpoHTML}</div>
-        ${fecho ? `<p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold;">${fecho}</p>` : ''}
-        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic;">Rio Claro-RJ, ${dataFormatada}.</p>
+        ${fecho ? `<p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>` : ''}
+        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'JUDICIAL') {
       headerAndBodyHtml = `
-        <p style="text-align: right; font-family: Arial, sans-serif; font-size: 9pt; color: #475569; margin: 0 0 14pt 0;">${numTexto} • ${dataFormatada}</p>
+        <p style="text-align: right; font-family: Arial, sans-serif; font-size: ${Math.max(8, metaPt - 1.5)}pt; color: #475569; margin: 0 0 14pt 0;">${numTexto} • ${dataFormatada}</p>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold;">${fecho}</p>
-        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'NOTIFICACAO') {
       headerAndBodyHtml = `
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: 13pt; font-weight: bold; color: #9f1239; margin: 0 0 14pt 0;">${numTexto}</p>
-        <div style="margin-bottom: 14pt; font-family: Arial, sans-serif; font-size: 10pt; border: 1pt solid #e2e8f0; padding: 8pt 10pt; background-color: #f8fafc;">
-          <p style="margin: 0 0 4pt 0; text-indent: 0;"><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ (${sec})</p>
-          <p style="margin: 0 0 4pt 0; text-indent: 0;"><strong>NOTIFICADO(A):</strong> ${dest}</p>
-          <p style="margin: 0; text-indent: 0;"><strong>OBJETO:</strong> ${ass}</p>
+        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${metaPt + 2}pt; font-weight: bold; color: #9f1239; margin: 0 0 14pt 0;">${numTexto}</p>
+        <div style="margin-bottom: 14pt; font-family: Arial, sans-serif; font-size: ${metaPt}pt; border: 1pt solid #e2e8f0; padding: 8pt 10pt; background-color: #f8fafc;">
+          <p style="margin: 0 0 4pt 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ (${sec})</p>
+          <p style="margin: 0 0 4pt 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>NOTIFICADO(A):</strong> ${dest}</p>
+          <p style="margin: 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>OBJETO:</strong> ${ass}</p>
         </div>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold;">${fecho}</p>
-        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'JURIDICO') {
       headerAndBodyHtml = `
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: 13pt; font-weight: bold; color: ${corInst}; margin: 0 0 4pt 0;">${numTexto}</p>
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: 9pt; color: #475569; margin: 0 0 14pt 0;">${docDef.subtitle}</p>
-        <div style="margin-bottom: 16pt; font-family: Arial, sans-serif; font-size: 10pt; border-top: 1pt solid #cbd5e1; border-bottom: 1pt solid #cbd5e1; padding: 8pt 0;">
-          ${dest ? `<p style="margin: 0 0 3pt 0; text-indent: 0;"><strong>Interessado / Destino:</strong> ${dest}</p>` : ''}
-          ${redatorReferenciaDoc ? `<p style="margin: 0 0 3pt 0; text-indent: 0;"><strong>Processo / Referência:</strong> ${redatorReferenciaDoc}</p>` : ''}
-          <p style="margin: 0; text-indent: 0;"><strong>Assunto / Objeto:</strong> ${ass}</p>
+        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 4pt 0;">${numTexto}</p>
+        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${Math.max(8, metaPt - 1.5)}pt; color: #475569; margin: 0 0 14pt 0;">${docDef.subtitle}</p>
+        <div style="margin-bottom: 16pt; font-family: Arial, sans-serif; font-size: ${metaPt}pt; border-top: 1pt solid #cbd5e1; border-bottom: 1pt solid #cbd5e1; padding: 8pt 0;">
+          ${dest ? `<p style="margin: 0 0 3pt 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>Interessado / Destino:</strong> ${dest}</p>` : ''}
+          ${redatorReferenciaDoc ? `<p style="margin: 0 0 3pt 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>Processo / Referência:</strong> ${redatorReferenciaDoc}</p>` : ''}
+          <p style="margin: 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>Assunto / Objeto:</strong> ${ass}</p>
         </div>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt;">${fecho}</p>
-        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else {
       headerAndBodyHtml = `
         <table border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; margin-bottom: 18pt; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">
           <tr>
-            <td align="left" style="font-family: Arial, sans-serif; font-size: 11pt; font-weight: bold; color: ${corInst}; padding: 0;">${numTexto}</td>
-            <td align="right" style="font-family: Arial, sans-serif; font-size: 10pt; color: #475569; text-align: right; padding: 0;">Rio Claro-RJ, ${dataFormatada}</td>
+            <td align="left" style="font-family: Arial, sans-serif; font-size: ${metaPt}pt; font-weight: bold; color: ${corInst}; padding: 0;">${numTexto}</td>
+            <td align="right" style="font-family: Arial, sans-serif; font-size: ${Math.max(8, metaPt - 1)}pt; color: #475569; text-align: right; padding: 0;">Rio Claro-RJ, ${dataFormatada}</td>
           </tr>
         </table>
-        <div style="margin-top: 14pt; margin-bottom: 14pt; font-family: Arial, sans-serif; font-size: 10.5pt; text-indent: 0;">
+        <div style="margin-top: 14pt; margin-bottom: 14pt; font-family: Arial, sans-serif; font-size: ${metaPt}pt; text-indent: 0;">
           <strong>${dest.startsWith('À') || dest.startsWith('Ao') ? dest : 'À ' + dest}</strong><br>
-          <span style="font-size: 9pt; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</span>
+          <span style="font-size: ${Math.max(7.5, metaPt - 1.5)}pt; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</span>
         </div>
-        <div style="margin-bottom: 18pt; font-family: Arial, sans-serif; font-size: 10.5pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 6pt; text-indent: 0;">
+        <div style="margin-bottom: 18pt; font-family: Arial, sans-serif; font-size: ${metaPt}pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 6pt; text-indent: 0;">
           <strong>Assunto: </strong> ${ass}
         </div>
-        <p style="text-indent: 0; font-family: Arial, sans-serif; font-weight: bold; margin-bottom: 14pt;">${redatorTipo === 'OFICIO' ? 'Senhor(a) Secretário(a),' : 'Prezados,'}</p>
+        ${redatorVocativo.trim() ? `<p style="text-indent: 0; font-family: Arial, sans-serif; font-weight: bold; font-size: ${vocPt}pt; margin-bottom: 14pt;">${escapeHtmlVocativo(redatorVocativo.trim())}</p>` : ''}
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 28pt;">${fecho}</p>
+        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 28pt; font-size: ${fechoPt}pt;">${fecho}</p>
       `;
     }
 
     const headerBorderCss = activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO'
       ? `3pt double ${corInst}`
       : `2pt solid ${corInst}`;
+
+    const cabEstPt = Math.max(7, cabBasePt - 2.5);
+    const cabPrefPt = cabBasePt + 0.5;
+    const cabSecPt = Math.max(7.5, cabBasePt - 1.5);
+    const cabSetorPt = Math.max(7, cabBasePt - 3);
+    const cabEndPt = Math.max(6.5, cabBasePt - 3.5);
 
     const wordHeaderTableHtml = (activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO')
       ? `<table class="header-table" border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; border-bottom: ${headerBorderCss}; margin-top: 0pt; margin-bottom: 14pt; padding-bottom: 6pt; mso-margin-bottom-alt: 14pt;">
@@ -4989,11 +6668,11 @@ export default function App() {
               <p style="margin: 0 0 4pt 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1;">
                 <img src="cid:brasao_rioclaro" width="54" height="64" alt="Brasão de Rio Claro" style="width: 40pt; height: 48pt; border: 0;" />
               </p>
-              <p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: 8.5pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">ESTADO DO RIO DE JANEIRO</p>
-              <p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: 11.5pt; font-weight: 900; color: ${corInst}; text-transform: uppercase;">PREFEITURA MUNICIPAL DE RIO CLARO</p>
-              <p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: 9.5pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${subtituloCabecalho}</p>
-              ${redatorSetorOrigem && redatorSetorOrigem !== subtituloCabecalho ? `<p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: 8pt; color: #475569;">${redatorSetorOrigem}</p>` : ''}
-              <p class="header-last-line" style="margin: 0 0 6pt 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: 7.5pt; color: #475569;">Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68</p>
+              <p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabEstPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">ESTADO DO RIO DE JANEIRO</p>
+              <p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabPrefPt}pt; font-weight: 900; color: ${corInst}; text-transform: uppercase;">PREFEITURA MUNICIPAL DE RIO CLARO</p>
+              <p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${subtituloCabecalho}</p>
+              ${redatorSetorOrigem && redatorSetorOrigem !== subtituloCabecalho ? `<p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabSetorPt}pt; color: #475569;">${redatorSetorOrigem}</p>` : ''}
+              <p class="header-last-line" style="margin: 0 0 6pt 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabEndPt}pt; color: #475569;">Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68</p>
             </td>
           </tr>
         </table>`
@@ -5005,11 +6684,11 @@ export default function App() {
               </p>
             </td>
             <td valign="top" align="left" style="vertical-align: top; padding: 0; text-align: left;">
-              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: 8.5pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">ESTADO DO RIO DE JANEIRO</p>
-              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: 11pt; font-weight: 900; color: ${corInst}; text-transform: uppercase;">PREFEITURA MUNICIPAL DE RIO CLARO</p>
-              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: 7.5pt; color: #475569;">Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68</p>
-              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: 9pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${subtituloCabecalho}</p>
-              <p class="header-last-line" style="margin: 0 0 6pt 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 6pt; font-family: Arial, sans-serif; font-size: 8pt; color: #475569;">${redatorSetorOrigem || 'Departamento de Recursos Humanos'}</p>
+              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: ${cabEstPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">ESTADO DO RIO DE JANEIRO</p>
+              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: ${cabBasePt}pt; font-weight: 900; color: ${corInst}; text-transform: uppercase;">PREFEITURA MUNICIPAL DE RIO CLARO</p>
+              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: ${cabEndPt}pt; color: #475569;">Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68</p>
+              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${subtituloCabecalho}</p>
+              <p class="header-last-line" style="margin: 0 0 6pt 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 6pt; font-family: Arial, sans-serif; font-size: ${cabSetorPt}pt; color: #475569;">${redatorSetorOrigem || 'Departamento de Recursos Humanos'}</p>
             </td>
           </tr>
         </table>`;
@@ -5165,12 +6844,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     const numTexto = redatorNumero ? `Nº ${redatorNumero}` : 'MINUTA (SEM NUMERAÇÃO)';
 
     const blocoAssinatura = redatorModoAssinatura === 'INDIVIDUAL'
-      ? `${redatorSignatario || 'Servidor Responsável'}\n${redatorCargo || 'Cargo / Função Pública'}\n${sec}${redatorMatricula ? `\nMatrícula: ${redatorMatricula}` : ''}`
+      ? `${redatorSignatario || 'Servidor Responsável'}\n${redatorCargo || 'Cargo / Função Pública'}${redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : ''}\n${sec}`
       : redatorModoAssinatura === 'DUPLA_REFERENDO'
-      ? `${redatorSignatario || 'Autoridade Principal'}\n${redatorCargo || 'Prefeito Municipal'}\n${sec}\n\n${redatorSegundoSignatario || '[Nome do(a) Secretário(a) / Procurador-Geral]'}\n${redatorSegundoCargo || 'Secretário(a) Municipal / Referendo'}\n${redatorSegundaSecretaria || sec}`
+      ? `${redatorSignatario || 'Autoridade Principal'}\n${redatorCargo || 'Prefeito Municipal'}${redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : ''}\n${sec}\n\n${redatorSegundoSignatario || '[Nome do(a) Secretário(a) / Procurador-Geral]'}\n${redatorSegundoCargo || 'Secretário(a) Municipal / Referendo'}${redatorSegundaMatricula.trim() ? `\nMatrícula nº ${redatorSegundaMatricula.trim()}` : ''}\n${redatorSegundaSecretaria || sec}`
       : redatorMembrosComissao
           .filter(m => m.nome.trim() || m.funcao.trim())
-          .map(m => `${m.nome || '___________________________'}\n${m.funcao}${m.cargoEfetivo ? ` • ${m.cargoEfetivo}` : ''}${m.matricula ? ` (Mat. ${m.matricula})` : ''}`)
+          .map(m => `${m.nome || '___________________________'}\n${m.funcao}${m.cargoEfetivo ? ` • ${m.cargoEfetivo}` : ''}${m.matricula?.trim() ? ` (Matrícula nº ${m.matricula.trim()})` : ''}`)
           .join('\n\n');
 
     const cabecalhoInst = [
@@ -5190,8 +6869,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       redatorEmailCc ? `Cc: ${redatorEmailCc}` : '',
       redatorAssunto ? `Assunto / Ementa: ${redatorAssunto}` : '',
       '-'.repeat(60),
-      '',
-      redatorTexto || '',
+      redatorVocativo.trim() && isTipoComVocativo(redatorTipo) ? `${redatorVocativo.trim()}\n` : '',
+      stripParagraphDirectives(redatorTexto || ''),
       '',
       redatorFecho || '',
       '',
@@ -5269,9 +6948,31 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     container.style.background = '#ffffff';
     container.style.color = '#000000';
     const corInst = activeDocumentStyle.corPrimaria || '#002b82';
-    const lineHeightDoc = String(activeDocumentStyle.espacamentoLinhas || 1.5);
+    const lineHeightDoc = String(redatorEspacamentoLinhas || activeDocumentStyle.espacamentoLinhas || 1.5);
     const subtituloCabecalho = activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria;
     const rodapeDoc = (activeDocumentStyle.rodapeTexto || '').trim();
+
+    const cabBase = redatorTipografia.cabecalho;
+    const metaBase = redatorTipografia.metadados;
+    const vocBase = redatorTipografia.vocativo;
+    const fechoBase = redatorTipografia.fecho;
+    const assBase = redatorTipografia.assinatura;
+
+    const pxCabEst = ptToScreenFontSize(Math.max(7, cabBase - 2), 'print');
+    const pxCabPref = ptToScreenFontSize(cabBase + 1.5, 'print');
+    const pxCabSec = ptToScreenFontSize(Math.max(7.5, cabBase - 1), 'print');
+    const pxCabSetor = ptToScreenFontSize(Math.max(7, cabBase - 2.5), 'print');
+    const pxCabEnd = ptToScreenFontSize(Math.max(6.5, cabBase - 3), 'print');
+    const pxMetaTitulo = ptToScreenFontSize(metaBase + 1.5, 'print');
+    const pxMeta = ptToScreenFontSize(metaBase, 'print');
+    const pxMetaSub = ptToScreenFontSize(Math.max(7.5, metaBase - 1.5), 'print');
+    const pxVocativo = ptToScreenFontSize(vocBase, 'print');
+    const pxCorpo = ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print');
+    const pxFecho = ptToScreenFontSize(fechoBase, 'print');
+    const pxAssNome = ptToScreenFontSize(assBase, 'print');
+    const pxAssCargo = ptToScreenFontSize(Math.max(7.5, assBase - 1.5), 'print');
+    const pxAssSec = ptToScreenFontSize(Math.max(7.5, assBase - 2), 'print');
+    const pxAssFoot = ptToScreenFontSize(Math.max(7, assBase - 2.5), 'print');
 
     container.style.lineHeight = lineHeightDoc;
 
@@ -5279,25 +6980,25 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       ? 'COMUNICAÇÃO ELETRÔNICA INSTITUCIONAL (E-MAIL)'
       : getDocumentoPrefixo(redatorTipo, redatorNumero);
 
-    const corpoHTML = converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento);
+    const corpoHTML = converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas);
 
     const printDocDef = getDocumentTypeDefinition(redatorTipo);
     let conteudoMeio = '';
     if (printDocDef.layout === 'SOLENE') {
       const ementaCapturaHtml = redatorAssunto
         ? activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA'
-          ? `<div style="margin-bottom: 20px; padding: 10px 14px; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid ${corInst}; text-align: justify; font-style: italic; font-size: 11px; color: #1e293b; line-height: 1.4;">${redatorAssunto}</div>`
+          ? `<div style="margin-bottom: 20px; padding: 10px 14px; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 3px solid ${corInst}; text-align: justify; font-style: italic; font-size: ${pxMetaSub}; color: #1e293b; line-height: 1.4;">${redatorAssunto}</div>`
           : activeDocumentStyle.ementaEstilo === 'SIMPLES'
-            ? `<div style="margin-bottom: 18px; text-align: justify; font-style: italic; font-size: 11px; color: #1e293b; line-height: 1.4;"><strong>Ementa:</strong> ${redatorAssunto}</div>`
-            : `<div style="margin-left: auto; width: 60%; text-align: justify; font-style: italic; font-size: 11px; color: #1e293b; line-height: 1.4; margin-bottom: 20px; ${activeDocumentStyle.ementaEstilo === 'DIREITA_SEM_BORDA' ? '' : `padding-left: 12px; border-left: 2px solid ${corInst};`}">${redatorAssunto}</div>`
+            ? `<div style="margin-bottom: 18px; text-align: justify; font-style: italic; font-size: ${pxMetaSub}; color: #1e293b; line-height: 1.4;"><strong>Ementa:</strong> ${redatorAssunto}</div>`
+            : `<div style="margin-left: auto; width: 60%; text-align: justify; font-style: italic; font-size: ${pxMetaSub}; color: #1e293b; line-height: 1.4; margin-bottom: 20px; ${activeDocumentStyle.ementaEstilo === 'DIREITA_SEM_BORDA' ? '' : `padding-left: 12px; border-left: 2px solid ${corInst};`}">${redatorAssunto}</div>`
         : '';
       conteudoMeio = `
         <div style="margin-bottom: 24px; font-family: Arial, sans-serif;">
           <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 16px;">
-            <strong style="color: ${corInst}; font-size: 15px; font-weight: 900; text-transform: uppercase;">
+            <strong style="color: ${corInst}; font-size: ${pxMetaTitulo}; font-weight: 900; text-transform: uppercase;">
               ${numTexto}
             </strong>
-            <span style="font-size: 12px; color: #334155; font-weight: 600;">${redatorData}</span>
+            <span style="font-size: ${pxMeta}; color: #334155; font-weight: 600;">${redatorData}</span>
           </div>
           ${ementaCapturaHtml}
         </div>
@@ -5305,18 +7006,18 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     } else if (printDocDef.layout === 'JUDICIAL') {
       conteudoMeio = `
         <div style="margin-bottom: 18px; font-family: Arial, sans-serif; display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px;">
-          <span style="color: #475569; font-size: 10px; font-weight: 700; text-transform: uppercase;">${numTexto}</span>
-          <span style="font-size: 11px; color: #334155; font-weight: 600;">${redatorData}</span>
+          <span style="color: #475569; font-size: ${pxMetaSub}; font-weight: 700; text-transform: uppercase;">${numTexto}</span>
+          <span style="font-size: ${pxMetaSub}; color: #334155; font-weight: 600;">${redatorData}</span>
         </div>
       `;
     } else if (printDocDef.layout === 'NOTIFICACAO') {
       conteudoMeio = `
         <div style="margin-bottom: 20px; font-family: Arial, sans-serif;">
           <div style="text-align: center; margin-bottom: 14px; padding-bottom: 8px; border-bottom: 2px solid #be123c;">
-            <strong style="color: #9f1239; font-size: 15px; font-weight: 900; text-transform: uppercase;">${numTexto}</strong>
-            <div style="font-size: 10px; color: #64748b; margin-top: 2px;">${printDocDef.subtitle} • ${redatorData}</div>
+            <strong style="color: #9f1239; font-size: ${pxMetaTitulo}; font-weight: 900; text-transform: uppercase;">${numTexto}</strong>
+            <div style="font-size: ${pxMetaSub}; color: #64748b; margin-top: 2px;">${printDocDef.subtitle} • ${redatorData}</div>
           </div>
-          <div style="background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px 12px; border-radius: 6px; font-size: 11.5px; color: #0f172a; line-height: 1.45;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px 12px; border-radius: 6px; font-size: ${pxMeta}; color: #0f172a; line-height: 1.45;">
             <div><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ (${redatorSecretaria})</div>
             <div><strong>NOTIFICADO(A):</strong> ${redatorDestinatario || '[NOME / RAZÃO SOCIAL]'}</div>
             ${redatorReferenciaDoc ? `<div><strong>REFERÊNCIA / PROCESSO:</strong> ${redatorReferenciaDoc}</div>` : ''}
@@ -5328,10 +7029,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       conteudoMeio = `
         <div style="margin-bottom: 20px; font-family: Arial, sans-serif;">
           <div style="text-align: center; margin-bottom: 14px; padding-bottom: 8px; border-bottom: 1.5px solid ${corInst};">
-            <strong style="color: ${corInst}; font-size: 15px; font-weight: 900; text-transform: uppercase;">${numTexto}</strong>
-            <div style="font-size: 10px; color: #475569; margin-top: 2px;">${printDocDef.subtitle} • ${redatorData}</div>
+            <strong style="color: ${corInst}; font-size: ${pxMetaTitulo}; font-weight: 900; text-transform: uppercase;">${numTexto}</strong>
+            <div style="font-size: ${pxMetaSub}; color: #475569; margin-top: 2px;">${printDocDef.subtitle} • ${redatorData}</div>
           </div>
-          <div style="border-bottom: 1px solid #cbd5e1; padding-bottom: 10px; font-size: 11.5px; color: #0f172a; line-height: 1.45;">
+          <div style="border-bottom: 1px solid #cbd5e1; padding-bottom: 10px; font-size: ${pxMeta}; color: #0f172a; line-height: 1.45;">
             ${redatorDestinatario ? `<div><strong>Interessado / Destinatário:</strong> ${redatorDestinatario}</div>` : ''}
             ${redatorReferenciaDoc ? `<div><strong>Processo / Referência:</strong> ${redatorReferenciaDoc}</div>` : ''}
             <div><strong>Assunto / Objeto:</strong> ${redatorAssunto}</div>
@@ -5343,48 +7044,49 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         <div style="margin-bottom: 24px; font-family: Arial, sans-serif;">
           <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 18px;">
             <div>
-              <strong style="color: ${corInst}; font-size: 15px; font-weight: 900;">
+              <strong style="color: ${corInst}; font-size: ${pxMetaTitulo}; font-weight: 900;">
                 ${numTexto}
               </strong>
               ${redatorReferenciaDoc && redatorTipo !== 'EMAIL' ? `
-                <p style="font-size: 11px; color: #475569; font-style: italic; margin-top: 2px;">
+                <p style="font-size: ${pxMetaSub}; color: #475569; font-style: italic; margin-top: 2px;">
                   Referência: ${redatorReferenciaDoc}
                 </p>
               ` : ''}
             </div>
-            <span style="font-size: 12px; color: #334155; font-weight: 600;">${redatorData}</span>
+            <span style="font-size: ${pxMeta}; color: #334155; font-weight: 600;">${redatorData}</span>
           </div>
 
           <div style="margin-bottom: 18px;">
-            <p style="font-size: 14px; font-weight: bold; color: #0f172a; margin: 0; line-height: 1.25;">
+            <p style="font-size: ${pxMeta}; font-weight: bold; color: #0f172a; margin: 0; line-height: 1.25;">
               ${redatorDestinatario ? (redatorDestinatario.startsWith('À') || redatorDestinatario.startsWith('Ao') ? redatorDestinatario : `À ${redatorDestinatario}`) : 'À Secretaria Municipal de Saúde'}
             </p>
-            <p style="font-size: 11px; color: #475569; font-weight: 500; margin: 2px 0 0 0;">
+            <p style="font-size: ${pxMetaSub}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">
               Prefeitura Municipal de Rio Claro – RJ
             </p>
           </div>
 
           <div style="margin-bottom: 18px; padding-bottom: 8px; border-bottom: 1px solid #cbd5e1;">
-            <span style="font-weight: bold; color: #0f172a; text-transform: uppercase; font-size: 12px;">Assunto: </span>
-            <span style="font-weight: 600; color: #0f172a; font-size: 12px;">${redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
+            <span style="font-weight: bold; color: #0f172a; text-transform: uppercase; font-size: ${pxMeta};">Assunto: </span>
+            <span style="font-weight: 600; color: #0f172a; font-size: ${pxMeta};">${redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
           </div>
 
-          <div style="margin-bottom: 14px; font-weight: 600; font-size: 12px; color: #1e293b;">
-            ${redatorTipo === 'OFICIO' ? 'Senhor(a) Secretário(a),' : 'Prezados,'}
-          </div>
+          ${redatorVocativo.trim() ? `<div style="margin-bottom: 14px; font-weight: 600; font-size: ${pxVocativo}; color: #1e293b;">${escapeHtmlVocativo(redatorVocativo.trim())}</div>` : ''}
         </div>
       `;
     }
 
     let assinaturasCapturaHtml = '';
+    const matPdf1 = redatorMatricula.trim();
+    const matPdf2 = redatorSegundaMatricula.trim();
     if (redatorModoAssinatura === 'INDIVIDUAL') {
       assinaturasCapturaHtml = `
         <div id="assinatura-timbrado" style="text-align: center; margin-top: 36px; padding-top: 20px; max-width: 420px; margin-left: auto; margin-right: auto; font-family: Arial, sans-serif; break-inside: avoid; page-break-inside: avoid;">
           <div style="width: 240px; height: 1px; background-color: #94a3b8; margin: 0 auto 10px auto;"></div>
-          <p style="font-size: 13px; font-weight: bold; color: #0f172a; margin: 0;">${redatorSignatario}</p>
-          <p style="font-size: 11px; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorCargo}</p>
-          <p style="font-size: 11px; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSecretaria}</p>
-          <p style="font-size: 9.5px; color: #64748b; margin: 2px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>
+          <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${redatorSignatario}</p>
+          <p style="font-size: ${pxAssCargo}; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorCargo}</p>
+          ${matPdf1 ? `<p style="font-size: ${pxAssFoot}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Matrícula nº ${matPdf1}</p>` : ''}
+          <p style="font-size: ${pxAssSec}; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSecretaria}</p>
+          <p style="font-size: ${pxAssFoot}; color: #64748b; margin: 2px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>
         </div>
       `;
     } else if (redatorModoAssinatura === 'DUPLA_REFERENDO') {
@@ -5393,54 +7095,56 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 28px; text-align: center;">
             <div style="padding: 0 8px;">
               <div style="width: 210px; height: 1px; background-color: #64748b; margin: 0 auto 8px auto;"></div>
-              <p style="font-size: 12.5px; font-weight: bold; color: #0f172a; margin: 0;">${redatorSignatario}</p>
-              <p style="font-size: 10.5px; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorCargo}</p>
-              <p style="font-size: 10.5px; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSecretaria}</p>
+              <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${redatorSignatario}</p>
+              <p style="font-size: ${pxAssCargo}; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorCargo}</p>
+              ${matPdf1 ? `<p style="font-size: ${pxAssFoot}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Matrícula nº ${matPdf1}</p>` : ''}
+              <p style="font-size: ${pxAssSec}; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSecretaria}</p>
             </div>
             <div style="padding: 0 8px;">
               <div style="width: 210px; height: 1px; background-color: #64748b; margin: 0 auto 8px auto;"></div>
-              <p style="font-size: 12.5px; font-weight: bold; color: #0f172a; margin: 0;">${redatorSegundoSignatario || '[Nome do(a) Secretário(a) / Procurador-Geral]'}</p>
-              <p style="font-size: 10.5px; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorSegundoCargo || 'Secretário(a) Municipal / Referendo'}</p>
-              <p style="font-size: 10.5px; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSegundaSecretaria || redatorSecretaria}</p>
+              <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${redatorSegundoSignatario || '[Nome do(a) Secretário(a) / Procurador-Geral]'}</p>
+              <p style="font-size: ${pxAssCargo}; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorSegundoCargo || 'Secretário(a) Municipal / Referendo'}</p>
+              ${matPdf2 ? `<p style="font-size: ${pxAssFoot}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Matrícula nº ${matPdf2}</p>` : ''}
+              <p style="font-size: ${pxAssSec}; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSegundaSecretaria || redatorSecretaria}</p>
             </div>
           </div>
-          <p style="text-align: center; font-size: 9px; color: #64748b; margin-top: 14px;">Prefeitura Municipal de Rio Claro – RJ</p>
+          <p style="text-align: center; font-size: ${pxAssFoot}; color: #64748b; margin-top: 14px;">Prefeitura Municipal de Rio Claro – RJ</p>
         </div>
       `;
     } else if (redatorModoAssinatura === 'COMISSAO_PAD' || redatorMembrosComissao.length === 3) {
       assinaturasCapturaHtml = `
         <div id="assinatura-timbrado" style="margin-top: 36px; padding-top: 20px; border-top: 1px solid #cbd5e1; font-family: Arial, sans-serif; break-inside: avoid; page-break-inside: avoid;">
-          <p style="text-align: center; font-size: 11px; font-weight: 900; color: ${corInst}; text-transform: uppercase; margin-bottom: 24px; letter-spacing: 0.5px;">COMISSÃO PROCESSANTE DE SINDICÂNCIA E PAD</p>
+          <p style="text-align: center; font-size: ${pxAssCargo}; font-weight: 900; color: ${corInst}; text-transform: uppercase; margin-bottom: 24px; letter-spacing: 0.5px;">COMISSÃO PROCESSANTE DE SINDICÂNCIA E PAD</p>
           <div style="display: flex; justify-content: space-around; text-align: center; gap: 16px;">
             ${redatorMembrosComissao.map(m => `
               <div style="flex: 1; padding: 0 8px;">
                 <div style="width: 140px; height: 1px; background-color: #94a3b8; margin: 0 auto 8px auto;"></div>
-                <p style="font-size: 12px; font-weight: bold; color: #0f172a; margin: 0;">${m.nome}</p>
-                <p style="font-size: 10.5px; color: ${corInst}; font-weight: bold; margin: 2px 0 0 0;">${m.funcao}</p>
-                <p style="font-size: 9.5px; color: #475569; font-style: italic; margin: 2px 0 0 0;">${m.cargoEfetivo}</p>
-                <p style="font-size: 8.5px; color: #64748b; margin: 2px 0 0 0;">Matrícula nº ${m.matricula}</p>
+                <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${m.nome}</p>
+                <p style="font-size: ${pxAssCargo}; color: ${corInst}; font-weight: bold; margin: 2px 0 0 0;">${m.funcao}</p>
+                <p style="font-size: ${pxAssSec}; color: #475569; font-style: italic; margin: 2px 0 0 0;">${m.cargoEfetivo}</p>
+                ${m.matricula?.trim() ? `<p style="font-size: ${pxAssFoot}; color: #64748b; margin: 2px 0 0 0;">Matrícula nº ${m.matricula.trim()}</p>` : ''}
               </div>
             `).join('')}
           </div>
-          <p style="text-align: center; font-size: 9px; color: #64748b; margin-top: 16px;">Prefeitura Municipal de Rio Claro – RJ</p>
+          <p style="text-align: center; font-size: ${pxAssFoot}; color: #64748b; margin-top: 16px;">Prefeitura Municipal de Rio Claro – RJ</p>
         </div>
       `;
     } else {
       assinaturasCapturaHtml = `
         <div id="assinatura-timbrado" style="margin-top: 36px; padding-top: 20px; border-top: 1px solid #cbd5e1; font-family: Arial, sans-serif; break-inside: avoid; page-break-inside: avoid;">
-          <p style="text-align: center; font-size: 11px; font-weight: 900; color: ${corInst}; text-transform: uppercase; margin-bottom: 24px;">${redatorModoAssinatura === 'TAC_CAC' ? 'TERMO DE AJUSTAMENTO DE CONDUTA (CAC / TAC)' : 'ASSINATURAS DO EXPEDIENTE'}</p>
+          <p style="text-align: center; font-size: ${pxAssCargo}; font-weight: 900; color: ${corInst}; text-transform: uppercase; margin-bottom: 24px;">${redatorModoAssinatura === 'TAC_CAC' ? 'TERMO DE AJUSTAMENTO DE CONDUTA (CAC / TAC)' : 'ASSINATURAS DO EXPEDIENTE'}</p>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px 24px; text-align: center;">
             ${redatorMembrosComissao.map(m => `
               <div style="padding: 0 10px;">
                 <div style="width: 160px; height: 1px; background-color: #94a3b8; margin: 0 auto 8px auto;"></div>
-                <p style="font-size: 12px; font-weight: bold; color: #0f172a; margin: 0;">${m.nome}</p>
-                <p style="font-size: 10.5px; color: ${corInst}; font-weight: bold; margin: 2px 0 0 0;">${m.funcao}</p>
-                <p style="font-size: 9.5px; color: #475569; font-style: italic; margin: 2px 0 0 0;">${m.cargoEfetivo}</p>
-                <p style="font-size: 8.5px; color: #64748b; margin: 2px 0 0 0;">Matrícula nº ${m.matricula}</p>
+                <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${m.nome}</p>
+                <p style="font-size: ${pxAssCargo}; color: ${corInst}; font-weight: bold; margin: 2px 0 0 0;">${m.funcao}</p>
+                <p style="font-size: ${pxAssSec}; color: #475569; font-style: italic; margin: 2px 0 0 0;">${m.cargoEfetivo}</p>
+                ${m.matricula?.trim() ? `<p style="font-size: ${pxAssFoot}; color: #64748b; margin: 2px 0 0 0;">Matrícula nº ${m.matricula.trim()}</p>` : ''}
               </div>
             `).join('')}
           </div>
-          <p style="text-align: center; font-size: 9px; color: #64748b; margin-top: 16px;">Prefeitura Municipal de Rio Claro – RJ</p>
+          <p style="text-align: center; font-size: ${pxAssFoot}; color: #64748b; margin-top: 16px;">Prefeitura Municipal de Rio Claro – RJ</p>
         </div>
       `;
     }
@@ -5459,11 +7163,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             style="width: 68px; height: 79px; object-fit: contain; display: block;"
           />
           <div style="font-family: Arial, sans-serif; color: ${corInst};">
-            <div style="font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.7px; line-height: 1.2;">ESTADO DO RIO DE JANEIRO</div>
-            <div style="font-size: 15px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.2px; line-height: 1.2; margin-top: 2px;">PREFEITURA MUNICIPAL DE RIO CLARO</div>
-            <div style="font-size: 11.5px; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${subtituloCabecalho}</div>
-            ${redatorSetorOrigem && redatorSetorOrigem !== subtituloCabecalho ? `<div style="font-size: 10px; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 2px;">${redatorSetorOrigem}</div>` : ''}
-            <div style="font-size: 9.5px; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 3px;">Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68</div>
+            <div style="font-size: ${pxCabEst}; font-weight: bold; text-transform: uppercase; letter-spacing: 0.7px; line-height: 1.2;">ESTADO DO RIO DE JANEIRO</div>
+            <div style="font-size: ${pxCabPref}; font-weight: 900; text-transform: uppercase; letter-spacing: 0.2px; line-height: 1.2; margin-top: 2px;">PREFEITURA MUNICIPAL DE RIO CLARO</div>
+            <div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${subtituloCabecalho}</div>
+            ${redatorSetorOrigem && redatorSetorOrigem !== subtituloCabecalho ? `<div style="font-size: ${pxCabSetor}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 2px;">${redatorSetorOrigem}</div>` : ''}
+            <div style="font-size: ${pxCabEnd}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 3px;">Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68</div>
           </div>
         </div>`
       : `<div id="cabecalho-timbrado" style="display: flex; align-items: center; gap: 18px; padding-bottom: 16px; border-bottom: ${borderBottomCabecalho}; margin-bottom: 24px; break-inside: avoid; page-break-inside: avoid;">
@@ -5475,20 +7179,20 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             style="width: 83px; height: 96px; min-width: 83px; min-height: 96px; max-width: 83px; max-height: 96px; aspect-ratio: 86 / 100; object-fit: contain; flex-shrink: 0; display: block;"
           />
           <div style="font-family: Arial, sans-serif; color: ${corInst};">
-            <div style="font-size: 12px; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.2;">
+            <div style="font-size: ${pxCabEst}; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.2;">
               ESTADO DO RIO DE JANEIRO
             </div>
-            <div style="font-size: 15px; font-weight: 900; text-transform: uppercase; letter-spacing: -0.2px; line-height: 1.2; margin-top: 2px;">
+            <div style="font-size: ${pxCabPref}; font-weight: 900; text-transform: uppercase; letter-spacing: -0.2px; line-height: 1.2; margin-top: 2px;">
               PREFEITURA MUNICIPAL DE RIO CLARO
             </div>
-            <div style="font-size: 10px; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 3px;">
+            <div style="font-size: ${pxCabEnd}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 3px;">
               Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
             </div>
-            <div style="font-size: 11px; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">
+            <div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">
               ${subtituloCabecalho}
             </div>
             ${redatorSetorOrigem && redatorSetorOrigem !== subtituloCabecalho ? `
-              <div style="font-size: 10px; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 2px;">
+              <div style="font-size: ${pxCabSetor}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 2px;">
                 ${redatorSetorOrigem}
               </div>
             ` : ''}
@@ -5500,17 +7204,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
       ${conteudoMeio}
 
-      <div class="sgep-rich-doc" style="font-family: ${redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif'}; font-size: ${redatorTamanhoFonte === '10pt' ? '12px' : redatorTamanhoFonte === '11pt' ? '13px' : '14px'}; line-height: ${lineHeightDoc}; text-align: ${redatorAlinhamento}; margin-bottom: 28px; padding-left: 0;">
+      <div class="sgep-rich-doc" style="font-family: ${redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif'}; font-size: ${pxCorpo}; line-height: ${lineHeightDoc}; text-align: ${redatorAlinhamento}; margin-bottom: 28px; padding-left: 0;">
         ${corpoHTML}
       </div>
 
-      <div style="margin-bottom: 36px; font-family: Arial, sans-serif; font-size: 12px; color: #1e293b;">
+      <div style="margin-bottom: 36px; font-family: Arial, sans-serif; font-size: ${pxFecho}; color: #1e293b;">
         <p style="font-weight: 500;">${redatorFecho}</p>
       </div>
 
       ${assinaturasCapturaHtml}
 
-      ${rodapeDoc ? `<div style="margin-top: 28px; padding-top: 8px; border-top: 1px solid #cbd5e1; text-align: center; font-family: Arial, sans-serif; font-size: 9px; color: #64748b;">${rodapeDoc}</div>` : ''}
+      ${getRodapeElaboracaoTexto() ? `<div style="margin-top: 18px; padding-top: 6px; border-top: 1px solid #e2e8f0; text-align: left; font-family: Arial, sans-serif; font-size: 9px; color: #64748b;">${getRodapeElaboracaoTexto()}</div>` : ''}
+
+      ${rodapeDoc ? `<div style="margin-top: 22px; padding-top: 8px; border-top: 1px solid #cbd5e1; text-align: center; font-family: Arial, sans-serif; font-size: 9px; color: #64748b;">${rodapeDoc}</div>` : ''}
     `;
 
     return container;
@@ -5997,6 +7703,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             acessarProprios: Boolean(servidor.filtroAcessibilidade.acessarProprios)
           }
         : undefined,
+      delegacoesAutoridades: Array.isArray(servidor.delegacoesAutoridades)
+        ? Array.from(new Set(servidor.delegacoesAutoridades.map(d => String(d).trim()).filter(Boolean)))
+        : [],
       ...(novaSenha ? { senha: novaSenha } : {})
     };
 
@@ -6026,7 +7735,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
     // Se o servidor editado for o próprio usuário da sessão ativa, atualiza sua sessão em tempo real
     if (currentUser && currentUser.matricula === mat) {
-      const mergedSession: UsuarioSistema = { ...currentUser, ...updatedUser };
+      const mergedSession: UsuarioSistema = stripSensitiveSessionFields({ ...currentUser, ...updatedUser });
       setCurrentUser(mergedSession);
       localStorage.setItem('sgep_user_session', JSON.stringify(mergedSession));
     }
@@ -6037,7 +7746,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       usuario: currentUser?.nome || 'Admin',
       acao: exists ? 'EDITAR_SERVIDOR' : 'CRIAR_SERVIDOR',
       docId: mat,
-      detalhes: `${exists ? 'Atualização' : 'Cadastro'} do servidor ${updatedUser.nome} (${updatedUser.secretaria}) — Filtro Docs: ${formatAccessibilityFilterLabel(updatedUser)}`
+      detalhes: `${exists ? 'Atualização' : 'Cadastro'} do servidor ${updatedUser.nome} (${updatedUser.secretaria}) — Filtro Docs: ${formatAccessibilityFilterLabel(updatedUser)}${updatedUser.delegacoesAutoridades && updatedUser.delegacoesAutoridades.length > 0 ? ` — Assessoria vinculada a ${updatedUser.delegacoesAutoridades.length} autoridade(s)` : ''}`
     }, ...prev]);
 
     // Sincronização com a nuvem (Google Apps Script Web App)
@@ -6060,6 +7769,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             filtroAcessibilidade: updatedUser.filtroAcessibilidade,
             acessibilidadeDocs: updatedUser.filtroAcessibilidade
               ? JSON.stringify(updatedUser.filtroAcessibilidade)
+              : '',
+            delegacoesAutoridades: updatedUser.delegacoesAutoridades && updatedUser.delegacoesAutoridades.length > 0
+              ? JSON.stringify(updatedUser.delegacoesAutoridades)
               : '',
             senha: novaSenha || undefined,
             usuarioAdmin: currentUser?.nome || 'Admin',
@@ -6266,7 +7978,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
   // Chave composta determinística para identificar uma linha da aba Numeração
   const getNumeracaoRowKey = (n: RegistroNumeracao): string =>
-    `${String(n.dataHora || '').trim()}||${String(n.tipoDocumento || '').trim().toUpperCase()}||${String(n.numero || '').trim()}||${String(n.secretaria || '').trim()}`;
+    n.minutaId
+      ? `MINUTA||${String(n.minutaId).trim()}`
+      : `${String(n.dataHora || '').trim()}||${String(n.tipoDocumento || '').trim().toUpperCase()}||${String(n.numero || '').trim()}||${String(n.secretaria || '').trim()}`;
 
   // Persistência do Quadro Oficial Editável de Cargos e Funções (Anexos I, II e Efetivos)
   const handleSaveFuncoesOficiais = (novaLista: CargoComissionadoOuFG[]) => {
@@ -6925,9 +8639,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             <h2 className="text-base font-black text-slate-800 dark:text-slate-100 tracking-tight mt-0.5">
               PREFEITURA MUNICIPAL DE RIO CLARO
             </h2>
-            <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-1 flex items-center justify-center gap-1.5">
-              <span>Departamento de Recursos Humanos • Gestão Documental</span>
-              <span className="px-1.5 py-0.2 text-[9px] font-extrabold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded">v1.5</span>
+            <p className="text-xs text-emerald-600 dark:text-emerald-400 font-extrabold mt-1 flex items-center justify-center gap-1.5 tracking-wide">
+              <span>{APP_SUBTITLE}</span>
+              <span className="px-1.5 py-0.2 text-[9px] font-extrabold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 rounded">{APP_VERSION}</span>
             </p>
           </div>
 
@@ -7116,7 +8830,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
           <div className="mt-3.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-center">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-md border border-emerald-200 dark:border-emerald-800/60">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" /> Sistema v1.5 Oficial • Autenticação PMRC
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" /> {APP_BRAND_NAME} {APP_VERSION} Oficial • Autenticação PMRC
             </span>
           </div>
 
@@ -7139,7 +8853,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               />
               <span>Tema e Cores</span>
             </button>
-            <span className="text-[10px] text-slate-400 font-medium">PMRC • SGEP-DOCS <span className="text-emerald-500 font-bold ml-1">v1.5</span></span>
+            <span className="text-[10px] text-slate-400 font-medium">PMRC • {APP_BRAND_NAME} <span className="text-emerald-500 font-bold ml-1">{APP_VERSION}</span></span>
           </div>
         </div>
 
@@ -7162,34 +8876,44 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           }}
         />
 
-        {/* Modal: Guia de Orientações & Ajuda ao Servidor */}
-        <GuiaAjudaModal
-          isOpen={isGuiaAjudaOpen}
-          onClose={() => setIsGuiaAjudaOpen(false)}
-          onReiniciarDicas={() => (window as any).reiniciarDicas?.()}
-          isLoggedIn={false}
-        />
+        {/* Modal: Guia de Orientações & Ajuda ao Servidor (Lazy) */}
+        {isGuiaAjudaOpen && (
+          <Suspense fallback={null}>
+            <GuiaAjudaModal
+              isOpen={isGuiaAjudaOpen}
+              onClose={() => setIsGuiaAjudaOpen(false)}
+              onReiniciarDicas={() => (window as any).reiniciarDicas?.()}
+              isLoggedIn={false}
+              initialTab={guiaInitialTab}
+              initialIaQuestion={guiaInitialIaQuestion}
+            />
+          </Suspense>
+        )}
 
-        {/* Modal: Recuperação de Senha Esquecida & Cadastro Inicial de Servidor */}
-        <RecuperarSenhaModal
-          isOpen={isRecuperarSenhaOpen}
-          onClose={() => setIsRecuperarSenhaOpen(false)}
-          initialMatricula={loginMatricula}
-          usuarios={usuarios}
-          secretarias={secretarias}
-          pedidosRecuperacao={pedidosRecuperacao}
-          onCriarPedidoRecuperacao={handleCriarPedidoRecuperacao}
-          onCadastrarServidor={async (novoServidor, senhaInicial) => {
-            return await handleSaveUsuario(novoServidor, senhaInicial);
-          }}
-          onShowToast={showToast}
-          onSuccessCadastro={(matricula) => {
-            setLoginMatricula(matricula);
-            showToast(`Matrícula ${matricula} pronta para login!`);
-          }}
-          funcoesOficiais={funcoesOficiais}
-          cargosEfetivos={cargosEfetivos}
-        />
+        {/* Modal: Recuperação de Senha Esquecida & Cadastro Inicial de Servidor (Lazy) */}
+        {isRecuperarSenhaOpen && (
+          <Suspense fallback={null}>
+            <RecuperarSenhaModal
+              isOpen={isRecuperarSenhaOpen}
+              onClose={() => setIsRecuperarSenhaOpen(false)}
+              initialMatricula={loginMatricula}
+              usuarios={usuarios}
+              secretarias={secretarias}
+              pedidosRecuperacao={pedidosRecuperacao}
+              onCriarPedidoRecuperacao={handleCriarPedidoRecuperacao}
+              onCadastrarServidor={async (novoServidor, senhaInicial) => {
+                return await handleSaveUsuario(novoServidor, senhaInicial);
+              }}
+              onShowToast={showToast}
+              onSuccessCadastro={(matricula) => {
+                setLoginMatricula(matricula);
+                showToast(`Matrícula ${matricula} pronta para login!`);
+              }}
+              funcoesOficiais={funcoesOficiais}
+              cargosEfetivos={cargosEfetivos}
+            />
+          </Suspense>
+        )}
 
         {/* Global Toast para a Tela de Login */}
         {toastMessage && (
@@ -7280,37 +9004,48 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 </div>
               </div>
 
-              {/* Saudação */}
-              <div className="mb-3 text-xs font-semibold text-slate-800">
-                Prezados(as),
-              </div>
+              {/* Saudação / Chamamento Inicial */}
+              {redatorVocativo.trim() ? (
+                <div
+                  onClick={focusVocativoEditor}
+                  title="Clique para editar ou trocar o chamamento inicial"
+                  className="mb-3 font-semibold text-slate-800 cursor-pointer hover:bg-blue-50 hover:text-blue-800 rounded px-1 -mx-1 py-0.5 transition-colors inline-block"
+                  style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'preview') }}
+                >
+                  {redatorVocativo}
+                </div>
+              ) : null}
 
               {/* Corpo do E-mail com Formatação Rica */}
               <div
-                className="sgep-rich-doc leading-relaxed mb-6 font-sans text-slate-800 text-xs"
+                className="sgep-rich-doc mb-6 font-sans text-slate-800"
                 style={{
                   fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                  fontSize: redatorTamanhoFonte === '10pt' ? '11px' : redatorTamanhoFonte === '11pt' ? '12px' : '13px',
+                  fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                  lineHeight: redatorEspacamentoLinhas,
                   textAlign: redatorAlinhamento
                 }}
                 dangerouslySetInnerHTML={{
-                  __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                  __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                 }}
               />
 
               {/* Fecho */}
-              <div className="mb-4 text-xs text-slate-800 font-medium">
+              <div className="mb-4 text-slate-800 font-medium" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
                 {redatorFecho}
               </div>
             </div>
 
             {/* Assinatura de E-mail */}
-            <div className="pt-3 border-t border-slate-200 mt-4 text-[11px] text-slate-700 font-sans space-y-0.5">
-              <div className="font-bold text-slate-900 text-xs">{redatorSignatario}</div>
-              <div className="text-slate-600 italic">{redatorCargo}</div>
-              <div className="text-[#002b82] font-semibold">{redatorSecretaria}</div>
-              <div className="text-slate-500 text-[10px]">Prefeitura Municipal de Rio Claro – RJ</div>
-              <div className="text-slate-400 text-[10px]">Praça Raul de Oliveira Rodrigues, s/nº • (24) 3332-1234 • rioclaro.rj.gov.br</div>
+            <div className="pt-3 border-t border-slate-200 mt-4 text-slate-700 font-sans space-y-0.5">
+              <div className="font-bold text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.assinatura, 'preview') }}>{redatorSignatario}</div>
+              <div className="text-slate-600 italic" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.assinatura - 1.5), 'preview') }}>{redatorCargo}</div>
+              {redatorMatricula.trim() && (
+                <div className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 2.5), 'preview') }}>Matrícula nº {redatorMatricula.trim()}</div>
+              )}
+              <div className="text-[#002b82] font-semibold" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.assinatura - 2), 'preview') }}>{redatorSecretaria}</div>
+              <div className="text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 2.5), 'preview') }}>Prefeitura Municipal de Rio Claro – RJ</div>
+              <div className="text-slate-400" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 3), 'preview') }}>Praça Raul de Oliveira Rodrigues, s/nº • (24) 3332-1234 • rioclaro.rj.gov.br</div>
             </div>
           </div>
         ) : (
@@ -7325,7 +9060,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             }}
           >
             <div>
-              {/* Timbre Municipal Oficial de Rio Claro RJ (adaptável ao Perfil Visual do Setor) */}
+              {/* Timbre Municipal Oficial de Rio Claro RJ (adaptável ao Perfil Visual do Setor e Fontes por Seção) */}
               {activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO' ? (
                 <div
                   className="flex flex-col items-center text-center gap-1.5 pb-3.5 mb-4"
@@ -7345,21 +9080,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="brasao-oficial-img object-contain shrink-0"
                   />
                   <div className="font-sans" style={{ color: activeDocumentStyle.corPrimaria }}>
-                    <div className="font-extrabold text-[11px] tracking-wider uppercase leading-tight">
+                    <div className="font-extrabold tracking-wider uppercase leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 1.5), 'preview') }}>
                       ESTADO DO RIO DE JANEIRO
                     </div>
-                    <div className="font-black text-[13.5px] tracking-tight uppercase leading-tight mt-0.5">
+                    <div className="font-black tracking-tight uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(redatorTipografia.cabecalho + 1, 'preview') }}>
                       PREFEITURA MUNICIPAL DE RIO CLARO
                     </div>
-                    <div className="font-bold text-[11px] uppercase leading-tight mt-0.5">
+                    <div className="font-bold uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.cabecalho - 1), 'preview') }}>
                       {activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria}
                     </div>
                     {redatorSetorOrigem && redatorSetorOrigem !== (activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria) && (
-                      <div className="text-[9.5px] text-slate-600 font-medium leading-tight mt-0.5">
+                      <div className="text-slate-600 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 2.5), 'preview') }}>
                         {redatorSetorOrigem}
                       </div>
                     )}
-                    <div className="text-[9px] text-slate-500 font-medium leading-tight mt-0.5">
+                    <div className="text-slate-500 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(6.5, redatorTipografia.cabecalho - 3), 'preview') }}>
                       Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
                     </div>
                   </div>
@@ -7390,20 +9125,20 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="brasao-oficial-img object-contain shrink-0"
                   />
                   <div className="font-sans" style={{ color: activeDocumentStyle.corPrimaria }}>
-                    <div className="font-extrabold text-[12px] tracking-wide uppercase leading-tight">
+                    <div className="font-extrabold tracking-wide uppercase leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 1), 'preview') }}>
                       ESTADO DO RIO DE JANEIRO
                     </div>
-                    <div className="font-black text-[14px] tracking-tight uppercase leading-tight mt-0.5">
+                    <div className="font-black tracking-tight uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(redatorTipografia.cabecalho + 1.5, 'preview') }}>
                       PREFEITURA MUNICIPAL DE RIO CLARO
                     </div>
-                    <div className="text-[10px] text-slate-600 font-medium leading-tight mt-0.5">
+                    <div className="text-slate-600 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(6.5, redatorTipografia.cabecalho - 2.5), 'preview') }}>
                       Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
                     </div>
-                    <div className="font-bold text-[11px] uppercase leading-tight mt-0.5" style={{ color: activeDocumentStyle.corPrimaria }}>
+                    <div className="font-bold uppercase leading-tight mt-0.5" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.cabecalho - 1), 'preview') }}>
                       {activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria}
                     </div>
                     {redatorSetorOrigem && redatorSetorOrigem !== (activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria) && (
-                      <div className="text-[10px] text-slate-600 font-medium leading-tight">
+                      <div className="text-slate-600 font-medium leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 2.5), 'preview') }}>
                         {redatorSetorOrigem}
                       </div>
                     )}
@@ -7415,10 +9150,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               {getDocumentTypeDefinition(redatorTipo).layout === 'SOLENE' ? (
                 <div>
                   <div className="text-center mb-4 pb-2 border-b border-slate-200">
-                    <h3 className="text-sm font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria }}>
+                    <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'preview') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
-                    <span className="text-[10px] text-slate-500 font-medium">
+                    <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>
                       {redatorTipo === 'DECRETO' || redatorTipo === 'PROJETO_LEI'
                         ? getDocumentTypeDefinition(redatorTipo).subtitle
                         : (redatorTipo === 'TERMO' || redatorTipo === 'CONTRATO'
@@ -7431,14 +9166,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <div
                       className={
                         activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA'
-                          ? 'py-2 px-3 bg-slate-50 border border-slate-200 border-l-4 text-justify italic text-[10px] text-slate-800 leading-snug mb-5 rounded-r'
+                          ? 'py-2 px-3 bg-slate-50 border border-slate-200 border-l-4 text-justify italic text-slate-800 leading-snug mb-5 rounded-r'
                           : activeDocumentStyle.ementaEstilo === 'SIMPLES'
-                            ? 'text-justify italic text-[10px] text-slate-800 leading-snug mb-5'
+                            ? 'text-justify italic text-slate-800 leading-snug mb-5'
                             : activeDocumentStyle.ementaEstilo === 'DIREITA_SEM_BORDA'
-                              ? 'ml-auto w-7/12 text-justify italic text-[10px] text-slate-800 leading-snug mb-5'
-                              : 'ml-auto w-7/12 text-justify italic text-[10px] text-slate-800 leading-snug mb-5 pl-3 border-l-2'
+                              ? 'ml-auto w-7/12 text-justify italic text-slate-800 leading-snug mb-5'
+                              : 'ml-auto w-7/12 text-justify italic text-slate-800 leading-snug mb-5 pl-3 border-l-2'
                       }
                       style={{
+                        fontSize: ptToScreenFontSize(Math.max(8, redatorTipografia.metadados - 1.5), 'preview'),
                         borderLeftColor: activeDocumentStyle.ementaEstilo === 'DIREITA_BORDA' || activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA'
                           ? activeDocumentStyle.corPrimaria
                           : undefined
@@ -7453,23 +9189,23 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '11px' : redatorTamanhoFonte === '11pt' ? '12px' : '13px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
 
-                  <div className="mb-6 font-sans text-xs text-slate-800">
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
                     {redatorFecho && <p className="font-semibold">{redatorFecho}</p>}
-                    <p className="text-[10px] text-slate-500 mt-1">{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'preview') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JUDICIAL' ? (
                 <div>
-                  <div className="flex justify-between items-baseline mb-3 pb-1.5 border-b border-slate-200 font-sans text-[10px] text-slate-500">
+                  <div className="flex justify-between items-baseline mb-3 pb-1.5 border-b border-slate-200 font-sans text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>
                     <span className="font-bold uppercase text-rose-900">{getDocumentoPrefixo(redatorTipo, redatorNumero)}</span>
                     <span>{redatorData}</span>
                   </div>
@@ -7477,28 +9213,28 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '11px' : redatorTamanhoFonte === '11pt' ? '12px' : '13px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-xs text-slate-800">
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
                     <p className="font-semibold">{redatorFecho || 'Termos em que, pede e espera deferimento.'}</p>
-                    <p className="text-[10px] text-slate-500 mt-1">{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'preview') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'NOTIFICACAO' ? (
                 <div>
                   <div className="text-center mb-3 pb-2 border-b-2 border-rose-700/40">
-                    <h3 className="text-sm font-black text-rose-900 tracking-wider uppercase">
+                    <h3 className="font-black text-rose-900 tracking-wider uppercase" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'preview') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
-                    <span className="text-[10px] text-slate-500 font-medium">{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
+                    <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-4 p-2.5 bg-slate-50 border border-slate-200 rounded text-[11px] font-sans space-y-0.5 text-slate-800">
+                  <div className="mb-4 p-2.5 bg-slate-50 border border-slate-200 rounded font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
                     <p><strong>NOTIFICADO(A):</strong> {redatorDestinatario || '[NOME / RAZÃO SOCIAL]'}</p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
@@ -7508,28 +9244,28 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '11px' : redatorTamanhoFonte === '11pt' ? '12px' : '13px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-xs text-slate-800">
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
                     <p className="font-medium">{redatorFecho}</p>
-                    <p className="text-[10px] text-slate-500 mt-1">{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'preview') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JURIDICO' ? (
                 <div>
                   <div className="text-center mb-3 pb-2 border-b border-slate-300">
-                    <h3 className="text-sm font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria }}>
+                    <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'preview') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
-                    <span className="text-[10px] text-slate-500 font-medium">{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
+                    <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-4 pb-2 border-b border-slate-200 font-sans text-[11px] space-y-0.5 text-slate-800">
+                  <div className="mb-4 pb-2 border-b border-slate-200 font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
                     {redatorDestinatario && <p><strong>Interessado / Destino:</strong> {redatorDestinatario}</p>}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
@@ -7538,69 +9274,76 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '11px' : redatorTamanhoFonte === '11pt' ? '12px' : '13px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-xs text-slate-800">
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
                     <p className="font-medium">{redatorFecho}</p>
-                    <p className="text-[10px] text-slate-500 mt-1">{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'preview') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : (
                 <div>
                   {/* Número e Data */}
-                  <div className="flex justify-between items-baseline mb-4 font-sans text-xs">
-                    <strong className="font-black text-xs sm:text-sm" style={{ color: activeDocumentStyle.corPrimaria }}>
+                  <div className="flex justify-between items-baseline mb-4 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
+                    <strong className="font-black" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 0.5, 'preview') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </strong>
-                    <span className="text-slate-700 font-medium text-[10px]">{redatorData}</span>
+                    <span className="text-slate-700 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>{redatorData}</span>
                   </div>
 
                   {/* Destinatário */}
-                  <div className="mb-4 font-sans text-xs">
+                  <div className="mb-4 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
                     <p className="font-bold text-slate-900 leading-tight">
                       {redatorDestinatario ? (redatorDestinatario.startsWith('À') || redatorDestinatario.startsWith('Ao') ? redatorDestinatario : `À ${redatorDestinatario}`) : 'À Secretaria Municipal de Saúde'}
                     </p>
-                    <p className="text-slate-600 text-[10px] font-medium leading-tight mt-0.5">
+                    <p className="text-slate-600 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>
                       Prefeitura Municipal de Rio Claro – RJ
                     </p>
                   </div>
 
                   {/* Assunto */}
-                  <div className="mb-4 font-sans text-xs pb-1.5 border-b border-slate-200">
+                  <div className="mb-4 font-sans pb-1.5 border-b border-slate-200" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
                     <span className="font-bold text-slate-900">Assunto: </span>
                     <span className="font-semibold text-slate-800">{redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
                     {redatorReferenciaDoc && (
-                      <p className="text-[10px] text-slate-500 italic mt-0.5">Ref.: {redatorReferenciaDoc}</p>
+                      <p className="text-slate-500 italic mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>Ref.: {redatorReferenciaDoc}</p>
                     )}
                   </div>
 
-                  {/* Saudação */}
-                  <div className="mb-2 font-sans text-xs font-semibold text-slate-800">
-                    {redatorTipo === 'OFICIO' ? 'Senhor(a) Secretário(a),' : 'Prezados,'}
-                  </div>
+                  {/* Saudação / Chamamento Inicial */}
+                  {redatorVocativo.trim() ? (
+                    <div
+                      onClick={focusVocativoEditor}
+                      title="Clique para editar ou trocar o chamamento inicial"
+                      className="mb-2 font-sans font-semibold text-slate-800 cursor-pointer hover:bg-blue-50 hover:text-blue-800 rounded px-1 -mx-1 py-0.5 transition-colors inline-block"
+                      style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'preview') }}
+                    >
+                      {redatorVocativo}
+                    </div>
+                  ) : null}
 
                   {/* Texto com recuo e formatação oficial */}
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '11px' : redatorTamanhoFonte === '11pt' ? '12px' : '13px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
 
                   {/* Fecho Oficial */}
-                  <div className="mb-6 font-sans text-xs text-slate-800">
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
                     <p>{redatorFecho}</p>
                   </div>
                 </div>
@@ -7652,8 +9395,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             />
             <div>
               <div className="flex items-center gap-1.5 leading-none">
-                <span className="font-bold tracking-tight text-slate-100 text-xs">Banco Mestre Administrativo</span>
-                <span className="bg-emerald-500 text-slate-950 text-[10px] font-black px-1.5 py-0.2 rounded">v1.5 (GAS v14)</span>
+                <span className="font-bold tracking-tight text-slate-100 text-xs">{APP_BRAND_NAME} • {APP_SUBTITLE}</span>
+                <span className="bg-emerald-500 text-slate-950 text-[10px] font-black px-1.5 py-0.2 rounded">{APP_VERSION_COMPACT}</span>
               </div>
               <span className="text-[10px] text-slate-400 font-medium leading-none block mt-0.5">Prefeitura Municipal de Rio Claro – RJ</span>
             </div>
@@ -7802,12 +9545,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         Prefeitura Municipal de Rio Claro – RJ
                       </h1>
                       <span className="hidden md:inline-block px-2 py-0.5 text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded shrink-0">
-                        v1.5 Oficial (GAS v14)
+                        {APP_VERSION_BADGE}
                       </span>
                     </div>
                     <p className="text-[11px] sm:text-xs text-slate-400 flex items-center gap-1.5 flex-wrap">
-                      <span className="truncate">Banco Mestre Administrativo</span>
-                      <span className="px-1.5 py-0.2 text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded">v1.5</span>
+                      <span className="truncate">{APP_BRAND_NAME} • {APP_SUBTITLE}</span>
+                      <span className="px-1.5 py-0.2 text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded">{APP_VERSION}</span>
                       <span className="text-slate-600 hidden xs:inline">•</span>
                       <span className="text-emerald-400 font-mono text-[10px] sm:text-[11px] flex items-center gap-1">
                         <Cloud className="w-3 h-3 inline shrink-0" />
@@ -7817,8 +9560,23 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 </div>
 
-                {/* Bloco Direito: Identificação do Usuário + Utilitários */}
+                {/* Bloco Direito: Busca Global (Ctrl+K) + Identificação do Usuário + Utilitários */}
                 <div className="flex items-center flex-wrap gap-1.5 sm:gap-2 ml-auto shrink-0">
+                  <button
+                    type="button"
+                    id="btn-global-search"
+                    onClick={() => setIsGlobalSearchOpen(true)}
+                    className="flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition-colors border border-slate-700 cursor-pointer"
+                    title="Busca Global Instantânea no Livro, Modelos, Servidores e Guia (Ctrl+K)"
+                    aria-label="Abrir Busca Global Instantânea"
+                  >
+                    <Search className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span className="hidden sm:inline text-xs text-slate-300">Buscar...</span>
+                    <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-300 bg-slate-900/90 border border-slate-600 rounded">
+                      Ctrl+K
+                    </kbd>
+                  </button>
+
                   <div className="flex items-center text-xs font-medium bg-slate-800/80 px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg border border-slate-700/60">
                     <UserCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 mr-1.5 sm:mr-2 shrink-0" />
                     <div className="leading-tight text-left">
@@ -7834,7 +9592,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <button
                     id="btn-guia-ajuda"
                     data-tip="ajuda"
-                    onClick={() => setIsGuiaAjudaOpen(true)}
+                    onClick={() => {
+                      setGuiaInitialTab(undefined);
+                      setGuiaInitialIaQuestion('');
+                      setIsGuiaAjudaOpen(true);
+                    }}
                     className="p-1.5 sm:p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors border border-slate-700 cursor-pointer"
                     title="Ajuda: Guia passo a passo de como usar o sistema"
                     aria-label="Abrir o guia de uso"
@@ -7969,6 +9731,29 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 >
                   <ListOrdered className="w-3.5 h-3.5 shrink-0" />
                   <span>Livro de Numeração ({numeracoesFiltradas.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  id="btn-pasta-chefia"
+                  onClick={() => {
+                    setPastaChefiaInitialTab(undefined);
+                    setIsPastaChefiaOpen(true);
+                  }}
+                  className={`relative hidden md:flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm active:scale-95 cursor-pointer border shrink-0 ${
+                    totalAlertasPastaChefia > 0
+                      ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-300'
+                      : 'bg-slate-800 hover:bg-slate-700 text-amber-200 border-amber-500/30'
+                  }`}
+                  title="Pasta da Chefia & Assessoria: conferir minutas aguardando aprovação, ver devolvidos e acompanhar documentos redigidos em nome da chefia"
+                >
+                  <Briefcase className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pasta da Chefia</span>
+                  {totalAlertasPastaChefia > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-slate-950 text-amber-300 leading-tight">
+                      {totalAlertasPastaChefia}
+                    </span>
+                  )}
                 </button>
 
                 <button
@@ -8109,6 +9894,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   setIsAdminModalOpen(true);
                 }}
                 onAbrirGuia={() => setIsGuiaAjudaOpen(true)}
+                onAbrirLerResponder={() => setIsLerResponderOpen(true)}
                 onAbrirPerfilSenha={() => {
                   setPasswordError('');
                   setProfileNameInput(currentUser.nome || '');
@@ -8119,6 +9905,14 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 }}
                 onResponderDocumento={handleResponderDocumento}
                 onUsarDocumentoComoBase={handleUsarDocumentoComoBase}
+                onEditarDocumentoSalvo={handleEditarDocumentoSalvo}
+                totalMinutasAguardandoChefia={minutasAguardandoChefiaList.length}
+                totalMinutasDevolvidas={minutasDevolvidasList.length}
+                totalDelegadosEnviados={totalDelegadosEnviados}
+                onAbrirPastaChefia={(tab) => {
+                  setPastaChefiaInitialTab(tab);
+                  setIsPastaChefiaOpen(true);
+                }}
                 formatDataHoraExibicao={formatDataHoraExibicao}
               />
             ) : (
@@ -8213,6 +10007,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         setRedatorNumero(inspectedDocFromCombo.numero);
                         setRedatorDestinatario(inspectedDocFromCombo.destinatario || 'Prefeitura Municipal');
                         setRedatorAssunto(inspectedDocFromCombo.assunto || 'Sem Assunto');
+                        if (inspectedDocFromCombo.conteudo) setRedatorTexto(inspectedDocFromCombo.conteudo);
                         setIsRedatorLetterheadOpen(true);
                         showToast(`Documento ${inspectedDocFromCombo.numero} aberto para visualização timbrada e impressão!`);
                       }}
@@ -8222,6 +10017,17 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       <Printer className="w-3 h-3" />
                       <span>Ver Timbrado</span>
                     </button>
+                    {isUsuarioCriadorDocumento(currentUser, inspectedDocFromCombo) && (
+                      <button
+                        type="button"
+                        onClick={() => handleEditarDocumentoSalvo(inspectedDocFromCombo)}
+                        className="px-2.5 py-1 bg-amber-50 dark:bg-amber-950/70 hover:bg-amber-100 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 rounded font-semibold text-[10px] flex items-center space-x-1 cursor-pointer"
+                        title="Editar este documento salvo mantendo a numeração oficial (registrado na Auditoria)"
+                      >
+                        <FilePen className="w-3 h-3" />
+                        <span>Editar</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -9443,6 +11249,17 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 </div>
 
                 <button
+                  type="button"
+                  onClick={() => setIsLerResponderOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 cursor-pointer"
+                  title="Ler documento recebido (despacho, memorando, ofício ou decisão judicial) com Escudo LGPD e gerar resposta"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="hidden xl:inline">Ler &amp; Responder (LGPD)</span>
+                  <span className="xl:hidden">Responder IA</span>
+                </button>
+
+                <button
                   id="btn-toggle-floating-preview"
                   data-tip="previaflutuante"
                   type="button"
@@ -9510,6 +11327,81 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               {/* Form Controls (Col 7 ou Col 12 quando flutuante) */}
               <div className={`${isFloatingPreview ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-4`}>
 
+                {/* Banner de Modo de Edição de Documento Salvo (Exclusivo Criador — Auditoria Obrigatória) */}
+                {editingSavedDoc && redatorNumero && isUsuarioCriadorDocumento(currentUser, editingSavedDoc) && (
+                  <div className="p-3 bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs animate-in fade-in">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <FilePen className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <strong className="text-amber-950 dark:text-amber-100">
+                            Editando documento salvo: {editingSavedDoc.tipoDocumento} Nº {editingSavedDoc.numero}
+                          </strong>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-200/80 dark:bg-amber-900/70 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                            Auditoria Obrigatória
+                          </span>
+                          {Number(editingSavedDoc.totalEdicoes || 0) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-white/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-amber-300/80 dark:border-slate-700">
+                              {editingSavedDoc.totalEdicoes} edição(ões) anterior(es)
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 mt-0.5">
+                          O número oficial será preservado. Após ajustar assunto, destinatário, Processo SEI ou texto, clique em <b>Salvar Edição (Auditoria)</b> para registrar a atualização nos Logs.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSavedDoc(null);
+                        setRedatorNumero('');
+                        setRedatorAssunto('');
+                        setRedatorDestinatario('');
+                        setRedatorReferenciaDoc('');
+                        setRedatorProcessoSei('');
+                        setRedatorTexto('');
+                        showToast('Modo de edição encerrado. Pronto para redigir um novo documento.');
+                      }}
+                      className="px-2.5 py-1.5 bg-white dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-slate-700 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      title="Sair da edição deste documento salvo e iniciar um documento novo"
+                    >
+                      Novo documento
+                    </button>
+                  </div>
+                )}
+
+                {/* Banner de Checklist de Revisão Humana (Minuta gerada por Ler & Responder LGPD) */}
+                {redatorAvisosRevisao && (
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-800 rounded-xl space-y-1.5 text-xs animate-in fade-in">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-bold">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>
+                          Minuta gerada por Ler &amp; Responder ({redatorAvisosRevisao.modo === 'LOCAL_ESTRITO' ? 'Modo 100% Local — Sem Nuvem' : 'Escudo LGPD Ativo'})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setRedatorAvisosRevisao(null)}
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer shrink-0"
+                      >
+                        Dispensar
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                      Revise cuidadosamente trechos marcados com <code>[COMPLETAR: ...]</code>, prazos e destinatário antes de gerar número ou exportar.
+                    </p>
+                    {redatorAvisosRevisao.pontos.length > 0 && (
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-emerald-900 dark:text-emerald-200">
+                        {redatorAvisosRevisao.pontos.map((pt, idx) => (
+                          <li key={idx}>{pt}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
                 {/* Banner de Recuperação de Rascunho Automático */}
                 {pendingRedatorDraft && (
                   <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs animate-in fade-in">
@@ -9564,6 +11456,235 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 )}
                 
+                {/* Banner de Conferência da Chefia ou Devolução para Ajuste (quando uma minuta está aberta no Redator) */}
+                {editingSavedDoc && editingSavedDoc.statusFluxo === 'AGUARDANDO_APROVACAO' && (
+                  <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-700 rounded-xl space-y-2.5 text-xs animate-in fade-in">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <UserCheck className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <strong className="text-amber-950 dark:text-amber-100 block">
+                            Minuta {editingSavedDoc.minutaId || ''} aguardando conferência de {editingSavedDoc.assinadoPor || redatorSignatario}
+                          </strong>
+                          <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 mt-0.5">
+                            Elaborada por <b>{editingSavedDoc.elaboradoPor || editingSavedDoc.servidor}</b> — nenhum número oficial foi consumido ainda.
+                            {editingSavedDoc.notaAssessoria ? ` Nota: "${editingSavedDoc.notaAssessoria}"` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      {(currentUser?.nivel === 'ADMIN' || isUsuarioSignatarioDocumento(currentUser, editingSavedDoc)) && (
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isProcessingApproval}
+                            onClick={() => {
+                              const docAtualizado: RegistroNumeracao = {
+                                ...editingSavedDoc,
+                                tipoDocumento: redatorTipo.toUpperCase(),
+                                assunto: redatorAssunto.trim() || editingSavedDoc.assunto,
+                                destinatario: redatorDestinatario.trim() || editingSavedDoc.destinatario,
+                                conteudo: redatorTexto,
+                                vocativo: redatorVocativo.trim(),
+                                fecho: redatorFecho,
+                                referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+                                processoSei: isValidProcessoSei(redatorProcessoSei) ? redatorProcessoSei.trim().toUpperCase() : editingSavedDoc.processoSei,
+                                assinadoPor: redatorSignatario.trim() || editingSavedDoc.assinadoPor,
+                                assinadoPorCargo: redatorCargo.trim() || editingSavedDoc.assinadoPorCargo,
+                                assinadoPorMatricula: redatorMatricula.trim() || undefined,
+                                secretaria: redatorSecretaria || editingSavedDoc.secretaria,
+                                departamento: redatorSetorOrigem || editingSavedDoc.departamento,
+                                exibirRodapeElaborador: redatorExibirRodapeElaborador,
+                              };
+                              handleAprovarENumerarMinuta(docAtualizado, true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-bold flex items-center gap-1 shadow-xs cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>{isProcessingApproval ? 'Aprovando...' : 'Aprovar e Numerar'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsRedatorDevolucaoOpen(prev => !prev)}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-100 dark:bg-rose-950/70 hover:bg-rose-200 dark:hover:bg-rose-900 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Devolver</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {isRedatorDevolucaoOpen && (
+                      <div className="pt-2 border-t border-amber-300/70 dark:border-amber-800 space-y-2">
+                        <textarea
+                          rows={2}
+                          value={redatorDevolucaoMotivo}
+                          onChange={e => setRedatorDevolucaoMotivo(e.target.value)}
+                          placeholder="Informe o ajuste desejado para a secretária / assessor..."
+                          className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsRedatorDevolucaoOpen(false);
+                              setRedatorDevolucaoMotivo('');
+                            }}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!redatorDevolucaoMotivo.trim()}
+                            onClick={() => handleDevolverMinutaParaAjuste(editingSavedDoc, redatorDevolucaoMotivo)}
+                            className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Confirmar Devolução
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {editingSavedDoc && editingSavedDoc.statusFluxo === 'DEVOLVIDO' && (
+                  <div className="p-3.5 bg-rose-50 dark:bg-rose-950/40 border-2 border-rose-300 dark:border-rose-700 rounded-xl text-xs animate-in fade-in space-y-1">
+                    <div className="flex items-center gap-2 font-bold text-rose-900 dark:text-rose-200">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                      <span>
+                        Minuta devolvida pela chefia ({editingSavedDoc.devolvidoPor || 'Autoridade'}) para ajuste:
+                      </span>
+                    </div>
+                    <p className="text-rose-800 dark:text-rose-200 bg-white/80 dark:bg-slate-900/70 p-2 rounded-lg border border-rose-200 dark:border-rose-800">
+                      “{editingSavedDoc.observacaoChefia || 'Revisar conteúdo antes de reenviar.'}”
+                    </p>
+                    <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                      Faça as correções abaixo e clique em <b>Reenviar p/ Conferência</b> no rodapé (nenhum número oficial foi queimado).
+                    </p>
+                  </div>
+                )}
+
+                {/* Seletor 1-Clique "Elaborando para:" (Assessoria / Secretárias do Prefeito e das Secretarias) */}
+                {currentUser && (
+                  <div className="p-3 bg-gradient-to-r from-indigo-50/80 via-slate-50 to-amber-50/70 dark:from-indigo-950/30 dark:via-slate-900 dark:to-amber-950/20 border border-indigo-200/80 dark:border-indigo-900/60 rounded-xl space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Briefcase className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        <span className="font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider text-[11px]">
+                          Elaborando para:
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 hidden sm:inline">
+                          (Selecione em 1 clique se estiver redigindo para um chefe assinar)
+                        </span>
+                      </div>
+
+                      <select
+                        value={redatorAutoridadeDelegadaId === 'PROPRIO' ? '' : redatorAutoridadeDelegadaId}
+                        onChange={e => {
+                          if (!e.target.value) {
+                            handleSelecionarAutoridadeRedator('PROPRIO');
+                          } else {
+                            handleSelecionarAutoridadeRedator(e.target.value);
+                          }
+                        }}
+                        className="px-2.5 py-1 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-slate-700 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-[230px] cursor-pointer"
+                        title="Escolher qualquer chefia ou autoridade para redigir em nome dela"
+                      >
+                        <option value="">+ Escolher outra autoridade / chefe...</option>
+                        {autoridadesDelegacaoCatalogo.map(aut => (
+                          <option key={aut.id} value={aut.id}>
+                            {aut.vinculada ? '★ ' : ''}{aut.nome} — {aut.cargo}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Chips 1-Clique: Eu Mesmo + Autoridades Vinculadas (+ Prefeito sempre acessível se vinculado) */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelecionarAutoridadeRedator('PROPRIO')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                          !redatorEmNomeDe
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        Eu mesmo ({currentUser.nome.split(' ')[0]})
+                      </button>
+
+                      {autoridadesDelegacaoCatalogo
+                        .filter(a => a.vinculada || a.id === DELEGACAO_PREFEITO_ID)
+                        .slice(0, 6)
+                        .map(aut => {
+                          const isSelected = redatorEmNomeDe && redatorAutoridadeDelegadaId === aut.id;
+                          return (
+                            <button
+                              key={aut.id}
+                              type="button"
+                              onClick={() => handleSelecionarAutoridadeRedator(aut.id)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1 ${
+                                isSelected
+                                  ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-xs'
+                                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-amber-200/80 dark:border-amber-800/70 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                              }`}
+                              title={`Redigir em nome de ${aut.nome} (${aut.cargo}) — ${aut.secretaria}`}
+                            >
+                              <Briefcase className="w-3 h-3 opacity-80" />
+                              <span className="truncate max-w-[180px]">
+                                {aut.id === DELEGACAO_PREFEITO_ID ? 'Prefeito Municipal' : aut.nome.split(' ').slice(0, 2).join(' ')}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+
+                    {/* Detalhamento Elaborador x Signatário + Rodapé de Gabinete + Nota para Chefia */}
+                    {redatorEmNomeDe && (
+                      <div className="pt-2 border-t border-indigo-200/70 dark:border-indigo-900/60 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300">
+                            <span>
+                              <b className="text-indigo-700 dark:text-indigo-300">Elaborador:</b>{' '}
+                              {currentUser.nome} (Mat. {currentUser.matricula})
+                            </span>
+                            <span className="text-slate-400">→</span>
+                            <span>
+                              <b className="text-amber-800 dark:text-amber-300">Signatário:</b>{' '}
+                              {redatorSignatario || 'Chefia'}
+                              {redatorCargo ? ` (${redatorCargo})` : ''}
+                            </span>
+                          </div>
+
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                            <input
+                              type="checkbox"
+                              checked={redatorExibirRodapeElaborador}
+                              onChange={e => setRedatorExibirRodapeElaborador(e.target.checked)}
+                              className="rounded text-indigo-600 focus:ring-indigo-500 w-3.5 h-3.5"
+                            />
+                            <span>Rodapé discreto ({formatIniciaisElaborador(currentUser.nome, currentUser.matricula)})</span>
+                          </label>
+                        </div>
+
+                        {(!redatorNumero || isMinutaPendenteOuDevolvida(editingSavedDoc)) && (
+                          <div className="flex items-center gap-2">
+                            <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <input
+                              type="text"
+                              value={redatorNotaAssessoria}
+                              onChange={e => setRedatorNotaAssessoria(e.target.value)}
+                              placeholder="Nota opcional para a chefia ao enviar minuta p/ conferência (ex.: Urgente, prazo vence sexta)..."
+                              className="flex-1 px-2.5 py-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Tipo de Documento & Numeração Automática Header Card */}
                 <div className="p-4 bg-gradient-to-br from-slate-50 to-emerald-50/40 dark:from-slate-800/60 dark:to-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/60 rounded-xl space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -9652,9 +11773,18 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               <button
                                 key={def.code}
                                 type="button"
+                                disabled={Boolean(editingSavedDoc && redatorNumero && !isActive)}
                                 onClick={() => handleSelecionarTipoRedator(def.code)}
-                                title={`${def.label} — ${def.description}`}
-                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 cursor-pointer ${isActive ? activeClasses : idleClasses}`}
+                                title={
+                                  editingSavedDoc && redatorNumero && !isActive
+                                    ? 'Tipo bloqueado durante edição de documento salvo para preservar o número oficial'
+                                    : `${def.label} — ${def.description}`
+                                }
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 ${
+                                  editingSavedDoc && redatorNumero && !isActive
+                                    ? 'opacity-40 cursor-not-allowed'
+                                    : 'cursor-pointer'
+                                } ${isActive ? activeClasses : idleClasses}`}
                               >
                                 {def.code === 'EMAIL' && <Mail className="w-3.5 h-3.5" />}
                                 {(def.code === 'DECRETO' || def.code === 'PROJETO_LEI') && <Landmark className="w-3.5 h-3.5" />}
@@ -9694,6 +11824,23 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 text-white font-mono text-sm font-bold shadow-xs">
                             <CheckCircle2 className="w-4 h-4" />
                             <span>{redatorTipo} Nº {redatorNumero}</span>
+                          </div>
+                        ) : redatorModoSei ? (
+                          <div className="flex flex-col sm:items-end gap-1.5 mt-1">
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-100 dark:bg-indigo-950/70 border border-indigo-300 dark:border-indigo-700 text-indigo-900 dark:text-indigo-200 text-[11px] font-bold">
+                              <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                              <span>Numeração delegada ao SEI-RJ</span>
+                            </div>
+                            <span className="text-[10px] text-indigo-700 dark:text-indigo-300 max-w-[260px]">
+                              Sem consumo de número local — o SEI-RJ gera o número oficial e a assinatura eletrônica.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleRedatorModoSei(false)}
+                              className="text-[10px] font-semibold text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 underline cursor-pointer"
+                            >
+                              Precisa numerar localmente no Livro? Desativar Modo SEI
+                            </button>
                           </div>
                         ) : (
                           <div className="flex flex-col sm:items-end gap-1.5 mt-1">
@@ -10059,6 +12206,127 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 )}
 
+                {/* Integração SEI-RJ: Modo Minuta Pré-SEI + Campo Nº Processo SEI-RJ */}
+                {redatorTipo !== 'EMAIL' && (() => {
+                  const seiMap = getSeiDocumentMapping(redatorTipo);
+                  const seiValido = isValidProcessoSei(redatorProcessoSei);
+                  return (
+                    <div
+                      className={`p-3 rounded-xl border transition-colors space-y-2.5 ${
+                        redatorModoSei
+                          ? 'bg-indigo-50/90 dark:bg-indigo-950/35 border-indigo-300 dark:border-indigo-700/80'
+                          : 'bg-slate-50/80 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/70'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                          <input
+                            id="chk-redator-modo-sei"
+                            type="checkbox"
+                            checked={redatorModoSei}
+                            onChange={e => toggleRedatorModoSei(e.target.checked)}
+                            className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                          />
+                          <span className="text-xs font-extrabold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
+                            <Globe className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                            <span>Modo SEI-RJ (Minuta p/ SEI — Rio Claro)</span>
+                          </span>
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              seiApiStatus?.apiConfigurada
+                                ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                                : 'bg-indigo-100/80 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                            }`}
+                          >
+                            {seiApiStatus?.apiConfigurada ? 'Fase 2 · API SEI Conectada' : 'Fase 1 · HTML Limpo SEI-RJ'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCopiarParaSei}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-2xs cursor-pointer transition-colors"
+                            title="Copia HTML limpo pronto para Ctrl+V no Editor Interno do SEI-RJ"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Copiar p/ SEI-RJ</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {(redatorModoSei || !!redatorProcessoSei || redatorModoAvancado) && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
+                              <span>Nº Processo SEI-RJ (Opcional):</span>
+                              {redatorProcessoSei.trim() && (
+                                <span
+                                  className={`text-[10px] font-bold ${
+                                    seiValido
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-amber-600 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {seiValido ? '✓ Padrão SEI-RJ válido' : 'Formato: SEI-000000/000000/2026'}
+                                </span>
+                              )}
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={redatorProcessoSei}
+                                onChange={e => setRedatorProcessoSei(e.target.value.toUpperCase())}
+                                onBlur={e => {
+                                  if (e.target.value.trim()) {
+                                    setRedatorProcessoSei(formatProcessoSeiInput(e.target.value));
+                                  }
+                                }}
+                                placeholder="SEI-150001/000123/2026"
+                                className={`flex-1 px-3 py-1.5 bg-white dark:bg-slate-800 border rounded-lg text-xs font-mono focus:outline-none focus:ring-2 ${
+                                  redatorProcessoSei.trim() && seiValido
+                                    ? 'border-emerald-400 dark:border-emerald-700 focus:ring-emerald-500'
+                                    : 'border-indigo-200 dark:border-indigo-800 focus:ring-indigo-500'
+                                }`}
+                              />
+                              {redatorProcessoSei.trim() && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(redatorProcessoSei.trim());
+                                    showToast(`Processo ${redatorProcessoSei.trim()} copiado!`);
+                                  }}
+                                  className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs cursor-pointer"
+                                  title="Copiar número do processo SEI-RJ"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="p-2 rounded-lg bg-white/80 dark:bg-slate-900/60 border border-indigo-200/70 dark:border-indigo-800/60 text-[11px] leading-snug">
+                            <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                              <span className="font-bold text-indigo-900 dark:text-indigo-200">
+                                Série SEI-RJ: {seiMap.serieSei}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase ${
+                                  seiMap.modoRecomendado === 'INTERNO'
+                                    ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
+                                }`}
+                              >
+                                {seiMap.modoRecomendado === 'INTERNO' ? 'Documento Interno' : 'Documento Externo (PDF)'}
+                              </span>
+                            </div>
+                            <p className="text-slate-600 dark:text-slate-400">{seiMap.orientacao}</p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* Referência a Documento Anterior do Livro de Numeração (Visível no Modo Avançado ou quando já preenchido) */}
                 {redatorTipo !== 'EMAIL' && (redatorModoAvancado || !!redatorReferenciaDoc) && (
                   <div>
@@ -10392,6 +12660,88 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 </div>
 
+                {/* Chamamento Inicial (Vocativo) — Visível para Memorando, Ofício, Despacho, Circular, E-mail e demais documentos padrão */}
+                {isTipoComVocativo(redatorTipo) && (
+                  <div className="space-y-1.5 bg-slate-50/90 dark:bg-slate-800/40 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <label
+                        htmlFor="input-redator-vocativo"
+                        className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5"
+                      >
+                        <UserCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>Chamamento Inicial (Vocativo):</span>
+                      </label>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Escolha uma opção oficial, personalize ou oculte
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <div className="sm:col-span-6">
+                        <select
+                          aria-label="Selecionar chamamento inicial oficial"
+                          value={
+                            !redatorVocativo.trim()
+                              ? VOCATIVO_OCULTAR_VALOR
+                              : VOCATIVO_ALL_PRESET_VALUES.includes(redatorVocativo)
+                                ? redatorVocativo
+                                : VOCATIVO_PERSONALIZADO_VALOR
+                          }
+                          onChange={e => {
+                            const val = e.target.value;
+                            if (val === VOCATIVO_OCULTAR_VALOR) {
+                              setRedatorVocativo('');
+                            } else if (val === VOCATIVO_PERSONALIZADO_VALOR) {
+                              redatorVocativoInputRef.current?.focus();
+                            } else {
+                              setRedatorVocativo(val);
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-blue-500 shadow-2xs"
+                        >
+                          {VOCATIVO_PRESET_GROUPS.map(group => (
+                            <optgroup key={group.grupo} label={group.grupo}>
+                              {group.opcoes.map(opt => (
+                                <option key={opt.valor} value={opt.valor}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                          {redatorVocativo.trim() && !VOCATIVO_ALL_PRESET_VALUES.includes(redatorVocativo) && (
+                            <option value={VOCATIVO_PERSONALIZADO_VALOR}>
+                              Personalizado: {redatorVocativo}
+                            </option>
+                          )}
+                          <option value={VOCATIVO_OCULTAR_VALOR}>
+                            (Sem chamamento inicial — ocultar no documento)
+                          </option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-6 relative flex items-center">
+                        <input
+                          id="input-redator-vocativo"
+                          ref={redatorVocativoInputRef}
+                          type="text"
+                          value={redatorVocativo}
+                          onChange={e => setRedatorVocativo(e.target.value)}
+                          placeholder="Ou digite um chamamento personalizado (vazio = ocultar)"
+                          className="w-full pl-3 pr-8 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 shadow-2xs"
+                        />
+                        {redatorVocativo.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => setRedatorVocativo('')}
+                            title="Limpar e ocultar chamamento inicial"
+                            className="absolute right-1.5 p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 rounded cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Editor do Texto / Corpo com Assistente de IA Gemini */}
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -10629,18 +12979,54 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           </select>
                         </div>
 
-                        {/* Seletor de Tamanho da Fonte */}
+                        {/* Seletor de Tamanho da Fonte Base + Personalização de Fontes por Item */}
                         <div className="flex items-center gap-1 bg-white dark:bg-slate-900 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700">
                           <span className="text-[10px] font-bold text-slate-400">Tam:</span>
                           <select
                             value={redatorTamanhoFonte}
-                            onChange={e => setRedatorTamanhoFonte(e.target.value as any)}
+                            onChange={e => setRedatorTamanhoFonte(e.target.value as TamanhoFonteEstilo)}
                             className="bg-transparent text-[11px] font-semibold text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer"
-                            title="Tamanho base da fonte"
+                            title="Tamanho base da fonte do corpo do texto"
                           >
-                            <option value="12pt">12 pt (Padrão)</option>
-                            <option value="11pt">11 pt (Intermediário)</option>
+                            <option value="9pt">9 pt (Compacto)</option>
                             <option value="10pt">10 pt (Citações / Ementas)</option>
+                            <option value="11pt">11 pt (Intermediário)</option>
+                            <option value="12pt">12 pt (Padrão PMRC)</option>
+                            <option value="13pt">13 pt (Ampliado)</option>
+                            <option value="14pt">14 pt (Destaque / Leitura)</option>
+                          </select>
+                        </div>
+
+                        <button
+                          type="button"
+                          id="btn-redator-fontes-secoes"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => setIsPainelFontesSecoesAberto(prev => !prev)}
+                          className={`px-2 py-1 rounded-md border text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                            isPainelFontesSecoesAberto
+                              ? 'bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 border-indigo-300 dark:border-indigo-700'
+                              : 'bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                          }`}
+                          title="Aplicar tamanho de fonte a todos os itens e personalizar Cabeçalho, Metadados, Vocativo, Fecho e Assinatura"
+                        >
+                          <span className="font-serif text-xs leading-none">Aa</span>
+                          <span className="hidden sm:inline">Itens</span>
+                        </button>
+
+                        {/* Espaçamento entre Linhas */}
+                        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700">
+                          <span className="text-[10px] font-bold text-slate-400" title="Espaçamento entre linhas">Entrel:</span>
+                          <select
+                            value={String(redatorEspacamentoLinhas)}
+                            onChange={e => handleAlterarEspacamentoLinhas(parseFloat(e.target.value))}
+                            className="bg-transparent text-[11px] font-semibold text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer"
+                            title="Espaçamento entre linhas do documento (1,0 a 2,0)"
+                          >
+                            {LINE_SPACING_OPTIONS.map(opt => (
+                              <option key={opt.value} value={String(opt.value)}>
+                                {opt.label}{opt.value === 1.5 ? ' ★' : ''}
+                              </option>
+                            ))}
                           </select>
                         </div>
 
@@ -10715,6 +13101,86 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       >
                         <Highlighter className="w-3.5 h-3.5" />
                       </button>
+                      {redatorModoAvancado && (
+                        <>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => aplicarFormatacaoSelecao('<sup>', '</sup>', '2')}
+                            className={`rounded text-[11px] font-bold w-7 h-7 flex items-center justify-center transition-colors cursor-pointer ${
+                              redatorFormatosAtivos.sup
+                                ? 'bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 ring-1 ring-blue-300 dark:ring-blue-700'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
+                            }`}
+                            title="Sobrescrito (ex.: m², 1º, nota¹)"
+                          >
+                            x<sup className="text-[8px] ml-0.5">2</sup>
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => aplicarFormatacaoSelecao('<sub>', '</sub>', '2')}
+                            className={`rounded text-[11px] font-bold w-7 h-7 flex items-center justify-center transition-colors cursor-pointer ${
+                              redatorFormatosAtivos.sub
+                                ? 'bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 ring-1 ring-blue-300 dark:ring-blue-700'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
+                            }`}
+                            title="Subscrito (ex.: H₂O, CO₂)"
+                          >
+                            x<sub className="text-[8px] ml-0.5">2</sub>
+                          </button>
+
+                          {/* Conversor de Caixa (MAIÚSCULAS / minúsculas / Frase / Título) */}
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setIsMenuCaixaAberto(prev => !prev)}
+                              className={`px-1.5 h-7 rounded text-[11px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer ${
+                                isMenuCaixaAberto
+                                  ? 'bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 ring-1 ring-indigo-300 dark:ring-indigo-700'
+                                  : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
+                              }`}
+                              title="Converter Maiúsculas / Minúsculas do trecho selecionado (ou parágrafo atual)"
+                            >
+                              <span>Aa</span>
+                              <span className="text-[8px] opacity-70">▾</span>
+                            </button>
+                            {isMenuCaixaAberto && (
+                              <div className="absolute left-0 top-8 z-40 w-48 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl py-1 text-xs">
+                                <div className="px-2.5 py-1 text-[10px] font-bold uppercase text-slate-400 border-b border-slate-100 dark:border-slate-800">
+                                  Converter Caixa (Seleção / Parág.)
+                                </div>
+                                {([
+                                  { mode: 'upper' as TextCaseMode, label: 'TUDO EM MAIÚSCULAS', sample: 'ABC' },
+                                  { mode: 'lower' as TextCaseMode, label: 'tudo em minúsculas', sample: 'abc' },
+                                  { mode: 'sentence' as TextCaseMode, label: 'Primeira letra da frase', sample: 'Abc.' },
+                                  { mode: 'title' as TextCaseMode, label: 'Iniciais Maiúsculas (PT-BR)', sample: 'Abc de Xyz' },
+                                ]).map(opt => (
+                                  <button
+                                    key={opt.mode}
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => {
+                                      const ok = redatorRichEditorRef.current?.transformCase(opt.mode);
+                                      setIsMenuCaixaAberto(false);
+                                      if (ok) {
+                                        showToast(`Conversão "${opt.label}" aplicada!`);
+                                      } else {
+                                        showToast('Selecione um trecho ou clique em um parágrafo para converter a caixa.');
+                                      }
+                                    }}
+                                    className="w-full px-2.5 py-1.5 text-left hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2 cursor-pointer"
+                                  >
+                                    <span className="font-medium text-[11px]">{opt.label}</span>
+                                    <span className="text-[9px] font-mono text-slate-400">{opt.sample}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     <div className="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-0.5"></div>
@@ -10754,7 +13220,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                     {redatorModoAvancado && (
                       <>
-                        {/* Ferramentas de Tabulação & Régua de Parágrafo */}
+                        {/* Ferramentas de Tabulação, Régua, Parágrafo Individual, Margens e Caracteres Não Imprimíveis */}
                         <div className="flex items-center bg-white dark:bg-slate-900 rounded-md border border-slate-200 dark:border-slate-700 p-0.5 space-x-0.5">
                           <button
                             type="button"
@@ -10763,7 +13229,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => handleTabularTexto('diminuir')}
                             className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-xs w-7 h-7 flex items-center justify-center transition-colors cursor-pointer text-slate-700 dark:text-slate-300"
-                            title="Diminuir Recuo / Desfazer Tabulação (Shift+Tab)"
+                            title={redatorEscopoParagrafo === 'paragrafo' ? 'Diminuir tabulação do parágrafo atual (Shift+Tab)' : 'Diminuir Recuo / Desfazer Tabulação (Shift+Tab)'}
                           >
                             <Outdent className="w-3.5 h-3.5" />
                           </button>
@@ -10774,7 +13240,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => handleTabularTexto('aumentar')}
                             className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-xs w-7 h-7 flex items-center justify-center transition-colors cursor-pointer text-slate-700 dark:text-slate-300"
-                            title="Aumentar Recuo / Tabular Texto (Tab)"
+                            title={redatorEscopoParagrafo === 'paragrafo' ? 'Avançar tabulação do parágrafo atual em +1,25 cm (Tab)' : 'Aumentar Recuo / Tabular Texto (Tab)'}
                           >
                             <Indent className="w-3.5 h-3.5" />
                           </button>
@@ -10795,6 +13261,26 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           </button>
                           <button
                             type="button"
+                            id="btn-redator-paragrafo-individual"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setIsPainelParagrafoAberto(prev => !prev)}
+                            className={`px-1.5 h-7 rounded text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                              isPainelParagrafoAberto
+                                ? 'bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 ring-1 ring-indigo-300 dark:ring-indigo-700'
+                                : redatorParagrafoAtivo?.hasCustom
+                                ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                            title="Personalizar individualmente o parágrafo atual (recuos, tabulações, alinhamento e entrelinhas)"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
+                            <span className="hidden xl:inline">Parág.</span>
+                            {redatorParagrafoAtivo?.hasCustom && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
                             id="btn-redator-toggle-margens"
                             data-tip="margensdoc"
                             onMouseDown={(e) => e.preventDefault()}
@@ -10807,6 +13293,143 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             title={isPainelMargensAberto ? 'Ocultar Painel de Margens' : 'Exibir Controle de Margens da Página (Esq, Dir, Sup, Inf)'}
                           >
                             <Sliders className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            id="btn-redator-pincel-paragrafo"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              if (redatorEditorModo !== 'visual') {
+                                setRedatorEditorModo('visual');
+                                showToast('Alternado para Modo Visual para usar o Pincel de Parágrafo.');
+                                return;
+                              }
+                              if (pincelParagrafoEstilo) {
+                                redatorRichEditorRef.current?.updateActiveParagraph(pincelParagrafoEstilo, true);
+                                setPincelParagrafoEstilo(null);
+                                showToast('Estilo do parágrafo aplicado com sucesso!');
+                              } else {
+                                const copied: ParagraphOverride = { ...(redatorParagrafoAtivo?.override || {}) };
+                                setPincelParagrafoEstilo(copied);
+                                showToast('Pincel ativo! Clique no parágrafo de destino e clique novamente no Pincel para aplicar.');
+                              }
+                            }}
+                            onContextMenu={(e) => {
+                              if (pincelParagrafoEstilo) {
+                                e.preventDefault();
+                                setPincelParagrafoEstilo(null);
+                                showToast('Pincel de formatação cancelado.');
+                              }
+                            }}
+                            className={`px-1.5 h-7 rounded text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                              pincelParagrafoEstilo
+                                ? 'bg-amber-500 text-white shadow-xs ring-1 ring-amber-400 animate-pulse'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                            title={
+                              pincelParagrafoEstilo
+                                ? 'Pincel carregado! Posicione o cursor no parágrafo de destino e clique para colar o estilo (botão direito cancela).'
+                                : 'Pincel de Formatação: copia recuos, tabulação, alinhamento e entrelinhas do parágrafo atual'
+                            }
+                          >
+                            <Paintbrush className="w-3.5 h-3.5" />
+                            {pincelParagrafoEstilo && <span className="hidden xl:inline text-[10px]">Aplicar</span>}
+                          </button>
+                          <button
+                            type="button"
+                            id="btn-redator-caracteres-ocultos"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setRedatorMostrarCaracteresOcultos(prev => !prev)}
+                            className={`w-7 h-7 rounded text-sm font-serif font-bold flex items-center justify-center transition-colors cursor-pointer ${
+                              redatorMostrarCaracteresOcultos
+                                ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-500'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                            title={
+                              redatorMostrarCaracteresOcultos
+                                ? 'Ocultar caracteres não imprimíveis (¶, espaços e tabulações)'
+                                : 'Exibir caracteres não imprimíveis (¶ parágrafos, · espaços, ·· espaços duplos, → recuos/tabulações)'
+                            }
+                          >
+                            ¶
+                          </button>
+                        </div>
+
+                        <div className="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-0.5"></div>
+
+                        {/* Inserir Tabela Oficial, Símbolos Jurídicos/Data e Localizar & Substituir */}
+                        <div className="flex items-center bg-white dark:bg-slate-900 rounded-md border border-slate-200 dark:border-slate-700 p-0.5 space-x-0.5">
+                          <button
+                            type="button"
+                            id="btn-redator-tabela"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setIsPainelTabelaAberto(prev => {
+                                const next = !prev;
+                                if (next) {
+                                  setIsPainelSimbolosAberto(false);
+                                  setIsPainelBuscarAberto(false);
+                                }
+                                return next;
+                              });
+                            }}
+                            className={`px-1.5 h-7 rounded text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                              isPainelTabelaAberto
+                                ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-200 ring-1 ring-emerald-300 dark:ring-emerald-700'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                            title="Inserir Tabela Oficial (planilhas, relações de servidores, cronogramas ou grade personalizada)"
+                          >
+                            <Table className="w-3.5 h-3.5" />
+                            <span className="hidden xl:inline">Tabela</span>
+                          </button>
+                          <button
+                            type="button"
+                            id="btn-redator-simbolos"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setIsPainelSimbolosAberto(prev => {
+                                const next = !prev;
+                                if (next) {
+                                  setIsPainelTabelaAberto(false);
+                                  setIsPainelBuscarAberto(false);
+                                }
+                                return next;
+                              });
+                            }}
+                            className={`px-1.5 h-7 rounded text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                              isPainelSimbolosAberto
+                                ? 'bg-violet-100 dark:bg-violet-900/60 text-violet-700 dark:text-violet-200 ring-1 ring-violet-300 dark:ring-violet-700'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                            title="Inserir Símbolos Jurídicos/Oficiais (§, º, ª, Art., —) e Data por Extenso"
+                          >
+                            <span className="font-serif text-sm leading-none">§</span>
+                            <span className="hidden xl:inline">Símbolos</span>
+                          </button>
+                          <button
+                            type="button"
+                            id="btn-redator-buscar-substituir"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setIsPainelBuscarAberto(prev => {
+                                const next = !prev;
+                                if (next) {
+                                  setIsPainelTabelaAberto(false);
+                                  setIsPainelSimbolosAberto(false);
+                                }
+                                return next;
+                              });
+                            }}
+                            className={`px-1.5 h-7 rounded text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                              isPainelBuscarAberto
+                                ? 'bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-200 ring-1 ring-sky-300 dark:ring-sky-700'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                            title="Localizar e Substituir palavras no texto (Ctrl+H)"
+                          >
+                            <Search className="w-3.5 h-3.5" />
+                            <span className="hidden xl:inline">Buscar</span>
                           </button>
                         </div>
 
@@ -10942,6 +13565,705 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       </button>
                     </div>
                   </div>
+
+                  {/* PAINEL LOCALIZAR E SUBSTITUIR (Ctrl+H) */}
+                  {redatorModoAvancado && isPainelBuscarAberto && (() => {
+                    const totalEncontrado = buscaTermo
+                      ? countFindMatches(redatorTexto, buscaTermo, buscaCaseSensitive, buscaPalavraInteira)
+                      : 0;
+                    const executarSubstituicao = (replaceAll: boolean) => {
+                      if (!buscaTermo) return;
+                      const res = replaceMatchesInMarkup(redatorTexto, buscaTermo, substituirTermo, {
+                        caseSensitive: buscaCaseSensitive,
+                        wholeWord: buscaPalavraInteira,
+                        replaceAll,
+                      });
+                      if (res.count > 0) {
+                        salvarHistorico(res.text);
+                        showToast(
+                          replaceAll
+                            ? `${res.count} ocorrência(s) substituída(s) com sucesso!`
+                            : 'Próxima ocorrência substituída!'
+                        );
+                      } else {
+                        showToast('Nenhuma ocorrência encontrada para substituir.');
+                      }
+                    };
+                    return (
+                      <div className="bg-sky-50/85 dark:bg-sky-950/40 border-x border-b border-sky-200 dark:border-sky-900/60 p-2.5 text-xs space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex items-center gap-1.5 text-sky-800 dark:text-sky-200 font-bold shrink-0">
+                            <Search className="w-3.5 h-3.5" />
+                            <span>Localizar & Substituir</span>
+                          </div>
+                          <div className="flex-1 min-w-[160px] flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 rounded-md px-2 py-1">
+                            <input
+                              type="text"
+                              value={buscaTermo}
+                              onChange={e => setBuscaTermo(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  executarSubstituicao(false);
+                                }
+                              }}
+                              placeholder="Localizar termo..."
+                              className="w-full bg-transparent text-xs text-slate-800 dark:text-slate-100 focus:outline-hidden"
+                            />
+                            {buscaTermo && (
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold shrink-0 ${
+                                totalEncontrado > 0
+                                  ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-200'
+                                  : 'bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-200'
+                              }`}>
+                                {totalEncontrado}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex-1 min-w-[160px] flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 rounded-md px-2 py-1">
+                            <input
+                              type="text"
+                              value={substituirTermo}
+                              onChange={e => setSubstituirTermo(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  executarSubstituicao(false);
+                                }
+                              }}
+                              placeholder="Substituir por..."
+                              className="w-full bg-transparent text-xs text-slate-800 dark:text-slate-100 focus:outline-hidden"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => setBuscaCaseSensitive(prev => !prev)}
+                              className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                                buscaCaseSensitive
+                                  ? 'bg-sky-600 text-white border-sky-600'
+                                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                              }`}
+                              title="Diferenciar maiúsculas de minúsculas"
+                            >
+                              Aa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBuscaPalavraInteira(prev => !prev)}
+                              className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                                buscaPalavraInteira
+                                  ? 'bg-sky-600 text-white border-sky-600'
+                                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                              }`}
+                              title="Coincidir apenas palavra inteira"
+                            >
+                              Palavra
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!buscaTermo || totalEncontrado === 0}
+                              onClick={() => executarSubstituicao(false)}
+                              className="px-2.5 py-1 rounded bg-white dark:bg-slate-800 hover:bg-sky-100 dark:hover:bg-sky-900/50 disabled:opacity-40 text-sky-800 dark:text-sky-200 border border-sky-300 dark:border-sky-700 text-[11px] font-bold cursor-pointer"
+                            >
+                              Substituir 1ª
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!buscaTermo || totalEncontrado === 0}
+                              onClick={() => executarSubstituicao(true)}
+                              className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Substituir Tudo
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setIsPainelBuscarAberto(false)}
+                              className="p-1 rounded hover:bg-sky-100 dark:hover:bg-sky-900/60 text-slate-500 cursor-pointer"
+                              title="Fechar Localizar e Substituir"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* PAINEL CONSTRUTOR DE TABELAS OFICIAIS */}
+                  {redatorModoAvancado && isPainelTabelaAberto && (
+                    <div className="bg-emerald-50/80 dark:bg-emerald-950/35 border-x border-b border-emerald-200 dark:border-emerald-900/60 p-3 text-xs space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Table className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            Inserir Tabela Oficial (compatível com Prévia, PDF, Word e SEI-RJ):
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setIsPainelTabelaAberto(false)}
+                          className="p-0.5 rounded hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-slate-500 cursor-pointer"
+                          title="Fechar construtor de tabela"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center">
+                        <div className="lg:col-span-5 bg-white dark:bg-slate-900 p-2 rounded-lg border border-emerald-200/80 dark:border-emerald-900/60 flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] font-bold uppercase text-slate-500">Grade Livre:</span>
+                          <label className="inline-flex items-center gap-1 text-[11px] font-semibold">
+                            <span>Colunas:</span>
+                            <select
+                              value={tabelaCols}
+                              onChange={e => setTabelaCols(Number(e.target.value))}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                            >
+                              {[2, 3, 4, 5, 6].map(n => <option key={`tc-${n}`} value={n}>{n}</option>)}
+                            </select>
+                          </label>
+                          <label className="inline-flex items-center gap-1 text-[11px] font-semibold">
+                            <span>Linhas:</span>
+                            <select
+                              value={tabelaLinhas}
+                              onChange={e => setTabelaLinhas(Number(e.target.value))}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                            >
+                              {[1, 2, 3, 4, 5, 6, 8, 10].map(n => <option key={`tr-${n}`} value={n}>{n}</option>)}
+                            </select>
+                          </label>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              redatorRichEditorRef.current?.insertTable(buildMarkdownTable(tabelaCols, tabelaLinhas));
+                              setIsPainelTabelaAberto(false);
+                              showToast(`Tabela ${tabelaCols}×${tabelaLinhas} inserida! Use Tab para navegar entre células.`);
+                            }}
+                            className="ml-auto px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
+                          >
+                            Inserir {tabelaCols}×{tabelaLinhas}
+                          </button>
+                        </div>
+
+                        <div className="lg:col-span-7 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase text-slate-500 mr-0.5">Modelos Prontos:</span>
+                          {OFFICIAL_TABLE_PRESETS.map(preset => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                redatorRichEditorRef.current?.insertTable(preset.markdown);
+                                setIsPainelTabelaAberto(false);
+                                showToast(`Tabela "${preset.label}" inserida!`);
+                              }}
+                              className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 transition-colors cursor-pointer"
+                              title={preset.desc}
+                            >
+                              + {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <p className="text-[10px] text-emerald-800/80 dark:text-emerald-300/80">
+                        Dica: no Modo Visual, clique em qualquer célula para editar diretamente e pressione <strong>Tab</strong> na última célula para criar uma nova linha automaticamente.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* PAINEL SÍMBOLOS JURÍDICOS/OFICIAIS & INSERÇÕES RÁPIDAS */}
+                  {redatorModoAvancado && isPainelSimbolosAberto && (
+                    <div className="bg-violet-50/80 dark:bg-violet-950/35 border-x border-b border-violet-200 dark:border-violet-900/60 p-3 text-xs space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-serif font-bold text-sm text-violet-700 dark:text-violet-300">§</span>
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            Símbolos Oficiais & Inserções Rápidas:
+                          </span>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const dataExt = formatDataPorExtenso(redatorData);
+                              redatorRichEditorRef.current?.insertText(dataExt);
+                              showToast(`Data por extenso inserida: ${dataExt}`);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-violet-600 hover:bg-violet-700 text-white text-[10px] font-bold cursor-pointer"
+                            title="Insere a data atual do documento escrita por extenso na posição do cursor"
+                          >
+                            <Calendar className="w-3 h-3" />
+                            <span>Data por Extenso</span>
+                          </button>
+                          {redatorProcessoSei.trim() && (
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                redatorRichEditorRef.current?.insertText(`Processo Administrativo SEI-RJ nº ${redatorProcessoSei.trim()}`);
+                                showToast('Referência ao Processo SEI-RJ inserida!');
+                              }}
+                              className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-violet-100 border border-violet-300 dark:border-violet-700 text-violet-700 dark:text-violet-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              + Nº Processo SEI
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setIsPainelSimbolosAberto(false)}
+                          className="p-0.5 rounded hover:bg-violet-100 dark:hover:bg-violet-900/60 text-slate-500 cursor-pointer"
+                          title="Fechar painel de símbolos"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1">
+                        {OFFICIAL_SYMBOLS_JURIDICOS.map(sym => (
+                          <button
+                            key={sym.char}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => redatorRichEditorRef.current?.insertText(sym.char)}
+                            className="min-w-[34px] px-2 py-1 rounded bg-white dark:bg-slate-900 hover:bg-violet-100 dark:hover:bg-violet-900/60 border border-violet-200/80 dark:border-violet-800 font-serif font-bold text-xs text-slate-800 dark:text-slate-100 transition-colors cursor-pointer"
+                            title={sym.label}
+                          >
+                            {sym.char.trim()}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* PAINEL DE FONTES POR ITEM DO DOCUMENTO (Cabeçalho, Metadados, Vocativo, Corpo, Fecho e Assinatura) */}
+                  {redatorModoAvancado && isPainelFontesSecoesAberto && (
+                    <div className="bg-indigo-50/75 dark:bg-indigo-950/35 border-x border-b border-indigo-200 dark:border-indigo-900/60 p-3 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Type className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            Tamanhos de Fonte por Item do Documento:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => aplicarTamanhoFonteTodoDocumento(parsePtNumber(redatorTamanhoFonte))}
+                            className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold shadow-xs transition-colors cursor-pointer"
+                            title="Aplica o tamanho base selecionado a todos os itens do documento de uma só vez"
+                          >
+                            Aplicar {redatorTamanhoFonte} a Todos os Itens
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={restaurarTipografiaPadrao}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold cursor-pointer"
+                            title="Restaurar tamanhos oficiais padrão PMRC"
+                          >
+                            Oficial PMRC ★
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRedatorTamanhoFonte('10pt');
+                              handleAtualizarTipografia({ cabecalho: 9, metadados: 9, vocativo: 10, fecho: 10, assinatura: 9 });
+                              showToast('Perfil tipográfico Compacto (1 Página) aplicado!');
+                            }}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold cursor-pointer"
+                            title="Reduz todos os itens para caber em 1 página A4"
+                          >
+                            Compacto (1 Pág)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRedatorTamanhoFonte('13pt');
+                              handleAtualizarTipografia({ cabecalho: 12, metadados: 12, vocativo: 13, fecho: 13, assinatura: 12 });
+                              showToast('Perfil tipográfico Ampliado aplicado!');
+                            }}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold cursor-pointer"
+                            title="Aumenta a legibilidade de todas as seções"
+                          >
+                            Ampliado
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsPainelFontesSecoesAberto(false)}
+                            className="p-0.5 rounded hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-slate-500 cursor-pointer"
+                            title="Fechar painel"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                        {([
+                          { key: 'cabecalho', label: 'Cabeçalho (Timbre)', value: redatorTipografia.cabecalho },
+                          { key: 'metadados', label: 'Dados / Assunto', value: redatorTipografia.metadados },
+                          { key: 'vocativo', label: 'Vocativo', value: redatorTipografia.vocativo },
+                          { key: 'corpo', label: 'Corpo do Texto', value: parsePtNumber(redatorTamanhoFonte) },
+                          { key: 'fecho', label: 'Fecho Oficial', value: redatorTipografia.fecho },
+                          { key: 'assinatura', label: 'Assinatura', value: redatorTipografia.assinatura },
+                        ] as const).map(item => {
+                          const isCorpo = item.key === 'corpo';
+                          const minPt = isCorpo ? 9 : 8;
+                          const maxPt = isCorpo ? 14 : 16;
+                          const setPt = (nextPt: number) => {
+                            const clamped = Math.max(minPt, Math.min(maxPt, nextPt));
+                            if (isCorpo) {
+                              setRedatorTamanhoFonte(`${clamped}pt` as TamanhoFonteEstilo);
+                            } else {
+                              handleAtualizarTipografia({ [item.key]: clamped } as Partial<DocumentTypographySizes>);
+                            }
+                          };
+                          return (
+                            <div
+                              key={item.key}
+                              className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 flex flex-col gap-1"
+                            >
+                              <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 truncate" title={item.label}>
+                                {item.label}
+                              </span>
+                              <div className="flex items-center justify-between gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setPt(item.value - 1)}
+                                  disabled={item.value <= minPt}
+                                  className="w-5 h-5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-30 font-bold text-[11px] flex items-center justify-center cursor-pointer"
+                                  title={`Diminuir fonte de ${item.label}`}
+                                >
+                                  -
+                                </button>
+                                <select
+                                  value={item.value}
+                                  onChange={e => setPt(Number(e.target.value))}
+                                  className="bg-transparent font-mono font-bold text-xs text-indigo-700 dark:text-indigo-300 focus:outline-hidden cursor-pointer text-center"
+                                  title={`Tamanho de ${item.label} em pontos`}
+                                >
+                                  {(isCorpo ? [9, 10, 11, 12, 13, 14] : FONT_SIZE_PT_OPTIONS).map(pt => (
+                                    <option key={pt} value={pt}>{pt} pt</option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => setPt(item.value + 1)}
+                                  disabled={item.value >= maxPt}
+                                  className="w-5 h-5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-30 font-bold text-[11px] flex items-center justify-center cursor-pointer"
+                                  title={`Aumentar fonte de ${item.label}`}
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* PAINEL DE PERSONALIZAÇÃO INDIVIDUAL DO PARÁGRAFO ATUAL (Recuos, Tabulações, Alinhamento, Entrelinhas) */}
+                  {redatorModoAvancado && isPainelParagrafoAberto && (
+                    <div className="bg-sky-50/75 dark:bg-sky-950/35 border-x border-b border-sky-200 dark:border-sky-900/60 p-3 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <SlidersHorizontal className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            Personalização Individual do Parágrafo:
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 text-[11px] font-mono font-bold text-sky-700 dark:text-sky-300">
+                            {redatorParagrafoAtivo
+                              ? `Parágrafo ${redatorParagrafoAtivo.index} de ${redatorParagrafoAtivo.total}`
+                              : 'Clique em um parágrafo no editor'}
+                          </span>
+                          {redatorParagrafoAtivo?.hasCustom && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold">
+                              Personalizado
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {/* Escopo da Régua e Tab */}
+                          <div className="inline-flex items-center rounded-md bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 p-0.5 text-[10px]">
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setRedatorEscopoParagrafo('documento')}
+                              className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
+                                redatorEscopoParagrafo === 'documento'
+                                  ? 'bg-sky-600 text-white font-bold'
+                                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                              title="Régua e tecla Tab ajustam o documento inteiro"
+                            >
+                              Régua/Tab: Doc. Todo
+                            </button>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setRedatorEscopoParagrafo('paragrafo')}
+                              className={`px-2 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
+                                redatorEscopoParagrafo === 'paragrafo'
+                                  ? 'bg-indigo-600 text-white font-bold'
+                                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                              title="Régua e tecla Tab ajustam somente o parágrafo onde está o cursor"
+                            >
+                              Parágrafo Atual
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              redatorRichEditorRef.current?.resetActiveParagraph();
+                              showToast('Parágrafo atual restaurado para o padrão do documento.');
+                            }}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                            title="Remove personalizações individuais apenas deste parágrafo"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Restaurar Parág.</span>
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              redatorRichEditorRef.current?.resetAllParagraphOverrides();
+                              showToast('Todos os parágrafos foram restaurados ao padrão global do documento.');
+                            }}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold cursor-pointer"
+                            title="Remove personalizações individuais de todos os parágrafos do texto"
+                          >
+                            Limpar Todos
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsPainelParagrafoAberto(false)}
+                            className="p-0.5 rounded hover:bg-sky-100 dark:hover:bg-sky-900/60 text-slate-500 cursor-pointer"
+                            title="Fechar painel"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {redatorEditorModo === 'codigo' ? (
+                        <div className="flex items-center justify-between bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 rounded-lg px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>
+                            No Modo Código, cada parágrafo personalizado usa a marcação <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">{'{{p:i1=...,i2=...,tab=...,al=...,lh=...}}'}</code>. Alterne para o Modo Visual para ajustar com cliques.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setRedatorEditorModo('visual')}
+                            className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white font-bold text-[10px] shrink-0 ml-2 cursor-pointer"
+                          >
+                            Ir p/ Modo Visual
+                          </button>
+                        </div>
+                      ) : (
+                        (() => {
+                          const effI1 = redatorParagrafoAtivo?.override.i1 ?? redatorRecuoParagrafo;
+                          const effI2 = redatorParagrafoAtivo?.override.i2 ?? redatorRecuoSegundaLinha;
+                          const effTab = redatorParagrafoAtivo?.override.tab ?? 0;
+                          const effAl: ParagraphAlignment = redatorParagrafoAtivo?.override.al ?? redatorAlinhamento;
+                          const customLh = redatorParagrafoAtivo?.override.lh;
+                          return (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                              {/* Recuo 1ª Linha Individual */}
+                              <div className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-sky-200/80 dark:border-sky-900/60 space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500">1ª Linha (Parág.)</span>
+                                  <span className="font-mono font-bold text-[11px] text-blue-700 dark:text-blue-300">
+                                    {effI1.toFixed(2).replace('.', ',')} cm
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => redatorRichEditorRef.current?.updateActiveParagraph({ i1: Math.max(0, Math.round((effI1 - 0.25) * 100) / 100) })}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 font-bold text-[10px] cursor-pointer"
+                                  >
+                                    -0,25
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => redatorRichEditorRef.current?.updateActiveParagraph({ i1: Math.min(8, Math.round((effI1 + 0.25) * 100) / 100) })}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 font-bold text-[10px] cursor-pointer"
+                                  >
+                                    +0,25
+                                  </button>
+                                  {[0, 1.5, 2.5, 4.0].map(v => (
+                                    <button
+                                      key={`pi1-${v}`}
+                                      type="button"
+                                      onMouseDown={(e) => e.preventDefault()}
+                                      onClick={() => redatorRichEditorRef.current?.updateActiveParagraph({ i1: v })}
+                                      className={`px-1 py-0.5 rounded text-[9px] font-semibold cursor-pointer ${
+                                        Math.abs(effI1 - v) < 0.05
+                                          ? 'bg-blue-600 text-white font-bold'
+                                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                                      }`}
+                                    >
+                                      {v === 0 ? '0' : v.toFixed(1).replace('.', ',')}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              {/* Recuo 2ª Linha / Bloco Individual */}
+                              <div className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-sky-200/80 dark:border-sky-900/60 space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500">2ª Linha / Bloco</span>
+                                  <span className="font-mono font-bold text-[11px] text-purple-700 dark:text-purple-300">
+                                    {effI2.toFixed(2).replace('.', ',')} cm
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => redatorRichEditorRef.current?.updateActiveParagraph({ i2: Math.max(0, Math.round((effI2 - 0.25) * 100) / 100) })}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 font-bold text-[10px] cursor-pointer"
+                                  >
+                                    -0,25
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => redatorRichEditorRef.current?.updateActiveParagraph({ i2: Math.min(8, Math.round((effI2 + 0.25) * 100) / 100) })}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 font-bold text-[10px] cursor-pointer"
+                                  >
+                                    +0,25
+                                  </button>
+                                  {[0, 1.25, 2.0, 4.0].map(v => (
+                                    <button
+                                      key={`pi2-${v}`}
+                                      type="button"
+                                      onMouseDown={(e) => e.preventDefault()}
+                                      onClick={() => redatorRichEditorRef.current?.updateActiveParagraph({ i2: v })}
+                                      className={`px-1 py-0.5 rounded text-[9px] font-semibold cursor-pointer ${
+                                        Math.abs(effI2 - v) < 0.05
+                                          ? 'bg-purple-600 text-white font-bold'
+                                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                                      }`}
+                                    >
+                                      {v === 0 ? '0' : v === 1.25 ? '1,25' : v.toFixed(0)}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              {/* Tabulação em Níveis (1,25 cm cada) */}
+                              <div className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-sky-200/80 dark:border-sky-900/60 space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500">Tabulação</span>
+                                  <span className="font-mono font-bold text-[11px] text-indigo-700 dark:text-indigo-300">
+                                    Nível {effTab} {effTab > 0 ? `(+${(effTab * 1.25).toFixed(2).replace('.', ',')}cm)` : ''}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => redatorRichEditorRef.current?.adjustActiveParagraphTab('diminuir')}
+                                    disabled={effTab <= 0}
+                                    className="flex-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-35 font-bold text-[10px] flex items-center justify-center gap-1 cursor-pointer"
+                                    title="Recuar 1 nível de tabulação (-1,25 cm)"
+                                  >
+                                    <Outdent className="w-3 h-3" />
+                                    <span>- Tab</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => redatorRichEditorRef.current?.adjustActiveParagraphTab('aumentar')}
+                                    disabled={effTab >= 5}
+                                    className="flex-1 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 disabled:opacity-35 font-bold text-[10px] flex items-center justify-center gap-1 cursor-pointer"
+                                    title="Avançar 1 nível de tabulação (+1,25 cm)"
+                                  >
+                                    <Indent className="w-3 h-3" />
+                                    <span>+ Tab</span>
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Alinhamento Individual */}
+                              <div className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-sky-200/80 dark:border-sky-900/60 space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500">Alinhamento</span>
+                                  <span className="text-[10px] font-semibold text-slate-500">
+                                    {redatorParagrafoAtivo?.override.al ? 'Individual' : 'Doc.'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-1">
+                                  {([
+                                    { id: 'justify', icon: AlignJustify, label: 'Justificado' },
+                                    { id: 'left', icon: AlignLeft, label: 'Esquerda' },
+                                    { id: 'center', icon: AlignCenter, label: 'Centralizado' },
+                                    { id: 'right', icon: AlignRight, label: 'Direita' },
+                                  ] as const).map(opt => {
+                                    const IconComp = opt.icon;
+                                    const active = effAl === opt.id;
+                                    return (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={() => redatorRichEditorRef.current?.updateActiveParagraph({ al: opt.id })}
+                                        className={`flex-1 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                                          active
+                                            ? 'bg-indigo-600 text-white shadow-xs'
+                                            : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300'
+                                        }`}
+                                        title={`Alinhar este parágrafo: ${opt.label}`}
+                                      >
+                                        <IconComp className="w-3.5 h-3.5" />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {/* Espaçamento entre Linhas Individual */}
+                              <div className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-sky-200/80 dark:border-sky-900/60 space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500">Entrelinhas</span>
+                                  <span className="font-mono font-bold text-[10px] text-sky-700 dark:text-sky-300">
+                                    {customLh ? String(customLh).replace('.', ',') : `Doc (${String(redatorEspacamentoLinhas).replace('.', ',')})`}
+                                  </span>
+                                </div>
+                                <select
+                                  value={customLh !== undefined ? String(customLh) : 'inherit'}
+                                  onChange={e => {
+                                    const v = e.target.value;
+                                    redatorRichEditorRef.current?.updateActiveParagraph({
+                                      lh: v === 'inherit' ? undefined : parseFloat(v)
+                                    });
+                                  }}
+                                  className="w-full px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer"
+                                  title="Espaçamento entre linhas exclusivo deste parágrafo"
+                                >
+                                  <option value="inherit">Herdar do documento ({String(redatorEspacamentoLinhas).replace('.', ',')})</option>
+                                  {LINE_SPACING_OPTIONS.map(opt => (
+                                    <option key={`plh-${opt.value}`} value={String(opt.value)}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          );
+                        })()
+                      )}
+                    </div>
+                  )}
 
                   {/* PAINEL DE CONTROLE DE MARGENS DO DOCUMENTO */}
                   {redatorModoAvancado && isPainelMargensAberto && (
@@ -11137,20 +14459,71 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   )}
 
                   {/* Régua Interativa A4 (0–21 cm) para Ajustar Margens (Esq/Dir) e Parágrafos (1ª e 2ª Linhas) */}
-                  {redatorModoAvancado && isReguaVisivel && (
+                  {redatorModoAvancado && isReguaVisivel && (() => {
+                    const isParagScope = redatorEscopoParagrafo === 'paragrafo' && redatorEditorModo === 'visual';
+                    const effRegua1 = isParagScope && redatorParagrafoAtivo
+                      ? (redatorParagrafoAtivo.override.i1 ?? redatorRecuoParagrafo)
+                      : redatorRecuoParagrafo;
+                    const effRegua2 = isParagScope && redatorParagrafoAtivo
+                      ? (redatorParagrafoAtivo.override.i2 ?? redatorRecuoSegundaLinha)
+                      : redatorRecuoSegundaLinha;
+                    const setRecuo1 = (val: number) => {
+                      const clamped = Math.round(Math.max(0, Math.min(8, val)) * 100) / 100;
+                      if (isParagScope && redatorRichEditorRef.current) {
+                        redatorRichEditorRef.current.updateActiveParagraph({ i1: clamped });
+                      } else {
+                        handleAlterarRecuo(clamped);
+                      }
+                    };
+                    const setRecuo2 = (val: number) => {
+                      const clamped = Math.round(Math.max(0, Math.min(8, val)) * 100) / 100;
+                      if (isParagScope && redatorRichEditorRef.current) {
+                        redatorRichEditorRef.current.updateActiveParagraph({ i2: clamped });
+                      } else {
+                        handleAlterarRecuoSegundaLinha(clamped);
+                      }
+                    };
+                    return (
                     <div id="redator-regua-paragrafo" data-tip="reguaparagrafo" className="bg-slate-50 dark:bg-slate-900 border-x border-slate-300 dark:border-slate-700 p-2.5 space-y-2.5 select-none border-b border-b-slate-200 dark:border-b-slate-800 transition-all">
-                      {/* LINHA 1: Recuo da 1ª Linha (Entrada do Parágrafo) */}
+                      {/* LINHA 1: Recuo da 1ª Linha (Entrada do Parágrafo) + Seletor de Escopo */}
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div className="flex items-center gap-2 flex-wrap">
                           <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200 text-[11px]">
                             <div className="w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-t-[7px] border-t-blue-600 dark:border-t-blue-400" />
-                            <span>1ª Linha (Início do Parágrafo):</span>
+                            <span>1ª Linha{isParagScope ? ` (Parág. ${redatorParagrafoAtivo?.index ?? 1})` : ' (Início do Parágrafo)'}:</span>
                           </div>
                           <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[#002b82] dark:text-blue-300 font-mono font-bold text-xs">
-                            <span>{redatorRecuoParagrafo.toFixed(2).replace('.', ',')} cm</span>
+                            <span>{effRegua1.toFixed(2).replace('.', ',')} cm</span>
                             <span className="text-[10px] font-sans font-normal text-slate-600 dark:text-slate-400">
-                              • {getDescricaoRecuo(redatorRecuoParagrafo)}
+                              • {getDescricaoRecuo(effRegua1)}
                             </span>
+                          </div>
+                          <div className="inline-flex items-center rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-0.5 text-[10px]">
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setRedatorEscopoParagrafo('documento')}
+                              className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                                !isParagScope ? 'bg-blue-600 text-white font-bold' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                              }`}
+                              title="Aplicar régua e Tab a todo o documento"
+                            >
+                              Doc. Todo
+                            </button>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                if (redatorEditorModo === 'codigo') setRedatorEditorModo('visual');
+                                setRedatorEscopoParagrafo('paragrafo');
+                              }}
+                              className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                                isParagScope ? 'bg-indigo-600 text-white font-bold' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                              }`}
+                              title="Aplicar régua e Tab somente ao parágrafo onde está o cursor"
+                            >
+                              Parág. Atual
+                            </button>
                           </div>
                         </div>
 
@@ -11168,9 +14541,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             <button
                               key={`p1-${p.val}`}
                               type="button"
-                              onClick={() => handleAlterarRecuo(p.val)}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setRecuo1(p.val)}
                               className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-all cursor-pointer ${
-                                Math.abs(redatorRecuoParagrafo - p.val) < 0.05
+                                Math.abs(effRegua1 - p.val) < 0.05
                                   ? 'bg-blue-600 text-white shadow-xs font-bold'
                                   : p.destaque
                                   ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 hover:bg-amber-200'
@@ -11188,8 +14562,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           <div className="flex items-center bg-white dark:bg-slate-800 rounded border border-slate-200 dark:border-slate-700 p-0.5">
                             <button
                               type="button"
-                              onClick={() => handleAlterarRecuo(redatorRecuoParagrafo - 0.25)}
-                              disabled={redatorRecuoParagrafo <= 0}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setRecuo1(effRegua1 - 0.25)}
+                              disabled={effRegua1 <= 0}
                               className="px-1.5 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-30 rounded text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                               title="Diminuir recuo de 1ª linha em 0,25 cm"
                             >
@@ -11198,8 +14573,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             <span className="text-[10px] text-slate-400 px-0.5">|</span>
                             <button
                               type="button"
-                              onClick={() => handleAlterarRecuo(redatorRecuoParagrafo + 0.25)}
-                              disabled={redatorRecuoParagrafo >= 8}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setRecuo1(effRegua1 + 0.25)}
+                              disabled={effRegua1 >= 8}
                               className="px-1.5 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-30 rounded text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                               title="Aumentar recuo de 1ª linha em 0,25 cm"
                             >
@@ -11214,12 +14590,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         <div className="flex items-center gap-2 flex-wrap">
                           <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200 text-[11px]">
                             <div className="w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-b-[7px] border-b-purple-600 dark:border-b-purple-400" />
-                            <span>2ª Linha (Continuação / Recuo Deslocado):</span>
+                            <span>2ª Linha{isParagScope ? ` (Parág. ${redatorParagrafoAtivo?.index ?? 1})` : ' (Continuação / Recuo Deslocado)'}:</span>
                           </div>
                           <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 font-mono font-bold text-xs">
-                            <span>{redatorRecuoSegundaLinha.toFixed(2).replace('.', ',')} cm</span>
+                            <span>{effRegua2.toFixed(2).replace('.', ',')} cm</span>
                             <span className="text-[10px] font-sans font-normal text-slate-600 dark:text-slate-400">
-                              • {getDescricaoRecuoSegundaLinha(redatorRecuoSegundaLinha)}
+                              • {getDescricaoRecuoSegundaLinha(effRegua2)}
                             </span>
                           </div>
                         </div>
@@ -11238,9 +14614,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             <button
                               key={`p2-${p.val}`}
                               type="button"
-                              onClick={() => handleAlterarRecuoSegundaLinha(p.val)}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setRecuo2(p.val)}
                               className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-all cursor-pointer ${
-                                Math.abs(redatorRecuoSegundaLinha - p.val) < 0.05
+                                Math.abs(effRegua2 - p.val) < 0.05
                                   ? 'bg-purple-600 text-white shadow-xs font-bold'
                                   : p.destaque
                                   ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700 hover:bg-indigo-200'
@@ -11258,8 +14635,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           <div className="flex items-center bg-white dark:bg-slate-800 rounded border border-slate-200 dark:border-slate-700 p-0.5">
                             <button
                               type="button"
-                              onClick={() => handleAlterarRecuoSegundaLinha(redatorRecuoSegundaLinha - 0.25)}
-                              disabled={redatorRecuoSegundaLinha <= 0}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setRecuo2(effRegua2 - 0.25)}
+                              disabled={effRegua2 <= 0}
                               className="px-1.5 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-30 rounded text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                               title="Diminuir recuo de 2ª linha em 0,25 cm"
                             >
@@ -11268,8 +14646,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             <span className="text-[10px] text-slate-400 px-0.5">|</span>
                             <button
                               type="button"
-                              onClick={() => handleAlterarRecuoSegundaLinha(redatorRecuoSegundaLinha + 0.25)}
-                              disabled={redatorRecuoSegundaLinha >= 8}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setRecuo2(effRegua2 + 0.25)}
+                              disabled={effRegua2 >= 8}
                               className="px-1.5 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-30 rounded text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                               title="Aumentar recuo de 2ª linha em 0,25 cm"
                             >
@@ -11317,7 +14696,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             className="absolute top-0 h-1/2 bg-blue-100/75 dark:bg-blue-900/40 border-r-2 border-blue-500/80 pointer-events-none transition-all duration-75"
                             style={{
                               left: `${(redatorMargemEsquerda / 21) * 100}%`,
-                              width: `${(Math.min(Math.max(0, 21 - redatorMargemEsquerda - redatorMargemDireita), redatorRecuoParagrafo) / 21) * 100}%`
+                              width: `${(Math.min(Math.max(0, 21 - redatorMargemEsquerda - redatorMargemDireita), effRegua1) / 21) * 100}%`
                             }}
                           />
 
@@ -11326,7 +14705,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             className="absolute bottom-0 h-1/2 bg-indigo-100/75 dark:bg-indigo-900/40 border-r-2 border-purple-500/80 pointer-events-none transition-all duration-75"
                             style={{
                               left: `${(redatorMargemEsquerda / 21) * 100}%`,
-                              width: `${(Math.min(Math.max(0, 21 - redatorMargemEsquerda - redatorMargemDireita), redatorRecuoSegundaLinha) / 21) * 100}%`
+                              width: `${(Math.min(Math.max(0, 21 - redatorMargemEsquerda - redatorMargemDireita), effRegua2) / 21) * 100}%`
                             }}
                           />
 
@@ -11411,15 +14790,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             }}
                             className="absolute top-0 h-1/2 w-4 -translate-x-1/2 z-30 flex flex-col items-center cursor-ew-resize group"
                             style={{
-                              left: `${(Math.min(21 - redatorMargemDireita, redatorMargemEsquerda + redatorRecuoParagrafo) / 21) * 100}%`
+                              left: `${(Math.min(21 - redatorMargemDireita, redatorMargemEsquerda + effRegua1) / 21) * 100}%`
                             }}
-                            title={`Recuo 1ª Linha: ${redatorRecuoParagrafo.toFixed(2).replace('.', ',')} cm — Arraste na parte superior da régua`}
+                            title={`Recuo 1ª Linha: ${effRegua1.toFixed(2).replace('.', ',')} cm — Arraste na parte superior da régua`}
                           >
                             <div className="w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[9px] border-t-blue-600 dark:border-t-blue-400 drop-shadow-xs group-hover:scale-110 transition-transform" />
                             <div className="w-[1.5px] flex-1 bg-blue-600 dark:bg-blue-400 opacity-85" />
                             {isArrastandoRegua && reguaArrastandoAlvo === 'primeira' && (
                               <span className="absolute -top-5 px-1.5 py-0.5 rounded bg-blue-600 text-white text-[9px] font-mono font-bold whitespace-nowrap shadow-md">
-                                1ª {redatorRecuoParagrafo.toFixed(2).replace('.', ',')}cm
+                                1ª {effRegua1.toFixed(2).replace('.', ',')}cm
                               </span>
                             )}
                           </div>
@@ -11432,15 +14811,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             }}
                             className="absolute bottom-0 h-1/2 w-4 -translate-x-1/2 z-30 flex flex-col items-center justify-end cursor-ew-resize group"
                             style={{
-                              left: `${(Math.min(21 - redatorMargemDireita, redatorMargemEsquerda + redatorRecuoSegundaLinha) / 21) * 100}%`
+                              left: `${(Math.min(21 - redatorMargemDireita, redatorMargemEsquerda + effRegua2) / 21) * 100}%`
                             }}
-                            title={`Recuo 2ª Linha: ${redatorRecuoSegundaLinha.toFixed(2).replace('.', ',')} cm — Arraste na parte inferior da régua`}
+                            title={`Recuo 2ª Linha: ${effRegua2.toFixed(2).replace('.', ',')} cm — Arraste na parte inferior da régua`}
                           >
                             <div className="w-[1.5px] flex-1 bg-purple-600 dark:bg-purple-400 opacity-85" />
                             <div className="w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-b-[9px] border-b-purple-600 dark:border-b-purple-400 drop-shadow-xs group-hover:scale-110 transition-transform" />
                             {isArrastandoRegua && reguaArrastandoAlvo === 'segunda' && (
                               <span className="absolute -bottom-5 px-1.5 py-0.5 rounded bg-purple-600 text-white text-[9px] font-mono font-bold whitespace-nowrap shadow-md">
-                                2ª {redatorRecuoSegundaLinha.toFixed(2).replace('.', ',')}cm
+                                2ª {effRegua2.toFixed(2).replace('.', ',')}cm
                               </span>
                             )}
                           </div>
@@ -11515,11 +14894,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                             <span className="flex items-center gap-1">
                               <span className="w-2 h-2 rounded-xs bg-blue-500 inline-block"></span>
-                              <span><b>1ª Linha (▼):</b> {redatorRecuoParagrafo.toFixed(2).replace('.', ',')} cm</span>
+                              <span><b>1ª Linha (▼):</b> {effRegua1.toFixed(2).replace('.', ',')} cm</span>
                             </span>
                             <span className="flex items-center gap-1">
                               <span className="w-2 h-2 rounded-xs bg-purple-500 inline-block"></span>
-                              <span><b>2ª Linha (▲):</b> {redatorRecuoSegundaLinha.toFixed(2).replace('.', ',')} cm</span>
+                              <span><b>2ª Linha (▲):</b> {effRegua2.toFixed(2).replace('.', ',')} cm</span>
                             </span>
                           </div>
                           <span className="hidden xl:inline italic">
@@ -11528,7 +14907,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         </div>
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Editor Visual em Tempo Real (WYSIWYG) com Indicador de Carregamento da IA */}
                   <div className="relative" data-tip="wysiwyg">
@@ -11540,10 +14920,22 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       fonte={redatorFonte}
                       tamanhoFonte={redatorTamanhoFonte}
                       alinhamento={redatorAlinhamento}
+                      espacamentoLinhas={redatorEspacamentoLinhas}
                       recuoPrimeiraLinha={redatorRecuoParagrafo}
                       recuoSegundaLinha={redatorRecuoSegundaLinha}
                       margemEsquerda={redatorMargemEsquerda}
                       margemDireita={redatorMargemDireita}
+                      showNonPrintingChars={redatorModoAvancado && redatorMostrarCaracteresOcultos}
+                      escopoParagrafo={redatorModoAvancado ? redatorEscopoParagrafo : 'documento'}
+                      expanded={redatorModoAvancado && isEditorExpandido}
+                      onToggleExpanded={redatorModoAvancado ? () => setIsEditorExpandido(prev => !prev) : undefined}
+                      showMetrics={redatorModoAvancado}
+                      onOpenFindReplace={redatorModoAvancado ? () => {
+                        setIsPainelBuscarAberto(true);
+                        setIsPainelTabelaAberto(false);
+                        setIsPainelSimbolosAberto(false);
+                      } : undefined}
+                      onActiveParagraphChange={setRedatorParagrafoAtivo}
                       disabled={isGeneratingAiText}
                       mode={redatorEditorModo}
                       onModeChange={setRedatorEditorModo}
@@ -11777,7 +15169,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           <option value="">⚡ Escolher Signatário autorizado do seu escopo...</option>
                           {listaSignatariosBase.map(sig => (
                             <option key={sig.matricula} value={sig.matricula}>
-                              {sig.nome} — {sig.cargo} ({sig.departamento || sig.secretaria})
+                              {sig.nome}{sig.matricula ? ` (Mat. ${sig.matricula})` : ''} — {sig.cargo} ({sig.departamento || sig.secretaria})
                             </option>
                           ))}
                         </select>
@@ -11890,8 +15282,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         )}
                       </div>
 
-                      {/* Campos: Nome, Cargo e Departamento Emissor */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-purple-200/40 dark:border-purple-900/30">
+                      {/* Campos: Nome, Cargo, Matrícula e Departamento Emissor */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-1 border-t border-purple-200/40 dark:border-purple-900/30">
                         <div>
                           <label className="text-[10px] text-slate-500 dark:text-slate-400 font-medium block mb-0.5">
                             Nome do Signatário:
@@ -11900,7 +15292,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             type="text"
                             list="react-datalist-signatarios"
                             value={redatorSignatario}
-                            onChange={e => setRedatorSignatario(e.target.value)}
+                            onChange={e => {
+                              const val = e.target.value;
+                              setRedatorSignatario(val);
+                              const matched = listaSignatariosBase.find(s => s.nome.toLowerCase() === val.trim().toLowerCase());
+                              if (matched?.matricula) setRedatorMatricula(matched.matricula);
+                            }}
                             placeholder="Nome do servidor"
                             className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-purple-500"
                           />
@@ -11916,6 +15313,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             onChange={e => setRedatorCargo(e.target.value)}
                             placeholder="Cargo ou função pública"
                             className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-purple-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-slate-500 dark:text-slate-400 font-medium block mb-0.5">
+                            Matrícula do Servidor:
+                          </label>
+                          <input
+                            type="text"
+                            value={redatorMatricula}
+                            onChange={e => setRedatorMatricula(e.target.value)}
+                            placeholder="Ex: 1001 (opcional)"
+                            className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono focus:ring-2 focus:ring-purple-500"
+                            title="Número de matrícula exibido no bloco de assinatura do documento (deixe em branco para ocultar)"
                           />
                         </div>
                         <div>
@@ -11967,6 +15377,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                   setRedatorSegundoSignatario(found.nome);
                                   setRedatorSegundoCargo(found.cargo);
                                   setRedatorSegundaSecretaria(found.secretaria);
+                                  setRedatorSegundaMatricula(found.matricula || '');
                                 }
                               }}
                               className="px-2 py-1 bg-purple-50 dark:bg-slate-800 border border-purple-200 dark:border-purple-800 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200"
@@ -11974,13 +15385,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               <option value="">⚡ Preencher 2ª Autoridade da Base...</option>
                               {listaSignatariosBase.map(sig => (
                                 <option key={sig.matricula} value={sig.matricula}>
-                                  {sig.nome} — {sig.cargo}
+                                  {sig.nome}{sig.matricula ? ` (Mat. ${sig.matricula})` : ''} — {sig.cargo}
                                 </option>
                               ))}
                             </select>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                             <div>
                               <label className="text-[10px] text-slate-500 dark:text-slate-400 font-medium block mb-0.5">
                                 Nome da 2ª Autoridade:
@@ -11989,7 +15400,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                 type="text"
                                 list="react-datalist-signatarios"
                                 value={redatorSegundoSignatario}
-                                onChange={e => setRedatorSegundoSignatario(e.target.value)}
+                                onChange={e => {
+                                  const val = e.target.value;
+                                  setRedatorSegundoSignatario(val);
+                                  const matched = listaSignatariosBase.find(s => s.nome.toLowerCase() === val.trim().toLowerCase());
+                                  if (matched?.matricula) setRedatorSegundaMatricula(matched.matricula);
+                                }}
                                 placeholder="Ex: Secretário(a) / Procurador-Geral"
                                 className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-purple-500"
                               />
@@ -12005,6 +15421,18 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                 onChange={e => setRedatorSegundoCargo(e.target.value)}
                                 placeholder="Ex: Secretário Municipal de Administração"
                                 className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-purple-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[10px] text-slate-500 dark:text-slate-400 font-medium block mb-0.5">
+                                Matrícula (2ª Aut.):
+                              </label>
+                              <input
+                                type="text"
+                                value={redatorSegundaMatricula}
+                                onChange={e => setRedatorSegundaMatricula(e.target.value)}
+                                placeholder="Ex: 1002 (opcional)"
+                                className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono focus:ring-2 focus:ring-purple-500"
                               />
                             </div>
                             <div>
@@ -12343,26 +15771,32 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 <button
                   type="button"
                   onClick={() => {
+                    const textoLimpoSemDiretivas = stripParagraphDirectives(redatorTexto);
                     if (redatorTipo === 'EMAIL') {
-                      const emailCompleto = `De: ${redatorSignatario} (${redatorSecretaria})\nPara: ${redatorDestinatario}\n${redatorEmailCc ? `Cc: ${redatorEmailCc}\n` : ''}Assunto: [PMRC] ${redatorAssunto}\nData: ${redatorData}\n\nPrezados(as),\n\n${redatorTexto}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`;
+                      const vocativoEmail = redatorVocativo.trim() ? `${redatorVocativo.trim()}\n\n` : '';
+                      const matEmailLinha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
+                      const emailCompleto = `De: ${redatorSignatario} (${redatorSecretaria})\nPara: ${redatorDestinatario}\n${redatorEmailCc ? `Cc: ${redatorEmailCc}\n` : ''}Assunto: [PMRC] ${redatorAssunto}\nData: ${redatorData}\n\n${vocativoEmail}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}${matEmailLinha}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`;
                       navigator.clipboard.writeText(emailCompleto);
                       showToast('E-mail institucional completo copiado para a área de transferência!');
                     } else {
                       const defAtual = getDocumentTypeDefinition(redatorTipo);
+                      const mat1Linha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
+                      const mat2Linha = redatorSegundaMatricula.trim() ? `\nMatrícula nº ${redatorSegundaMatricula.trim()}` : '';
                       const assinaturaTxt = redatorModoAssinatura === 'DUPLA_REFERENDO'
-                        ? `${redatorSignatario}\n${redatorCargo}\n${redatorSecretaria}\n\n${redatorSegundoSignatario}\n${redatorSegundoCargo}\n${redatorSegundaSecretaria || redatorSecretaria}`
+                        ? `${redatorSignatario}\n${redatorCargo}${mat1Linha}\n${redatorSecretaria}\n\n${redatorSegundoSignatario}\n${redatorSegundoCargo}${mat2Linha}\n${redatorSegundaSecretaria || redatorSecretaria}`
                         : redatorModoAssinatura === 'INDIVIDUAL'
-                          ? `${redatorSignatario}\n${redatorCargo}\n${redatorSecretaria}`
-                          : redatorMembrosComissao.map(m => `${m.nome}\n${m.funcao}${m.matricula ? ` (Mat. ${m.matricula})` : ''}`).join('\n\n');
+                          ? `${redatorSignatario}\n${redatorCargo}${mat1Linha}\n${redatorSecretaria}`
+                          : redatorMembrosComissao.map(m => `${m.nome}\n${m.funcao}${m.matricula?.trim() ? ` (Matrícula nº ${m.matricula.trim()})` : ''}`).join('\n\n');
                       let textoFormatado = '';
                       if (defAtual.layout === 'SOLENE') {
-                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n\n${redatorAssunto ? `EMENTA: ${redatorAssunto}\n\n` : ''}${redatorTexto}\n\n${redatorFecho || defAtual.defaultFecho}\n${redatorData}\n\n${assinaturaTxt}`;
+                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n\n${redatorAssunto ? `EMENTA: ${redatorAssunto}\n\n` : ''}${textoLimpoSemDiretivas}\n\n${redatorFecho || defAtual.defaultFecho}\n${redatorData}\n\n${assinaturaTxt}`;
                       } else if (defAtual.layout === 'JUDICIAL') {
-                        textoFormatado = `${redatorTexto}\n\n${redatorFecho || 'Termos em que, pede e espera deferimento.'}\n${redatorData}\n\n${assinaturaTxt}`;
+                        textoFormatado = `${textoLimpoSemDiretivas}\n\n${redatorFecho || 'Termos em que, pede e espera deferimento.'}\n${redatorData}\n\n${assinaturaTxt}`;
                       } else if (defAtual.layout === 'JURIDICO' || defAtual.layout === 'NOTIFICACAO') {
-                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n${redatorDestinatario ? `Interessado/Destinatário: ${redatorDestinatario}\n` : ''}${redatorReferenciaDoc ? `Processo/Ref.: ${redatorReferenciaDoc}\n` : ''}Assunto: ${redatorAssunto}\n\n${redatorTexto}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
+                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n${redatorDestinatario ? `Interessado/Destinatário: ${redatorDestinatario}\n` : ''}${redatorReferenciaDoc ? `Processo/Ref.: ${redatorReferenciaDoc}\n` : ''}Assunto: ${redatorAssunto}\n\n${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
                       } else {
-                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n\nÓrgão Expedidor: ${redatorSecretaria}\nDestinatário: ${redatorDestinatario}\nAssunto: ${redatorAssunto}\n\n${redatorTexto}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
+                        const vocativoDoc = redatorVocativo.trim() ? `${redatorVocativo.trim()}\n\n` : '';
+                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n\nÓrgão Expedidor: ${redatorSecretaria}\nDestinatário: ${redatorDestinatario}\nAssunto: ${redatorAssunto}\n\n${vocativoDoc}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
                       }
                       navigator.clipboard.writeText(textoFormatado);
                       showToast(`Texto de ${defAtual.label} copiado para a área de transferência!`);
@@ -12374,12 +15808,56 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <span>{redatorTipo === 'EMAIL' ? 'Copiar E-mail' : 'Copiar Texto'}</span>
                 </button>
 
+                {redatorTipo !== 'EMAIL' && (
+                  <button
+                    type="button"
+                    id="btn-redator-copiar-sei"
+                    onClick={handleCopiarParaSei}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer transition-colors ${
+                      redatorModoSei
+                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                        : 'bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700'
+                    }`}
+                    title="Copia HTML limpo do corpo do documento (sem brasão nem assinatura duplicada) pronto para Ctrl+V no Editor Interno do SEI-RJ"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Copiar p/ SEI-RJ</span>
+                  </button>
+                )}
+
+                {redatorTipo !== 'EMAIL' && seiApiStatus?.apiConfigurada && (
+                  <button
+                    type="button"
+                    disabled={isSendingToSei}
+                    onClick={handleEnviarDiretoSei}
+                    className="px-3.5 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-60 cursor-pointer"
+                    title="Envia a minuta diretamente para o processo informado via WebService SEI-RJ (Fase 2)"
+                  >
+                    {isSendingToSei ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Enviando ao SEI...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Enviar ao SEI-RJ (API)</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
                 {redatorTipo === 'EMAIL' && (
                   <button
                     type="button"
                     onClick={() => {
                       const subject = encodeURIComponent(`[PMRC] ${redatorAssunto || 'Comunicação Oficial'}`);
-                      const body = encodeURIComponent(`${redatorTexto}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`);
+                      const textoMailtoLimpo = stripParagraphDirectives(redatorTexto);
+                      const vocativoMailto = redatorVocativo.trim() && !textoMailtoLimpo.trim().toLowerCase().startsWith(redatorVocativo.trim().toLowerCase())
+                        ? `${redatorVocativo.trim()}\n\n`
+                        : '';
+                      const matMailtoLinha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
+                      const body = encodeURIComponent(`${vocativoMailto}${textoMailtoLimpo}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}${matMailtoLinha}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`);
                       const ccParam = redatorEmailCc ? `&cc=${encodeURIComponent(redatorEmailCc)}` : '';
                       window.location.href = `mailto:${encodeURIComponent(redatorDestinatario)}?subject=${subject}&body=${body}${ccParam}`;
                     }}
@@ -12420,7 +15898,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   disabled={isSavingPdf}
                   onClick={handleBaixarPdfRedator}
                   className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-60 cursor-pointer"
-                  title="Gerar e baixar documento em PDF A4 timbrado oficial"
+                  title="Gerar e baixar documento em PDF A4 timbrado oficial (pronto para Documento Externo SEI-RJ)"
                 >
                   {isSavingPdf ? (
                     <>
@@ -12430,7 +15908,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   ) : (
                     <>
                       <Download className="w-3.5 h-3.5" />
-                      <span>Salvar em PDF</span>
+                      <span>{redatorModoSei ? 'PDF p/ Doc. Externo SEI' : 'Salvar em PDF'}</span>
                     </>
                   )}
                 </button>
@@ -12444,14 +15922,51 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <span>{redatorTipo === 'EMAIL' ? 'Visualizar / Imprimir' : 'Visualizar Timbrado / Imprimir'}</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleFinalizarDocumentoRedator}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>Emitir e Registrar na Numeração</span>
-                </button>
+                {!redatorModoSei && (
+                  editingSavedDoc && redatorNumero && !isMinutaPendenteOuDevolvida(editingSavedDoc) && isUsuarioCriadorDocumento(currentUser, editingSavedDoc) ? (
+                    <button
+                      type="button"
+                      disabled={isSavingDocEdit}
+                      onClick={() => setIsEditAuditConfirmOpen(true)}
+                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
+                      title="Salvar alterações neste documento mantendo o número oficial e registrando na Auditoria"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Salvar Edição (Auditoria)</span>
+                    </button>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(redatorEmNomeDe || isMinutaPendenteOuDevolvida(editingSavedDoc)) && (
+                        <button
+                          type="button"
+                          onClick={handleEnviarMinutaParaChefia}
+                          className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
+                          title="Salvar como Minuta na Pasta da Chefia para conferência e aprovação, SEM consumir número oficial ainda"
+                        >
+                          <Briefcase className="w-3.5 h-3.5" />
+                          <span>
+                            {editingSavedDoc?.statusFluxo === 'DEVOLVIDO'
+                              ? 'Reenviar p/ Conferência'
+                              : 'Enviar p/ Chefia (Sem Numerar)'}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleFinalizarDocumentoRedator}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
+                        title={
+                          redatorEmNomeDe
+                            ? 'Modo Direto (assinatura física ou SEI): emite e numera oficialmente em nome da chefia registrando a assessoria na auditoria'
+                            : 'Gerar número oficial e registrar no Livro de Numeração'
+                        }
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{redatorEmNomeDe ? 'Emitir em Nome da Chefia' : 'Emitir e Registrar na Numeração'}</span>
+                      </button>
+                    </div>
+                  )
+                )}
               </div>
             </div>
 
@@ -12848,21 +16363,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="brasao-oficial-img object-contain shrink-0"
                   />
                   <div className="font-sans" style={{ color: activeDocumentStyle.corPrimaria }}>
-                    <div className="font-extrabold text-xs sm:text-sm tracking-widest uppercase leading-tight">
+                    <div className="font-extrabold tracking-widest uppercase leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 1.5), 'print') }}>
                       ESTADO DO RIO DE JANEIRO
                     </div>
-                    <div className="font-black text-base sm:text-lg tracking-tight uppercase leading-tight mt-0.5">
+                    <div className="font-black tracking-tight uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(redatorTipografia.cabecalho + 1.5, 'print') }}>
                       PREFEITURA MUNICIPAL DE RIO CLARO
                     </div>
-                    <div className="font-bold text-xs sm:text-sm uppercase leading-tight mt-1">
+                    <div className="font-bold uppercase leading-tight mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.cabecalho - 1), 'print') }}>
                       {activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria}
                     </div>
                     {redatorSetorOrigem && redatorSetorOrigem !== (activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria) && (
-                      <div className="text-[11px] text-slate-700 font-medium leading-tight mt-0.5">
+                      <div className="text-slate-700 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 2.5), 'print') }}>
                         {redatorSetorOrigem}
                       </div>
                     )}
-                    <div className="text-[11px] text-slate-600 font-medium leading-tight mt-1">
+                    <div className="text-slate-600 font-medium leading-tight mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(6.5, redatorTipografia.cabecalho - 3), 'print') }}>
                       Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
                     </div>
                   </div>
@@ -12898,20 +16413,20 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="brasao-oficial-img object-contain shrink-0"
                   />
                   <div className="font-sans" style={{ color: activeDocumentStyle.corPrimaria }}>
-                    <div className="font-extrabold text-sm sm:text-base tracking-wide uppercase leading-tight">
+                    <div className="font-extrabold tracking-wide uppercase leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 1), 'print') }}>
                       ESTADO DO RIO DE JANEIRO
                     </div>
-                    <div className="font-black text-base sm:text-lg tracking-tight uppercase leading-tight mt-0.5">
+                    <div className="font-black tracking-tight uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(redatorTipografia.cabecalho + 1.5, 'print') }}>
                       PREFEITURA MUNICIPAL DE RIO CLARO
                     </div>
-                    <div className="text-xs text-slate-600 font-medium leading-tight mt-1">
+                    <div className="text-slate-600 font-medium leading-tight mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(6.5, redatorTipografia.cabecalho - 2.5), 'print') }}>
                       Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
                     </div>
-                    <div className="font-bold text-xs sm:text-sm uppercase leading-tight mt-1" style={{ color: activeDocumentStyle.corPrimaria }}>
+                    <div className="font-bold uppercase leading-tight mt-1" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.cabecalho - 1), 'print') }}>
                       {activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria}
                     </div>
                     {redatorSetorOrigem && redatorSetorOrigem !== (activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria) && (
-                      <div className="text-[11px] text-slate-700 font-medium leading-tight mt-0.5">
+                      <div className="text-slate-700 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 2.5), 'print') }}>
                         {redatorSetorOrigem}
                       </div>
                     )}
@@ -12923,10 +16438,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               {getDocumentTypeDefinition(redatorTipo).layout === 'SOLENE' ? (
                 <div>
                   <div className="text-center mb-6 pb-2 border-b-2" style={{ borderColor: `${activeDocumentStyle.corPrimaria}4D` }}>
-                    <h3 className="text-base sm:text-lg font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria }}>
+                    <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
-                    <span className="text-xs text-slate-600 font-medium">
+                    <span className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
                       {getDocumentTypeDefinition(redatorTipo).subtitle}
                     </span>
                   </div>
@@ -12935,14 +16450,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <div
                       className={
                         activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA'
-                          ? 'py-2.5 px-4 bg-slate-50 border border-slate-300 border-l-4 text-justify italic text-xs text-slate-800 leading-snug mb-6 rounded-r'
+                          ? 'py-2.5 px-4 bg-slate-50 border border-slate-300 border-l-4 text-justify italic text-slate-800 leading-snug mb-6 rounded-r'
                           : activeDocumentStyle.ementaEstilo === 'SIMPLES'
-                            ? 'text-justify italic text-xs text-slate-800 leading-snug mb-6'
+                            ? 'text-justify italic text-slate-800 leading-snug mb-6'
                             : activeDocumentStyle.ementaEstilo === 'DIREITA_SEM_BORDA'
-                              ? 'ml-auto w-7/12 text-justify italic text-xs text-slate-800 leading-snug mb-6'
-                              : 'ml-auto w-7/12 text-justify italic text-xs text-slate-800 leading-snug mb-6 pl-4 border-l-2'
+                              ? 'ml-auto w-7/12 text-justify italic text-slate-800 leading-snug mb-6'
+                              : 'ml-auto w-7/12 text-justify italic text-slate-800 leading-snug mb-6 pl-4 border-l-2'
                       }
                       style={{
+                        fontSize: ptToScreenFontSize(Math.max(8, redatorTipografia.metadados - 1.5), 'print'),
                         borderLeftColor: activeDocumentStyle.ementaEstilo === 'DIREITA_BORDA' || activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA'
                           ? activeDocumentStyle.corPrimaria
                           : undefined
@@ -12957,25 +16473,25 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '12px' : redatorTamanhoFonte === '11pt' ? '13px' : '14px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
 
-                  <div className="mb-14 font-sans text-xs sm:text-sm text-slate-800">
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
                     <p className="font-semibold text-slate-800">
                       {redatorFecho || getDocumentTypeDefinition(redatorTipo).defaultFecho}
                     </p>
-                    <p className="text-xs text-slate-600 mt-1">{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JUDICIAL' ? (
                 <div>
-                  <div className="flex justify-between items-baseline mb-5 pb-2 border-b border-slate-200 font-sans text-xs text-slate-500">
+                  <div className="flex justify-between items-baseline mb-5 pb-2 border-b border-slate-200 font-sans text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
                     <span className="font-bold uppercase text-rose-900">{getDocumentoPrefixo(redatorTipo, redatorNumero)}</span>
                     <span>{redatorData}</span>
                   </div>
@@ -12983,28 +16499,28 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '12px' : redatorTamanhoFonte === '11pt' ? '13px' : '14px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-xs sm:text-sm text-slate-800">
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
                     <p className="font-semibold">{redatorFecho || 'Termos em que, pede e espera deferimento.'}</p>
-                    <p className="text-xs text-slate-600 mt-1">{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'NOTIFICACAO' ? (
                 <div>
                   <div className="text-center mb-5 pb-2 border-b-2 border-rose-700/40">
-                    <h3 className="text-base sm:text-lg font-black text-rose-900 tracking-wider uppercase">
+                    <h3 className="font-black text-rose-900 tracking-wider uppercase" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
-                    <span className="text-xs text-slate-600 font-medium">{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
+                    <span className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-6 p-3.5 bg-slate-50 border border-slate-300 rounded font-sans text-xs sm:text-sm space-y-1 text-slate-900">
+                  <div className="mb-6 p-3.5 bg-slate-50 border border-slate-300 rounded font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
                     <p><strong>NOTIFICADO(A):</strong> {redatorDestinatario || '[NOME / RAZÃO SOCIAL]'}</p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
@@ -13014,28 +16530,28 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '12px' : redatorTamanhoFonte === '11pt' ? '13px' : '14px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-xs sm:text-sm text-slate-800">
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
                     <p className="font-medium">{redatorFecho}</p>
-                    <p className="text-xs text-slate-600 mt-1">{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JURIDICO' ? (
                 <div>
                   <div className="text-center mb-5 pb-2 border-b-2" style={{ borderColor: `${activeDocumentStyle.corPrimaria}4D` }}>
-                    <h3 className="text-base sm:text-lg font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria }}>
+                    <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
-                    <span className="text-xs text-slate-600 font-medium">{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
+                    <span className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-6 pb-2.5 border-b border-slate-300 font-sans text-xs sm:text-sm space-y-1 text-slate-900">
+                  <div className="mb-6 pb-2.5 border-b border-slate-300 font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
                     {redatorDestinatario && <p><strong>Interessado / Destino:</strong> {redatorDestinatario}</p>}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
@@ -13044,39 +16560,39 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '12px' : redatorTamanhoFonte === '11pt' ? '13px' : '14px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-xs sm:text-sm text-slate-800">
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
                     <p className="font-medium">{redatorFecho}</p>
-                    <p className="text-xs text-slate-600 mt-1">{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : (
                 <div>
                   {/* Número e Data */}
-                  <div className="flex justify-between items-baseline mb-6 font-sans text-xs sm:text-sm">
+                  <div className="flex justify-between items-baseline mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
                     <div>
-                      <strong className="text-base font-black" style={{ color: activeDocumentStyle.corPrimaria }}>
+                      <strong className="font-black" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                         {redatorTipo === 'EMAIL' ? 'COMUNICAÇÃO ELETRÔNICA INSTITUCIONAL (E-MAIL)' : getDocumentoPrefixo(redatorTipo, redatorNumero)}
                       </strong>
                       {redatorReferenciaDoc && redatorTipo !== 'EMAIL' && (
-                        <p className="text-xs text-slate-600 italic mt-0.5">
+                        <p className="text-slate-600 italic mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
                           Referência: {redatorReferenciaDoc}
                         </p>
                       )}
                     </div>
-                    <span className="text-xs sm:text-sm text-slate-800 font-semibold">{redatorData}</span>
+                    <span className="text-slate-800 font-semibold" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>{redatorData}</span>
                   </div>
 
                   {/* Destinatário */}
-                  <div className="mb-6 font-sans text-xs sm:text-sm">
-                    <p className="text-base font-bold text-slate-900 leading-tight">
+                  <div className="mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
+                    <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 0.5, 'print') }}>
                       {redatorTipo === 'EMAIL' ? (
                         <span>Para: <span className="text-blue-700 font-semibold">{redatorDestinatario || 'destinatario@rioclaro.rj.gov.br'}</span></span>
                       ) : (
@@ -13084,44 +16600,46 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       )}
                     </p>
                     {redatorTipo === 'EMAIL' && redatorEmailCc && (
-                      <p className="text-xs text-slate-600 font-medium mt-1">
+                      <p className="text-slate-600 font-medium mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
                         <span className="font-bold">Cc:</span> {redatorEmailCc}
                       </p>
                     )}
                     {redatorTipo !== 'EMAIL' && (
-                      <p className="text-xs text-slate-700 font-medium leading-tight mt-0.5">
+                      <p className="text-slate-700 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
                         Prefeitura Municipal de Rio Claro – RJ
                       </p>
                     )}
                   </div>
 
                   {/* Assunto / Ementa */}
-                  <div className="mb-6 pb-2 border-b border-slate-300 font-sans text-xs sm:text-sm">
+                  <div className="mb-6 pb-2 border-b border-slate-300 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
                     <span className="font-bold text-slate-900 uppercase">Assunto: </span>
                     <span className="font-semibold text-slate-900">{redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
                   </div>
 
-                  {/* Saudação */}
-                  <div className="mb-4 font-sans text-xs sm:text-sm font-semibold text-slate-800">
-                    {redatorTipo === 'OFICIO' ? 'Senhor(a) Secretário(a),' : 'Prezados,'}
-                  </div>
+                  {/* Saudação / Chamamento Inicial */}
+                  {redatorVocativo.trim() ? (
+                    <div className="mb-4 font-sans font-semibold text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'print') }}>
+                      {redatorVocativo}
+                    </div>
+                  ) : null}
 
                   {/* Corpo do Documento */}
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
                       fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
-                      fontSize: redatorTamanhoFonte === '10pt' ? '12px' : redatorTamanhoFonte === '11pt' ? '13px' : '14px',
-                      lineHeight: activeDocumentStyle.espacamentoLinhas || 1.5,
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
+                      lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento)
+                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
 
                   {/* Fecho */}
-                  <div className="mb-14 font-sans text-xs sm:text-sm text-slate-800">
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
                     <p className="font-medium">{redatorFecho}</p>
                   </div>
                 </div>
@@ -13564,7 +17082,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         { id: 'HOJE', label: 'Hoje' },
                         { id: 'MES', label: 'Este mês' },
                         { id: 'OFICIO', label: 'Ofícios' },
-                        { id: 'MEMORANDO', label: 'Memorandos' }
+                        { id: 'MEMORANDO', label: 'Memorandos' },
+                        { id: 'ASSESSORIA', label: 'Assessoria / Delegados' },
+                        { id: 'AGUARDANDO_CHEFIA', label: `Aguardando Chefia${minutasAguardandoChefiaList.length > 0 ? ` (${minutasAguardandoChefiaList.length})` : ''}` },
+                        { id: 'DEVOLVIDO', label: `Devolvidos${minutasDevolvidasList.length > 0 ? ` (${minutasDevolvidasList.length})` : ''}` }
                       ] as const
                     ).map(item => (
                       <button
@@ -13573,7 +17094,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         onClick={() => setFiltroLivroRapido(prev => (prev === item.id ? 'TODOS' : item.id))}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
                           filtroLivroRapido === item.id
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                            ? item.id === 'AGUARDANDO_CHEFIA'
+                              ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-2xs'
+                              : item.id === 'DEVOLVIDO'
+                              ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                              : item.id === 'ASSESSORIA'
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                              : 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
                             : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
                         }`}
                       >
@@ -13727,6 +17254,32 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                         ANULADO
                                       </span>
                                     )}
+                                    {!isAnulado && n.statusFluxo === 'AGUARDANDO_APROVACAO' && (
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                                        AGUARDANDO CHEFIA
+                                      </span>
+                                    )}
+                                    {!isAnulado && n.statusFluxo === 'DEVOLVIDO' && (
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-rose-100 text-rose-900 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-700">
+                                        DEVOLVIDO P/ AJUSTE
+                                      </span>
+                                    )}
+                                    {!isAnulado && n.redigidoEmNomeDe && n.statusFluxo !== 'AGUARDANDO_APROVACAO' && n.statusFluxo !== 'DEVOLVIDO' && (
+                                      <span
+                                        className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700"
+                                        title={`Assinado por: ${n.assinadoPor || 'Chefia'} • Elaborado por: ${n.elaboradoPor || servDoc}`}
+                                      >
+                                        {n.aprovadoPor ? 'APROVADO CHEFIA' : 'ASSESSORIA'}
+                                      </span>
+                                    )}
+                                    {!isAnulado && Number(n.totalEdicoes || 0) > 0 && (
+                                      <span
+                                        className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-300 dark:border-sky-800"
+                                        title={`Editado ${n.totalEdicoes}x${n.ultimaEdicaoEm ? ` • Última edição: ${formatDataHoraExibicao(n.ultimaEdicaoEm, true)}` : ''}`}
+                                      >
+                                        EDITADO ({n.totalEdicoes}x)
+                                      </span>
+                                    )}
                                   </div>
 
                                   <span className="font-mono text-[11px] text-slate-400">
@@ -13737,7 +17290,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                 {/* Número Oficial e Assunto */}
                                 <div className="mb-2">
                                   <div className="flex items-center justify-between gap-2">
-                                    <h4 className={`font-mono font-bold text-sm ${isAnulado ? 'line-through text-amber-700 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'}`}>
+                                    <h4 className={`font-mono font-bold text-sm ${isAnulado ? 'line-through text-amber-700 dark:text-amber-400' : isMinutaPendenteOuDevolvida(n) ? 'text-amber-700 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'}`}>
                                       {n.numero}
                                     </h4>
                                     <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
@@ -13747,18 +17300,46 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                   <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 mt-1 line-clamp-2" title={n.assunto}>
                                     {n.assunto}
                                   </p>
+                                  {(n.processoSei || extractProcessoSeiFromText(n.assunto)) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const proc = n.processoSei || extractProcessoSeiFromText(n.assunto);
+                                        navigator.clipboard.writeText(proc);
+                                        showToast(`Processo ${proc} copiado!`);
+                                      }}
+                                      className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-mono text-[10px] font-bold cursor-pointer"
+                                      title="Copiar número do Processo SEI-RJ"
+                                    >
+                                      <Globe className="w-2.5 h-2.5" />
+                                      <span>{n.processoSei || extractProcessoSeiFromText(n.assunto)}</span>
+                                    </button>
+                                  )}
                                 </div>
 
-                                {/* Informações de Servidor, Destinatário e Departamento */}
+                                {/* Informações de Servidor, Elaborador/Signatário, Destinatário e Departamento */}
                                 <div className="space-y-1.5 text-[11px] pt-2 border-t border-slate-100 dark:border-slate-800">
                                   <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
                                     <span className="text-slate-400">Para:</span>
                                     <span className="font-medium text-emerald-700 dark:text-emerald-400 truncate max-w-[200px]">{n.destinatario}</span>
                                   </div>
-                                  <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
-                                    <span className="text-slate-400">Servidor:</span>
-                                    <span className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[200px]">{servDoc}</span>
-                                  </div>
+                                  {n.redigidoEmNomeDe ? (
+                                    <>
+                                      <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+                                        <span className="text-slate-400">Assinado por:</span>
+                                        <span className="font-bold text-indigo-700 dark:text-indigo-300 truncate max-w-[200px]">{n.assinadoPor || 'Chefia'}</span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+                                        <span className="text-slate-400">Redigido por:</span>
+                                        <span className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[200px]">{n.elaboradoPor || servDoc}</span>
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+                                      <span className="text-slate-400">Servidor:</span>
+                                      <span className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[200px]">{servDoc}</span>
+                                    </div>
+                                  )}
                                   <div className="flex items-center justify-between gap-2 text-slate-500">
                                     <span className="text-slate-400">Depto:</span>
                                     <span className="truncate max-w-[200px] text-slate-500 dark:text-slate-400">{deptoDoc}</span>
@@ -13775,6 +17356,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                     setRedatorNumero(n.numero);
                                     setRedatorDestinatario(n.destinatario || 'Prefeitura Municipal');
                                     setRedatorAssunto(n.assunto || 'Sem Assunto');
+                                    if (n.conteudo) setRedatorTexto(n.conteudo);
+                                    if (n.assinadoPor) setRedatorSignatario(n.assinadoPor);
+                                    if (n.assinadoPorCargo) setRedatorCargo(n.assinadoPorCargo);
+                                    if (n.assinadoPorMatricula !== undefined) setRedatorMatricula(n.assinadoPorMatricula || '');
+                                    setRedatorEmNomeDe(Boolean(n.redigidoEmNomeDe));
+                                    setRedatorExibirRodapeElaborador(n.exibirRodapeElaborador !== false);
+                                    setEditingSavedDoc(n);
                                     setIsRedatorLetterheadOpen(true);
                                     showToast(`Documento ${n.numero} aberto para visualização timbrada e impressão!`);
                                   }}
@@ -13784,6 +17372,29 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                   <Printer className="w-3.5 h-3.5" />
                                   <span>Timbrado</span>
                                 </button>
+                                {n.statusFluxo === 'AGUARDANDO_APROVACAO' && (currentUser?.nivel === 'ADMIN' || isUsuarioSignatarioDocumento(currentUser, n)) && (
+                                  <button
+                                    type="button"
+                                    disabled={isProcessingApproval}
+                                    onClick={() => handleAprovarENumerarMinuta(n, true)}
+                                    className="flex-1 py-1.5 px-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                                    title="Aprovar esta minuta pela chefia e gerar número oficial definitivo"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Aprovar</span>
+                                  </button>
+                                )}
+                                {(isUsuarioCriadorDocumento(currentUser, n) || (currentUser?.nivel === 'ADMIN' && isMinutaPendenteOuDevolvida(n))) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleEditarDocumentoSalvo(n)}
+                                    className="flex-1 py-1.5 px-2 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-300 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-700 flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                                    title={n.statusFluxo === 'DEVOLVIDO' ? 'Corrigir minuta devolvida e reenviar para a chefia' : 'Editar este documento mantendo o número oficial (alteração registrada na Auditoria)'}
+                                  >
+                                    <FilePen className="w-3.5 h-3.5" />
+                                    <span>{n.statusFluxo === 'DEVOLVIDO' ? 'Corrigir' : 'Editar'}</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   data-tip="usarbase"
@@ -13960,7 +17571,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                       {n.tipoDocumento}
                                     </span>
                                   </td>
-                                  <td className={`p-2.5 font-mono font-bold whitespace-nowrap ${isAnulado ? 'line-through text-amber-700 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'}`}>
+                                  <td className={`p-2.5 font-mono font-bold whitespace-nowrap ${isAnulado ? 'line-through text-amber-700 dark:text-amber-400' : isMinutaPendenteOuDevolvida(n) ? 'text-amber-700 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'}`}>
                                     {n.numero}
                                   </td>
                                   <td className="p-2.5 bg-blue-50/20 dark:bg-blue-950/10 max-w-xs truncate" title={n.assunto}>
@@ -13969,10 +17580,61 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                         ANULADO
                                       </span>
                                     )}
+                                    {!isAnulado && n.statusFluxo === 'AGUARDANDO_APROVACAO' && (
+                                      <span className="mr-1.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                                        AGUARDANDO CHEFIA
+                                      </span>
+                                    )}
+                                    {!isAnulado && n.statusFluxo === 'DEVOLVIDO' && (
+                                      <span className="mr-1.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-rose-100 text-rose-900 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-700">
+                                        DEVOLVIDO
+                                      </span>
+                                    )}
+                                    {!isAnulado && n.redigidoEmNomeDe && n.statusFluxo !== 'AGUARDANDO_APROVACAO' && n.statusFluxo !== 'DEVOLVIDO' && (
+                                      <span
+                                        className="mr-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700"
+                                        title={`Assinado por: ${n.assinadoPor || 'Chefia'} • Elaborado por: ${n.elaboradoPor || servDoc}`}
+                                      >
+                                        {n.aprovadoPor ? 'APROVADO CHEFIA' : 'ASSESSORIA'}
+                                      </span>
+                                    )}
+                                    {!isAnulado && Number(n.totalEdicoes || 0) > 0 && (
+                                      <span
+                                        className="mr-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-300 dark:border-sky-800"
+                                        title={`Editado ${n.totalEdicoes}x${n.ultimaEdicaoEm ? ` • Última edição: ${formatDataHoraExibicao(n.ultimaEdicaoEm, true)}` : ''}`}
+                                      >
+                                        EDITADO ({n.totalEdicoes}x)
+                                      </span>
+                                    )}
+                                    {(n.processoSei || extractProcessoSeiFromText(n.assunto)) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const proc = n.processoSei || extractProcessoSeiFromText(n.assunto);
+                                          navigator.clipboard.writeText(proc);
+                                          showToast(`Processo ${proc} copiado!`);
+                                        }}
+                                        className="mr-1.5 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 cursor-pointer"
+                                        title="Copiar número do Processo SEI-RJ"
+                                      >
+                                        {n.processoSei || extractProcessoSeiFromText(n.assunto)}
+                                      </button>
+                                    )}
                                     <span className="font-medium text-slate-800 dark:text-slate-200">{n.assunto}</span>
                                   </td>
                                   <td className="p-2.5 bg-amber-50/20 dark:bg-amber-950/10 whitespace-nowrap">
-                                    <span className="font-medium text-slate-700 dark:text-slate-300 text-[11.5px]">{servDoc}</span>
+                                    {n.redigidoEmNomeDe ? (
+                                      <div className="leading-tight">
+                                        <span className="font-bold text-indigo-800 dark:text-indigo-300 text-[11px] block">
+                                          Ass.: {n.assinadoPor || 'Chefia'}
+                                        </span>
+                                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                                          Red.: {n.elaboradoPor || servDoc}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <span className="font-medium text-slate-700 dark:text-slate-300 text-[11.5px]">{servDoc}</span>
+                                    )}
                                   </td>
                                   <td className="p-2.5 font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50/20 dark:bg-emerald-950/10 max-w-[170px] truncate" title={n.destinatario}>
                                     {n.destinatario}
@@ -13996,6 +17658,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                           setRedatorNumero(n.numero);
                                           setRedatorDestinatario(n.destinatario || 'Prefeitura Municipal');
                                           setRedatorAssunto(n.assunto || 'Sem Assunto');
+                                          if (n.conteudo) setRedatorTexto(n.conteudo);
+                                          if (n.assinadoPor) setRedatorSignatario(n.assinadoPor);
+                                          if (n.assinadoPorCargo) setRedatorCargo(n.assinadoPorCargo);
+                                          if (n.assinadoPorMatricula !== undefined) setRedatorMatricula(n.assinadoPorMatricula || '');
+                                          setRedatorEmNomeDe(Boolean(n.redigidoEmNomeDe));
+                                          setRedatorExibirRodapeElaborador(n.exibirRodapeElaborador !== false);
+                                          setEditingSavedDoc(n);
                                           setIsRedatorLetterheadOpen(true);
                                           showToast(`Documento ${n.numero} aberto para visualização timbrada e impressão!`);
                                         }}
@@ -14005,6 +17674,29 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                         <Printer className="w-3 h-3" />
                                         <span>Timbrado</span>
                                       </button>
+                                      {n.statusFluxo === 'AGUARDANDO_APROVACAO' && (currentUser?.nivel === 'ADMIN' || isUsuarioSignatarioDocumento(currentUser, n)) && (
+                                        <button
+                                          type="button"
+                                          disabled={isProcessingApproval}
+                                          onClick={() => handleAprovarENumerarMinuta(n, true)}
+                                          className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                          title="Aprovar minuta pela chefia e gerar número oficial definitivo"
+                                        >
+                                          <CheckCircle2 className="w-3 h-3" />
+                                          <span>Aprovar</span>
+                                        </button>
+                                      )}
+                                      {(isUsuarioCriadorDocumento(currentUser, n) || (currentUser?.nivel === 'ADMIN' && isMinutaPendenteOuDevolvida(n))) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleEditarDocumentoSalvo(n)}
+                                          className="px-2 py-1 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-300 rounded text-[10px] font-semibold border border-amber-300 dark:border-amber-700 flex items-center gap-1 cursor-pointer transition-colors"
+                                          title={n.statusFluxo === 'DEVOLVIDO' ? 'Corrigir minuta devolvida pela chefia e reenviar' : 'Editar este documento mantendo o número oficial (alteração registrada na Auditoria)'}
+                                        >
+                                          <FilePen className="w-3 h-3" />
+                                          <span>{n.statusFluxo === 'DEVOLVIDO' ? 'Corrigir' : 'Editar'}</span>
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         data-tip="usarbase"
@@ -14064,7 +17756,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               {activeSheetTab === 'logs' && (
                 <div className="space-y-3">
                   <div className="bg-emerald-50 dark:bg-emerald-950/30 p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-300">
-                    <strong>Gravação Dupla de Auditoria:</strong> Toda vez que um número é emitido, a ação é registrada irreversivelmente nesta aba para compliance administrativo.
+                    <strong>Gravação Dupla de Auditoria:</strong> Emissões de números, <strong>edições de documentos salvos pelo criador (EDITAR_DOCUMENTO)</strong>, anulações e higienizações são registradas irreversivelmente nesta aba para compliance administrativo.
                   </div>
 
                   <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs">
@@ -14079,17 +17771,28 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {logs.map((l, i) => (
-                          <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                            <td className="p-2 font-mono text-[11px] text-slate-400 border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
-                              {formatDataHoraExibicao(l.dataHora, true)}
-                            </td>
-                            <td className="p-2 font-medium border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">{l.usuario}</td>
-                            <td className="p-2 font-mono text-[11px] font-bold text-emerald-600 border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">{l.acao}</td>
-                            <td className="p-2 font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">{l.docId}</td>
-                            <td className="p-2 text-slate-600 dark:text-slate-300 text-[11px]">{l.detalhes}</td>
-                          </tr>
-                        ))}
+                        {logs.map((l, i) => {
+                          const acaoUp = String(l.acao || '').toUpperCase();
+                          const acaoStyle =
+                            acaoUp === 'EDITAR_DOCUMENTO'
+                              ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50'
+                              : acaoUp === 'EXCLUIR_NUMERACAO' || acaoUp === 'ANULAR_NUMERACAO'
+                              ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40'
+                              : 'text-emerald-600 dark:text-emerald-400';
+                          return (
+                            <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="p-2 font-mono text-[11px] text-slate-400 border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
+                                {formatDataHoraExibicao(l.dataHora, true)}
+                              </td>
+                              <td className="p-2 font-medium border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">{l.usuario}</td>
+                              <td className={`p-2 font-mono text-[11px] font-bold border-r border-slate-100 dark:border-slate-800 whitespace-nowrap ${acaoStyle}`}>
+                                {l.acao}
+                              </td>
+                              <td className="p-2 font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">{l.docId}</td>
+                              <td className="p-2 text-slate-600 dark:text-slate-300 text-[11px]">{l.detalhes}</td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -14323,69 +18026,81 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         </div>
       )}
 
-      {/* Painel Administrativo de Servidores, Senhas, Secretarias, Marco Zero e Departamentos */}
-      {currentUser && currentUser.nivel === 'ADMIN' && (
-        <AdminManagementModal
-          isOpen={isAdminModalOpen}
-          onClose={() => setIsAdminModalOpen(false)}
-          currentUser={currentUser}
-          usuarios={usuarios}
-          onSaveUsuario={handleSaveUsuario}
-          onToggleStatusUsuario={handleToggleStatusUsuario}
-          onRecusarServidorInativo={handleRecusarServidorInativo}
-          secretarias={secretarias}
-          onSaveSecretaria={handleSaveSecretaria}
-          realApiUrl={realApiUrl}
-          useRealApi={useRealApi}
-          showToast={showToast}
-          pedidosRecuperacao={pedidosRecuperacao}
-          onAprovarPedidoRecuperacao={handleAprovarPedidoRecuperacao}
-          onCancelarPedidoRecuperacao={handleCancelarPedidoRecuperacao}
-          numeracoes={numeracoes}
-          configNumeracao={configNumeracao}
-          onDefinirMarcoZero={handleDefinirMarcoZero}
-          onSalvarConfigNumeracao={handleSalvarConfigNumeracao}
-          initialTab={adminInitialTab}
-          onTabChange={setAdminInitialTab}
-          initialMarcoZeroContext={adminMarcoZeroContext}
-          funcoesOficiais={funcoesOficiais}
-          onSaveFuncoesOficiais={handleSaveFuncoesOficiais}
-          cargosEfetivos={cargosEfetivos}
-          onSaveCargosEfetivos={handleSaveCargosEfetivos}
-        />
+      {/* Painel Administrativo de Servidores, Senhas, Secretarias, Marco Zero e Departamentos (Lazy) */}
+      {isAdminModalOpen && currentUser && currentUser.nivel === 'ADMIN' && (
+        <Suspense fallback={null}>
+          <AdminManagementModal
+            isOpen={isAdminModalOpen}
+            onClose={() => setIsAdminModalOpen(false)}
+            currentUser={currentUser}
+            usuarios={usuarios}
+            onSaveUsuario={handleSaveUsuario}
+            onToggleStatusUsuario={handleToggleStatusUsuario}
+            onRecusarServidorInativo={handleRecusarServidorInativo}
+            secretarias={secretarias}
+            onSaveSecretaria={handleSaveSecretaria}
+            realApiUrl={realApiUrl}
+            useRealApi={useRealApi}
+            showToast={showToast}
+            pedidosRecuperacao={pedidosRecuperacao}
+            onAprovarPedidoRecuperacao={handleAprovarPedidoRecuperacao}
+            onCancelarPedidoRecuperacao={handleCancelarPedidoRecuperacao}
+            numeracoes={numeracoes}
+            configNumeracao={configNumeracao}
+            onDefinirMarcoZero={handleDefinirMarcoZero}
+            onSalvarConfigNumeracao={handleSalvarConfigNumeracao}
+            initialTab={adminInitialTab}
+            onTabChange={setAdminInitialTab}
+            initialMarcoZeroContext={adminMarcoZeroContext}
+            funcoesOficiais={funcoesOficiais}
+            onSaveFuncoesOficiais={handleSaveFuncoesOficiais}
+            cargosEfetivos={cargosEfetivos}
+            onSaveCargosEfetivos={handleSaveCargosEfetivos}
+          />
+        </Suspense>
       )}
 
-      {/* Modal 4: Guia de Orientações & Ajuda ao Servidor */}
-      <GuiaAjudaModal
-        isOpen={isGuiaAjudaOpen}
-        onClose={() => setIsGuiaAjudaOpen(false)}
-        onReiniciarDicas={() => (window as any).reiniciarDicas?.()}
-        isLoggedIn={!!currentUser}
-        userRole={currentUser?.nivel || 'EDITOR'}
-        activeSecretaria={activeSecretaria}
-        userName={currentUser?.nome || ''}
-      />
+      {/* Modal 4: Guia de Orientações & Ajuda ao Servidor (Lazy) */}
+      {isGuiaAjudaOpen && (
+        <Suspense fallback={null}>
+          <GuiaAjudaModal
+            isOpen={isGuiaAjudaOpen}
+            onClose={() => setIsGuiaAjudaOpen(false)}
+            onReiniciarDicas={() => (window as any).reiniciarDicas?.()}
+            isLoggedIn={!!currentUser}
+            userRole={currentUser?.nivel || 'EDITOR'}
+            activeSecretaria={activeSecretaria}
+            userName={currentUser?.nome || ''}
+            initialTab={guiaInitialTab}
+            initialIaQuestion={guiaInitialIaQuestion}
+          />
+        </Suspense>
+      )}
 
-      {/* Modal 5: Recuperação de Senha Esquecida & Cadastro Inicial de Servidor */}
-      <RecuperarSenhaModal
-        isOpen={isRecuperarSenhaOpen}
-        onClose={() => setIsRecuperarSenhaOpen(false)}
-        initialMatricula={loginMatricula}
-        usuarios={usuarios}
-        secretarias={secretarias}
-        pedidosRecuperacao={pedidosRecuperacao}
-        onCriarPedidoRecuperacao={handleCriarPedidoRecuperacao}
-        onCadastrarServidor={async (novoServidor, senhaInicial) => {
-          return await handleSaveUsuario(novoServidor, senhaInicial);
-        }}
-        onShowToast={showToast}
-        onSuccessCadastro={(matricula) => {
-          setLoginMatricula(matricula);
-          showToast(`Matrícula ${matricula} pronta para login!`);
-        }}
-        funcoesOficiais={funcoesOficiais}
-        cargosEfetivos={cargosEfetivos}
-      />
+      {/* Modal 5: Recuperação de Senha Esquecida & Cadastro Inicial de Servidor (Lazy) */}
+      {isRecuperarSenhaOpen && (
+        <Suspense fallback={null}>
+          <RecuperarSenhaModal
+            isOpen={isRecuperarSenhaOpen}
+            onClose={() => setIsRecuperarSenhaOpen(false)}
+            initialMatricula={loginMatricula}
+            usuarios={usuarios}
+            secretarias={secretarias}
+            pedidosRecuperacao={pedidosRecuperacao}
+            onCriarPedidoRecuperacao={handleCriarPedidoRecuperacao}
+            onCadastrarServidor={async (novoServidor, senhaInicial) => {
+              return await handleSaveUsuario(novoServidor, senhaInicial);
+            }}
+            onShowToast={showToast}
+            onSuccessCadastro={(matricula) => {
+              setLoginMatricula(matricula);
+              showToast(`Matrícula ${matricula} pronta para login!`);
+            }}
+            funcoesOficiais={funcoesOficiais}
+            cargosEfetivos={cargosEfetivos}
+          />
+        </Suspense>
+      )}
 
       {/* Modal 6: Seletor Responsivo de Tema, Paleta de Cores e Formulários */}
       <ThemeSettingsModal
@@ -14406,38 +18121,334 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         }}
       />
 
-      {/* Modal 7: Central de Importação e Catalogação Inteligente (PDF / DOCX / OCR) */}
-      <ImportarCatalogarModal
-        isOpen={isImportCatalogModalOpen}
-        onClose={() => setIsImportCatalogModalOpen(false)}
-        categoriasExistentes={categories}
-        secretariasDisponiveis={listaSecretariasDoUsuario.length > 0 ? listaSecretariasDoUsuario : secretarias.map(s => `${s.nome} (${s.sigla})`)}
-        destinatariosExistentes={listaDestinatariosBase}
-        secretariaPadrao={activeSecretaria}
-        canCatalogModelo={currentUser?.nivel === 'ADMIN' || currentUser?.nivel === 'EDITOR'}
-        isAdmin={currentUser?.nivel === 'ADMIN'}
-        usuariosExistentes={usuarios}
-        cargosOficiaisExistentes={Array.from(new Set([...cargosEfetivos, ...funcoesOficiais.map(f => f.nome)]))}
-        departamentosExistentes={Array.from(
-          new Set([
-            ...secretarias.flatMap(s => s.departamentos || []),
-            ...usuarios.map(u => u.departamento || '').filter(Boolean)
-          ])
-        )}
-        getMaiorSequencialAtual={(tipoDoc, sec, ano) =>
-          getMaxSequentialForSecretaria(numeracoes, tipoDoc, sec, ano, secretarias, configNumeracao)
-        }
-        onCatalogarComoModelo={handleCatalogarModeloImportado}
-        onRegistrarNoLivro={handleRegistrarLivroImportado}
-        onAbrirNoRedator={handleAbrirImportadoNoRedator}
-        onAbastecerServidorOCR={handleAbastecerServidorOCR}
-        onAbastecerDepartamentoOCR={handleAbastecerDepartamentoOCR}
-        onAbastecerCargoOCR={handleAbastecerCargoOCR}
-        onAbastecerCombosRedatorOCR={handleAbastecerCombosRedatorOCR}
-        onAtualizarMarcoZeroOCR={handleAtualizarMarcoZeroOCR}
-        onClonarEstiloVisual={handleClonarEstiloVisual}
-        showToast={showToast}
-      />
+      {/* Modal 7: Central de Importação e Catalogação Inteligente (PDF / DOCX / OCR) (Lazy) */}
+      {isImportCatalogModalOpen && (
+        <Suspense fallback={null}>
+          <ImportarCatalogarModal
+            isOpen={isImportCatalogModalOpen}
+            onClose={() => setIsImportCatalogModalOpen(false)}
+            categoriasExistentes={categories}
+            secretariasDisponiveis={listaSecretariasDoUsuario.length > 0 ? listaSecretariasDoUsuario : secretarias.map(s => `${s.nome} (${s.sigla})`)}
+            destinatariosExistentes={listaDestinatariosBase}
+            secretariaPadrao={activeSecretaria}
+            canCatalogModelo={currentUser?.nivel === 'ADMIN' || currentUser?.nivel === 'EDITOR'}
+            isAdmin={currentUser?.nivel === 'ADMIN'}
+            usuariosExistentes={usuarios}
+            cargosOficiaisExistentes={Array.from(new Set([...cargosEfetivos, ...funcoesOficiais.map(f => f.nome)]))}
+            departamentosExistentes={Array.from(
+              new Set([
+                ...secretarias.flatMap(s => s.departamentos || []),
+                ...usuarios.map(u => u.departamento || '').filter(Boolean)
+              ])
+            )}
+            getMaiorSequencialAtual={(tipoDoc, sec, ano) =>
+              getMaxSequentialForSecretaria(numeracoes, tipoDoc, sec, ano, secretarias, configNumeracao)
+            }
+            onCatalogarComoModelo={handleCatalogarModeloImportado}
+            onRegistrarNoLivro={handleRegistrarLivroImportado}
+            onAbrirNoRedator={handleAbrirImportadoNoRedator}
+            onAbastecerServidorOCR={handleAbastecerServidorOCR}
+            onAbastecerDepartamentoOCR={handleAbastecerDepartamentoOCR}
+            onAbastecerCargoOCR={handleAbastecerCargoOCR}
+            onAbastecerCombosRedatorOCR={handleAbastecerCombosRedatorOCR}
+            onAtualizarMarcoZeroOCR={handleAtualizarMarcoZeroOCR}
+            onClonarEstiloVisual={handleClonarEstiloVisual}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Modal de Confirmação de Edição de Documento Salvo (Auditoria Obrigatória do Criador) */}
+      {isEditAuditConfirmOpen && editingSavedDoc && currentUser && (
+        <div
+          className="fixed inset-0 z-[96] bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={e => {
+            if (e.target === e.currentTarget && !isSavingDocEdit) {
+              setIsEditAuditConfirmOpen(false);
+            }
+          }}
+        >
+          <div className="bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-2xl w-full sm:max-w-lg shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-amber-50/90 dark:bg-amber-950/35 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <History className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
+                    Salvar Edição com Registro em Auditoria
+                  </h3>
+                  <p className="text-[11px] text-amber-900/80 dark:text-amber-300 truncate">
+                    {editingSavedDoc.tipoDocumento} Nº {editingSavedDoc.numero} • Criador: {currentUser.nome}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingDocEdit}
+                onClick={() => setIsEditAuditConfirmOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmarSalvarEdicaoDocumento} className="p-4 sm:p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Alterações detectadas para Auditoria (Logs):
+                </p>
+                {(() => {
+                  const diffList = computeSavedDocChanges();
+                  if (diffList.length === 0) {
+                    return (
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        Nenhuma alteração estrutural detectada em relação à última versão salva. Você ainda pode confirmar para registrar uma revisão.
+                      </p>
+                    );
+                  }
+                  return (
+                    <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-700 dark:text-slate-200 max-h-32 overflow-y-auto">
+                      {diffList.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  );
+                })()}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-bold text-slate-700 dark:text-slate-200">
+                  Motivo / Justificativa da Edição <span className="text-amber-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editDocMotivo}
+                  onChange={e => setEditDocMotivo(e.target.value)}
+                  placeholder="Ex.: Correção de erro material no destinatário / inclusão de número de processo"
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  autoFocus
+                />
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                  O número oficial <strong>{editingSavedDoc.numero}</strong> será mantido e esta justificativa será gravada permanentemente na aba <strong>Logs (Auditoria)</strong>.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={isSavingDocEdit}
+                  onClick={() => setIsEditAuditConfirmOpen(false)}
+                  className="px-3.5 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingDocEdit}
+                  className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  {isSavingDocEdit ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Salvando na Auditoria...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Confirmar Edição e Registrar Log</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 8: Busca Global Instantânea (Ctrl+K) (Lazy) */}
+      {isGlobalSearchOpen && currentUser && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            isOpen={isGlobalSearchOpen}
+            onClose={() => setIsGlobalSearchOpen(false)}
+            numeracoes={numeracoesFiltradas}
+            modelos={modelos}
+            usuarios={usuarios}
+            currentUser={currentUser}
+            isAdmin={currentUser.nivel === 'ADMIN'}
+            formatDataHoraExibicao={formatDataHoraExibicao}
+            onUsarDocumentoComoBase={handleUsarDocumentoComoBase}
+            onResponderDocumento={handleResponderDocumento}
+            onEditarDocumentoSalvo={handleEditarDocumentoSalvo}
+            onAbrirLivroComBusca={(termo) => {
+              if (termo !== undefined) {
+                setFiltroLivroTermo(termo);
+              }
+              setActiveSheetTab('numeracao');
+              setIsSheetsDrawerOpen(true);
+            }}
+            onAbrirModelo={(modelo) => {
+              handleOpenVariableModal(modelo);
+            }}
+            onRedigirParaServidor={(srv) => {
+              const destino = [
+                srv.nome,
+                srv.funcaoGratificada || srv.cargo || '',
+                srv.departamento || srv.secretaria || '',
+              ]
+                .filter(Boolean)
+                .join(' — ');
+              handleAbrirRedatorComTipo('MEMORANDO');
+              setRedatorDestinatario(destino);
+            }}
+            onAbrirServidorNaGestao={() => {
+              setAdminInitialTab('servidores');
+              setAdminMarcoZeroContext(null);
+              setIsAdminModalOpen(true);
+            }}
+            onAbrirGuiaNaAba={(aba, perguntaIa) => {
+              setGuiaInitialTab(aba);
+              setGuiaInitialIaQuestion(perguntaIa || '');
+              setIsGuiaAjudaOpen(true);
+            }}
+            onAbrirRedatorNovo={() => handleAbrirRedatorComTipo()}
+            onAbrirImportacao={() => setIsImportCatalogModalOpen(true)}
+            onAbrirLerResponder={() => setIsLerResponderOpen(true)}
+          />
+        </Suspense>
+      )}
+
+      {/* Modal 9: Ler, Entender & Responder com IA (Escudo LGPD Interativo) (Lazy) */}
+      {isLerResponderOpen && currentUser && (
+        <Suspense fallback={null}>
+          <LerResponderModal
+            isOpen={isLerResponderOpen}
+            onClose={() => setIsLerResponderOpen(false)}
+            activeSecretaria={
+              activeSecretaria !== 'TODAS'
+                ? activeSecretaria
+                : listaSecretariasDoUsuario[0] || currentUser.secretaria || ''
+            }
+            userName={currentUser.nome || ''}
+            userCargo={currentUser.funcaoGratificada || currentUser.cargo || ''}
+            onAbrirRespostaNoRedator={handleAbrirRespostaDaTriagem}
+          />
+        </Suspense>
+      )}
+
+      {/* Pop-up Flutuante de Suporte IA em Tempo Real (com Visão Contextual da Tela + Escudo LGPD) */}
+      {currentUser && (() => {
+        const telaAtualSuporte = isRedatorModalOpen
+          ? 'Redator Oficial'
+          : isAdminModalOpen
+          ? 'Gestão Administrativa'
+          : isSheetsDrawerOpen
+          ? 'Livro de Numeração'
+          : isImportCatalogModalOpen
+          ? 'Importação e OCR'
+          : activeAppView === 'inicio'
+          ? 'Central de Início'
+          : 'Banco de Modelos';
+
+        const seiTrim = redatorProcessoSei.trim();
+        const processoSeiStatus: 'VALIDO' | 'FORMATO_INVALIDO' | 'NAO_INFORMADO' = !seiTrim
+          ? 'NAO_INFORMADO'
+          : isValidProcessoSei(seiTrim)
+          ? 'VALIDO'
+          : 'FORMATO_INVALIDO';
+
+        return (
+          <SuporteIAWidget
+            telaAtual={telaAtualSuporte}
+            userRole={currentUser.nivel}
+            activeSecretaria={activeSecretaria}
+            userName={currentUser.nome || ''}
+            contextoTela={{
+              telaAtual: telaAtualSuporte,
+              redator: isRedatorModalOpen
+                ? {
+                    tipoDocumento: redatorTipo,
+                    modoAvancado: redatorModoAvancado,
+                    modoSeiAtivo: redatorModoSei,
+                    processoSeiStatus,
+                    numeroGerado: redatorNumero || '',
+                    estiloVisual: activeDocumentStyle?.nome || 'Padrão PMRC',
+                    modoAssinatura: redatorModoAssinatura,
+                    temDestinatario: Boolean(redatorDestinatario.trim()),
+                    temAssunto: Boolean(redatorAssunto.trim()),
+                    temReferencia: Boolean(redatorReferenciaDoc.trim()),
+                    assuntoBruto: redatorAssunto || '',
+                    textoBruto: redatorTexto || '',
+                  }
+                : undefined,
+              livro: isSheetsDrawerOpen
+                ? {
+                    abaAtiva: activeSheetTab,
+                    totalRegistros: numeracoesFiltradas.length,
+                    filtroRapido: filtroLivroRapido,
+                    apenasMeus: filtroLivroApenasMeus,
+                    termoBusca: filtroLivroTermo || '',
+                  }
+                : undefined,
+              modelos: !isRedatorModalOpen && !isSheetsDrawerOpen && !isAdminModalOpen && activeAppView === 'modelos'
+                ? {
+                    totalModelos: modelos.length,
+                    tipoFiltrado: selectedType,
+                    categoriaSelecionada: selectedCategory,
+                    buscaAtiva: searchQuery || '',
+                  }
+                : undefined,
+              geral: {
+                temRascunhoSalvo: Boolean(savedRedatorDraftSummary),
+                rascunhoTipo: savedRedatorDraftSummary?.tipo,
+                pendenciasAdmin: totalAdminPendencias,
+                totalLivroEscopo: numeracoesFiltradas.length,
+              },
+            }}
+            onAbrirGuiaCompleto={() => {
+              setGuiaInitialTab('ler_responder');
+              setIsGuiaAjudaOpen(true);
+            }}
+            onAbrirLerResponder={() => setIsLerResponderOpen(true)}
+            onAbrirBuscaGlobal={() => setIsGlobalSearchOpen(true)}
+            onToggleModoSeiRedator={ativar => toggleRedatorModoSei(ativar)}
+            onCopiarParaSeiRedator={() => handleCopiarParaSei()}
+          />
+        );
+      })()}
+
+      {/* Modal da Pasta da Chefia & Assessoria Documental */}
+      {currentUser && (
+        <PastaChefiaModal
+          isOpen={isPastaChefiaOpen}
+          initialTab={pastaChefiaInitialTab}
+          onClose={() => setIsPastaChefiaOpen(false)}
+          currentUser={currentUser}
+          numeracoes={numeracoes}
+          isProcessingApproval={isProcessingApproval}
+          formatDataHoraExibicao={formatDataHoraExibicao}
+          onAprovarENumerar={(doc) => handleAprovarENumerarMinuta(doc, true)}
+          onDevolverParaAjuste={handleDevolverMinutaParaAjuste}
+          onAbrirNoRedator={handleEditarDocumentoSalvo}
+          onVisualizarTimbrado={(doc) => {
+            setRedatorTipo((doc.tipoDocumento as any) || 'MEMORANDO');
+            setRedatorNumero(doc.numero);
+            setRedatorDestinatario(doc.destinatario || 'Prefeitura Municipal');
+            setRedatorAssunto(doc.assunto || 'Sem Assunto');
+            if (doc.conteudo) setRedatorTexto(doc.conteudo);
+            if (doc.assinadoPor) setRedatorSignatario(doc.assinadoPor);
+            if (doc.assinadoPorCargo) setRedatorCargo(doc.assinadoPorCargo);
+            setRedatorMatricula(doc.assinadoPorMatricula || '');
+            setRedatorEmNomeDe(Boolean(doc.redigidoEmNomeDe));
+            setRedatorExibirRodapeElaborador(doc.exibirRodapeElaborador !== false);
+            setEditingSavedDoc(doc);
+            setIsRedatorLetterheadOpen(true);
+            showToast(`Documento ${doc.numero} aberto em papel timbrado!`);
+          }}
+          onExcluirMinuta={handleExcluirMinuta}
+          onNovaRedacaoParaChefe={() => handleAbrirRedatorComTipo(undefined, true)}
+        />
+      )}
 
       {/* Sistema de Dicas Flutuantes Contextuais SGEP */}
       <FloatingTips

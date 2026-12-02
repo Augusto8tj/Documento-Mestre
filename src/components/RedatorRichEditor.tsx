@@ -1,7 +1,27 @@
-import React, { useEffect, useImperativeHandle, useRef, forwardRef, useCallback } from 'react';
-import { Code2, Eye } from 'lucide-react';
+import React, { useEffect, useImperativeHandle, useRef, forwardRef, useCallback, useState } from 'react';
+import { Code2, Eye, Maximize2, Minimize2 } from 'lucide-react';
+import type { TamanhoFonteEstilo } from '../documentStyles';
+import {
+  ActiveParagraphInfo,
+  ParagraphOverride,
+  clampCm,
+  computeParagraphIndentGeometry,
+  countWhitespaceStats,
+  formatParagraphDirective,
+  hasAnyParagraphOverride,
+  parseParagraphDirective,
+  parsePtNumber,
+  stripParagraphDirectives,
+} from '../utils/paragraphFormatting';
+import {
+  TextCaseMode,
+  computeDocumentMetrics,
+  isMarkdownTableLine,
+  renderTableBlockHtml,
+  transformTextCase,
+} from '../utils/editorTools';
 
-export type RedatorInlineFormatKind = 'bold' | 'italic' | 'underline' | 'strike' | 'mark' | 'campo';
+export type RedatorInlineFormatKind = 'bold' | 'italic' | 'underline' | 'strike' | 'mark' | 'campo' | 'sup' | 'sub';
 export type RedatorBlockFormatKind = 'ul' | 'ol' | 'quote' | 'hr' | 'inciso' | 'alinea';
 
 export interface RedatorActiveFormats {
@@ -10,6 +30,8 @@ export interface RedatorActiveFormats {
   underline: boolean;
   strike: boolean;
   mark: boolean;
+  sup: boolean;
+  sub: boolean;
   ul: boolean;
   ol: boolean;
   quote: boolean;
@@ -20,18 +42,33 @@ export interface RedatorRichEditorHandle {
   applyBlock: (kind: RedatorBlockFormatKind) => void;
   clearFormatting: () => void;
   focus: () => void;
+  updateActiveParagraph: (patch: Partial<ParagraphOverride>, replace?: boolean) => void;
+  adjustActiveParagraphTab: (direcao: 'aumentar' | 'diminuir') => void;
+  resetActiveParagraph: () => void;
+  resetAllParagraphOverrides: () => void;
+  insertText: (text: string) => void;
+  insertTable: (markdownTable: string) => void;
+  transformCase: (caseMode: TextCaseMode) => boolean;
+  selectNextPlaceholder: () => boolean;
 }
 
 interface RedatorRichEditorProps {
   value: string;
   onChange: (novoTexto: string) => void;
   fonte: 'Times New Roman' | 'Arial' | 'Calibri';
-  tamanhoFonte: '12pt' | '11pt' | '10pt';
+  tamanhoFonte: TamanhoFonteEstilo;
   alinhamento: 'justify' | 'left' | 'center';
+  espacamentoLinhas: number;
   recuoPrimeiraLinha: number;
   recuoSegundaLinha: number;
   margemEsquerda: number;
   margemDireita: number;
+  showNonPrintingChars?: boolean;
+  escopoParagrafo?: 'documento' | 'paragrafo';
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
+  showMetrics?: boolean;
+  onOpenFindReplace?: () => void;
   disabled?: boolean;
   placeholder?: string;
   mode: 'visual' | 'codigo';
@@ -39,6 +76,7 @@ interface RedatorRichEditorProps {
   onTabular: (direcao: 'aumentar' | 'diminuir') => void;
   sanitizarTexto: (texto: string) => string;
   onActiveFormatsChange?: (formats: RedatorActiveFormats) => void;
+  onActiveParagraphChange?: (info: ActiveParagraphInfo | null) => void;
   textareaFallbackRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
@@ -48,6 +86,8 @@ const DEFAULT_ACTIVE_FORMATS: RedatorActiveFormats = {
   underline: false,
   strike: false,
   mark: false,
+  sup: false,
+  sub: false,
   ul: false,
   ol: false,
   quote: false,
@@ -60,13 +100,121 @@ function escapeHtml(text: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function readOverrideFromElement(el: HTMLElement): ParagraphOverride {
+  const ov: ParagraphOverride = {};
+  const i1Attr = el.getAttribute('data-p-i1');
+  if (i1Attr !== null && i1Attr !== '') {
+    const n = parseFloat(i1Attr);
+    if (Number.isFinite(n)) ov.i1 = clampCm(n, 0, 10);
+  }
+  const i2Attr = el.getAttribute('data-p-i2');
+  if (i2Attr !== null && i2Attr !== '') {
+    const n = parseFloat(i2Attr);
+    if (Number.isFinite(n)) ov.i2 = clampCm(n, 0, 10);
+  }
+  const tabAttr = el.getAttribute('data-p-tab');
+  if (tabAttr !== null && tabAttr !== '') {
+    const n = parseInt(tabAttr, 10);
+    if (Number.isFinite(n) && n > 0) ov.tab = Math.min(8, n);
+  }
+  const alAttr = el.getAttribute('data-p-al');
+  if (alAttr === 'justify' || alAttr === 'left' || alAttr === 'center' || alAttr === 'right') {
+    ov.al = alAttr;
+  }
+  const lhAttr = el.getAttribute('data-p-lh');
+  if (lhAttr !== null && lhAttr !== '') {
+    const n = parseFloat(lhAttr);
+    if (Number.isFinite(n) && n >= 1 && n <= 3) ov.lh = Math.round(n * 100) / 100;
+  }
+  return ov;
+}
+
+function applyOverrideToElement(
+  el: HTMLElement,
+  ov: ParagraphOverride,
+  globalI1: number,
+  globalI2: number
+) {
+  const custom = hasAnyParagraphOverride(ov);
+  if (ov.i1 !== undefined) el.setAttribute('data-p-i1', clampCm(ov.i1, 0, 10).toFixed(2));
+  else el.removeAttribute('data-p-i1');
+
+  if (ov.i2 !== undefined) el.setAttribute('data-p-i2', clampCm(ov.i2, 0, 10).toFixed(2));
+  else el.removeAttribute('data-p-i2');
+
+  if (ov.tab !== undefined && ov.tab > 0) el.setAttribute('data-p-tab', String(Math.min(8, ov.tab)));
+  else el.removeAttribute('data-p-tab');
+
+  if (ov.al) el.setAttribute('data-p-al', ov.al);
+  else el.removeAttribute('data-p-al');
+
+  if (ov.lh !== undefined) el.setAttribute('data-p-lh', String(Math.round(ov.lh * 100) / 100));
+  else el.removeAttribute('data-p-lh');
+
+  if (custom) {
+    el.setAttribute('data-p-custom', '1');
+    const geom = computeParagraphIndentGeometry(globalI1, globalI2, ov);
+    if (ov.i1 !== undefined || ov.i2 !== undefined || (ov.tab !== undefined && ov.tab > 0)) {
+      el.style.setProperty('--p-indent-1', geom.cssTextIndent);
+      el.style.setProperty('--p-indent-2', geom.cssPaddingLeft);
+    } else {
+      el.style.removeProperty('--p-indent-1');
+      el.style.removeProperty('--p-indent-2');
+    }
+    if (ov.al) el.style.textAlign = ov.al;
+    else el.style.removeProperty('text-align');
+
+    if (ov.lh !== undefined) el.style.setProperty('--p-line-height', String(ov.lh));
+    else el.style.removeProperty('--p-line-height');
+  } else {
+    el.removeAttribute('data-p-custom');
+    el.style.removeProperty('--p-indent-1');
+    el.style.removeProperty('--p-indent-2');
+    el.style.removeProperty('text-align');
+    el.style.removeProperty('--p-line-height');
+  }
+}
+
+function buildParagraphOpenTag(
+  ov: ParagraphOverride | undefined,
+  globalI1: number,
+  globalI2: number
+): string {
+  if (!ov || !hasAnyParagraphOverride(ov)) return '<p>';
+  const attrs: string[] = ['data-p-custom="1"'];
+  const styles: string[] = [];
+
+  if (ov.i1 !== undefined) attrs.push(`data-p-i1="${clampCm(ov.i1, 0, 10).toFixed(2)}"`);
+  if (ov.i2 !== undefined) attrs.push(`data-p-i2="${clampCm(ov.i2, 0, 10).toFixed(2)}"`);
+  if (ov.tab !== undefined && ov.tab > 0) attrs.push(`data-p-tab="${Math.min(8, ov.tab)}"`);
+  if (ov.al) {
+    attrs.push(`data-p-al="${ov.al}"`);
+    styles.push(`text-align:${ov.al}`);
+  }
+  if (ov.lh !== undefined) {
+    attrs.push(`data-p-lh="${ov.lh}"`);
+    styles.push(`--p-line-height:${ov.lh}`);
+  }
+  if (ov.i1 !== undefined || ov.i2 !== undefined || (ov.tab !== undefined && ov.tab > 0)) {
+    const geom = computeParagraphIndentGeometry(globalI1, globalI2, ov);
+    styles.push(`--p-indent-1:${geom.cssTextIndent}`);
+    styles.push(`--p-indent-2:${geom.cssPaddingLeft}`);
+  }
+  if (styles.length > 0) {
+    attrs.push(`style="${styles.join(';')}"`);
+  }
+  return `<p ${attrs.join(' ')}>`;
+}
+
 /**
- * Converte o texto canônico do Redator (Markdown leve + tags seguras) em HTML limpo
+ * Converte o texto canônico do Redator (Markdown leve + tags seguras + diretivas {{p:...}}) em HTML limpo
  * para edição WYSIWYG em tempo real sem exibir códigos brutos ao usuário.
  */
 export function redatorMarkupToEditorHtml(
   texto: string,
-  sanitizarTexto: (t: string) => string
+  sanitizarTexto: (t: string) => string,
+  globalI1 = 1.5,
+  globalI2 = 0
 ): string {
   if (!texto || !texto.trim()) return '';
 
@@ -82,7 +230,9 @@ export function redatorMarkupToEditorHtml(
     .replace(/&lt;i&gt;([\s\S]*?)&lt;\/i&gt;/gi, '<em>$1</em>')
     .replace(/&lt;em&gt;([\s\S]*?)&lt;\/em&gt;/gi, '<em>$1</em>')
     .replace(/&lt;s&gt;([\s\S]*?)&lt;\/s&gt;/gi, '<del>$1</del>')
-    .replace(/&lt;del&gt;([\s\S]*?)&lt;\/del&gt;/gi, '<del>$1</del>');
+    .replace(/&lt;del&gt;([\s\S]*?)&lt;\/del&gt;/gi, '<del>$1</del>')
+    .replace(/&lt;sup&gt;([\s\S]*?)&lt;\/sup&gt;/gi, '<sup>$1</sup>')
+    .replace(/&lt;sub&gt;([\s\S]*?)&lt;\/sub&gt;/gi, '<sub>$1</sub>');
 
   // Formatação inline Markdown -> HTML semântico
   seguro = seguro.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
@@ -102,11 +252,14 @@ export function redatorMarkupToEditorHtml(
   let emListaUL = false;
   let emListaOL = false;
   let paragrafoAtual: string[] = [];
+  let paragrafoOverrideAtual: ParagraphOverride | undefined = undefined;
 
   const fecharP = () => {
     if (paragrafoAtual.length > 0) {
-      htmlFinal += `<p>${paragrafoAtual.join('<br>')}</p>`;
+      const openTag = buildParagraphOpenTag(paragrafoOverrideAtual, globalI1, globalI2);
+      htmlFinal += `${openTag}${paragrafoAtual.join('<br>')}</p>`;
       paragrafoAtual = [];
+      paragrafoOverrideAtual = undefined;
     }
   };
 
@@ -121,12 +274,31 @@ export function redatorMarkupToEditorHtml(
     }
   };
 
+  let tableBuffer: string[] = [];
+
+  const fecharTabela = () => {
+    if (tableBuffer.length === 0) return;
+    const { html } = renderTableBlockHtml(tableBuffer, 'editor', (cell) => cell);
+    if (html) htmlFinal += html;
+    tableBuffer = [];
+  };
+
   for (let i = 0; i < linhas.length; i++) {
     const l = linhas[i].replace(/^[\s\u00A0\u2000-\u200B\u202F\u205F\u3000\t]+|[\s\u00A0\u2000-\u200B\u202F\u205F\u3000\t]+$/g, '');
     if (!l) {
       fecharP();
       fecharListas();
+      fecharTabela();
       continue;
+    }
+
+    if (isMarkdownTableLine(l)) {
+      fecharP();
+      fecharListas();
+      tableBuffer.push(l);
+      continue;
+    } else if (tableBuffer.length > 0) {
+      fecharTabela();
     }
 
     if (l === '---' || l === '***' || l === '___') {
@@ -175,11 +347,20 @@ export function redatorMarkupToEditorHtml(
     }
 
     fecharListas();
-    paragrafoAtual.push(l);
+    const parsedDir = parseParagraphDirective(l);
+    if (paragrafoAtual.length === 0 && parsedDir.hasCustom) {
+      paragrafoOverrideAtual = parsedDir.override;
+      if (parsedDir.cleanLine.trim()) {
+        paragrafoAtual.push(parsedDir.cleanLine.trim());
+      }
+    } else {
+      paragrafoAtual.push(parsedDir.cleanLine);
+    }
   }
 
   fecharP();
   fecharListas();
+  fecharTabela();
 
   return htmlFinal;
 }
@@ -226,6 +407,12 @@ function serializeInlineNode(node: Node): string {
   }
   if (tag === 'MARK') {
     return wrapInlinePreservingSpaces(inner, '<mark>', '</mark>');
+  }
+  if (tag === 'SUP') {
+    return wrapInlinePreservingSpaces(inner, '<sup>', '</sup>');
+  }
+  if (tag === 'SUB') {
+    return wrapInlinePreservingSpaces(inner, '<sub>', '</sub>');
   }
 
   if (tag === 'SPAN') {
@@ -351,11 +538,46 @@ export function domToRedatorMarkup(root: HTMLElement): string {
       return;
     }
 
+    if (tag === 'TABLE') {
+      flushInlineBuffer();
+      const rows: string[][] = [];
+      el.querySelectorAll('tr').forEach((tr) => {
+        const cells: string[] = [];
+        tr.querySelectorAll(':scope > th, :scope > td').forEach((cell) => {
+          let cellText = '';
+          cell.childNodes.forEach((c) => {
+            cellText += serializeInlineNode(c);
+          });
+          const cleaned = cleanBlockText(cellText)
+            .replace(/\n+/g, ' ')
+            .replace(/\|/g, '/');
+          cells.push(cleaned);
+        });
+        if (cells.length > 0) rows.push(cells);
+      });
+      if (rows.length > 0) {
+        const colCount = Math.max(...rows.map((r) => r.length), 1);
+        const norm = rows.map((r) => {
+          const out = [...r];
+          while (out.length < colCount) out.push('');
+          return out;
+        });
+        const mdLines: string[] = [];
+        mdLines.push(`| ${norm[0].join(' | ')} |`);
+        mdLines.push(`| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`);
+        for (let r = 1; r < norm.length; r++) {
+          mdLines.push(`| ${norm[r].join(' | ')} |`);
+        }
+        blocks.push(mdLines.join('\n'));
+      }
+      return;
+    }
+
     if (tag === 'P' || tag === 'DIV' || tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4') {
       flushInlineBuffer();
-      // Se um DIV contém outros blocos (p/div/ul/ol/blockquote/hr), desce recursivamente
+      // Se um DIV contém outros blocos (p/div/ul/ol/blockquote/hr/table), desce recursivamente
       const hasNestedBlocks = Array.from(el.children).some((child) =>
-        ['P', 'DIV', 'UL', 'OL', 'BLOCKQUOTE', 'HR'].includes(child.tagName.toUpperCase())
+        ['P', 'DIV', 'UL', 'OL', 'BLOCKQUOTE', 'HR', 'TABLE'].includes(child.tagName.toUpperCase())
       );
       if (hasNestedBlocks) {
         el.childNodes.forEach((child) => processNode(child));
@@ -368,7 +590,11 @@ export function domToRedatorMarkup(root: HTMLElement): string {
         pText += serializeInlineNode(c);
       });
       const cleaned = cleanBlockText(pText);
-      if (cleaned) blocks.push(cleaned);
+      if (cleaned) {
+        const ov = readOverrideFromElement(el);
+        const dirPrefix = formatParagraphDirective(ov);
+        blocks.push(`${dirPrefix}${cleaned}`);
+      }
       return;
     }
 
@@ -417,6 +643,84 @@ function unwrapElement(el: HTMLElement) {
   parent.removeChild(el);
 }
 
+function decorateMirrorWithInvisibles(
+  sourceRoot: HTMLElement,
+  mirrorRoot: HTMLElement,
+  globalI1: number,
+  globalI2: number
+) {
+  mirrorRoot.innerHTML = sourceRoot.innerHTML;
+
+  // Insere marcadores de tabulação/recuo nos parágrafos que possuem deslocamento
+  mirrorRoot.querySelectorAll('p').forEach((p) => {
+    const pEl = p as HTMLElement;
+    const ov = readOverrideFromElement(pEl);
+    const geom = computeParagraphIndentGeometry(globalI1, globalI2, ov);
+    if (geom.tabStops > 0 || geom.effectiveI1 > 0 || geom.effectiveI2 > 0) {
+      const arrows = geom.tabStops > 0 ? '→'.repeat(Math.min(4, geom.tabStops)) : '⇥';
+      const tabBadge = document.createElement('span');
+      tabBadge.className = 'sgep-vis-tab-mark';
+      tabBadge.textContent = arrows;
+      pEl.insertBefore(tabBadge, pEl.firstChild);
+    }
+  });
+
+  // Marca quebras de linha suaves (<br>) dentro dos blocos (ignora <br> sentinela no final do bloco)
+  mirrorRoot.querySelectorAll('br').forEach((br) => {
+    if (br.nextSibling) {
+      const marker = document.createElement('span');
+      marker.className = 'sgep-vis-br';
+      br.parentNode?.insertBefore(marker, br);
+    }
+  });
+
+  // Envolve espaços em nós de texto com spans de largura idêntica para exibir · sem deslocar linhas
+  const walker = document.createTreeWalker(mirrorRoot, NodeFilter.SHOW_TEXT);
+  const textNodes: Text[] = [];
+  let curr = walker.nextNode();
+  while (curr) {
+    const parentEl = curr.parentElement;
+    if (parentEl && !parentEl.classList.contains('sgep-vis-tab-mark')) {
+      textNodes.push(curr as Text);
+    }
+    curr = walker.nextNode();
+  }
+
+  for (const textNode of textNodes) {
+    const text = textNode.nodeValue || '';
+    if (!text.includes(' ') && !text.includes('\u00A0')) continue;
+    const frag = document.createDocumentFragment();
+    let buffer = '';
+
+    const flushBuffer = () => {
+      if (buffer) {
+        frag.appendChild(document.createTextNode(buffer));
+        buffer = '';
+      }
+    };
+
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === ' ' || ch === '\u00A0') {
+        flushBuffer();
+        const isDup =
+          text[i - 1] === ' ' ||
+          text[i - 1] === '\u00A0' ||
+          text[i + 1] === ' ' ||
+          text[i + 1] === '\u00A0';
+        const sp = document.createElement('span');
+        sp.className = isDup ? 'sgep-vis-sp sgep-vis-sp-dup' : 'sgep-vis-sp';
+        sp.textContent = ch;
+        frag.appendChild(sp);
+      } else {
+        buffer += ch;
+      }
+    }
+    flushBuffer();
+    textNode.parentNode?.replaceChild(frag, textNode);
+  }
+}
+
 export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRichEditorProps>(
   (
     {
@@ -425,10 +729,17 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
       fonte,
       tamanhoFonte,
       alinhamento,
+      espacamentoLinhas,
       recuoPrimeiraLinha,
       recuoSegundaLinha,
       margemEsquerda,
       margemDireita,
+      showNonPrintingChars = false,
+      escopoParagrafo = 'documento',
+      expanded = false,
+      onToggleExpanded,
+      showMetrics = false,
+      onOpenFindReplace,
       disabled = false,
       placeholder = 'Digite o teor do documento oficial ou utilize a barra de ferramentas de formatação e régua de parágrafos acima...',
       mode,
@@ -436,15 +747,29 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
       onTabular,
       sanitizarTexto,
       onActiveFormatsChange,
+      onActiveParagraphChange,
       textareaFallbackRef,
     },
     ref
   ) => {
     const editorRef = useRef<HTMLDivElement>(null);
+    const mirrorRef = useRef<HTMLDivElement>(null);
     const lastSyncedMarkupRef = useRef<string | null>(null);
     const lastModeRef = useRef<'visual' | 'codigo'>(mode);
+    const lastActiveParagraphElRef = useRef<HTMLElement | null>(null);
     const sanitizarRef = useRef(sanitizarTexto);
     sanitizarRef.current = sanitizarTexto;
+    const [activeParagraphState, setActiveParagraphState] = useState<ActiveParagraphInfo | null>(null);
+
+    const syncInvisiblesMirror = useCallback(() => {
+      if (!showNonPrintingChars || mode !== 'visual') return;
+      const el = editorRef.current;
+      const mirror = mirrorRef.current;
+      if (!el || !mirror) return;
+      mirror.style.width = `${el.clientWidth}px`;
+      decorateMirrorWithInvisibles(el, mirror, recuoPrimeiraLinha, recuoSegundaLinha);
+      mirror.scrollTop = el.scrollTop;
+    }, [showNonPrintingChars, mode, recuoPrimeiraLinha, recuoSegundaLinha]);
 
     // Sincroniza HTML inicial e atualizações externas (IA, Modelos, Undo/Redo, Importação, Troca de Modo)
     useEffect(() => {
@@ -462,25 +787,132 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
         return;
       }
 
-      const nextHtml = redatorMarkupToEditorHtml(value, sanitizarRef.current);
+      const nextHtml = redatorMarkupToEditorHtml(value, sanitizarRef.current, recuoPrimeiraLinha, recuoSegundaLinha);
       if (el.innerHTML !== nextHtml) {
         el.innerHTML = nextHtml;
       }
       lastSyncedMarkupRef.current = value;
-    }, [value, mode]);
+      syncInvisiblesMirror();
+    }, [value, mode, recuoPrimeiraLinha, recuoSegundaLinha, syncInvisiblesMirror]);
+
+    // Atualiza geometria visual de parágrafos customizados quando a régua global muda
+    useEffect(() => {
+      if (mode !== 'visual') return;
+      const el = editorRef.current;
+      if (!el) return;
+      el.querySelectorAll('p[data-p-custom="1"]').forEach((p) => {
+        const pEl = p as HTMLElement;
+        const ov = readOverrideFromElement(pEl);
+        applyOverrideToElement(pEl, ov, recuoPrimeiraLinha, recuoSegundaLinha);
+      });
+      syncInvisiblesMirror();
+    }, [mode, recuoPrimeiraLinha, recuoSegundaLinha, espacamentoLinhas, fonte, tamanhoFonte, alinhamento, margemEsquerda, margemDireita, syncInvisiblesMirror]);
+
+    // Mantém largura do espelho sincronizada com redimensionamentos da janela/modal
+    useEffect(() => {
+      if (!showNonPrintingChars || mode !== 'visual') return;
+      const el = editorRef.current;
+      if (!el) return;
+      syncInvisiblesMirror();
+      if (typeof ResizeObserver === 'undefined') return;
+      const obs = new ResizeObserver(() => {
+        syncInvisiblesMirror();
+      });
+      obs.observe(el);
+      return () => obs.disconnect();
+    }, [showNonPrintingChars, mode, syncInvisiblesMirror]);
 
     // Emite mudanças do DOM visual para o estado canônico redatorTexto
     const emitFromDom = useCallback(() => {
       const el = editorRef.current;
       if (!el) return;
       const markup = domToRedatorMarkup(el);
+      syncInvisiblesMirror();
       if (markup === lastSyncedMarkupRef.current) return;
       lastSyncedMarkupRef.current = markup;
       onChange(markup);
-    }, [onChange]);
+    }, [onChange, syncInvisiblesMirror]);
+
+    const getParagraphElements = useCallback((): HTMLElement[] => {
+      const el = editorRef.current;
+      if (!el) return [];
+      return Array.from(el.children).filter((child) => {
+        const tag = child.tagName.toUpperCase();
+        return tag === 'P' || tag === 'DIV';
+      }) as HTMLElement[];
+    }, []);
+
+    const getSelectedParagraphElements = useCallback((): HTMLElement[] => {
+      const el = editorRef.current;
+      if (!el) return [];
+      const allPs = getParagraphElements();
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        const range = sel.getRangeAt(0);
+        const startP = findAncestorTag(range.startContainer, el, ['P', 'DIV']);
+        const endP = findAncestorTag(range.endContainer, el, ['P', 'DIV']);
+        if (startP && endP && startP !== endP) {
+          const iStart = allPs.indexOf(startP);
+          const iEnd = allPs.indexOf(endP);
+          if (iStart !== -1 && iEnd !== -1) {
+            const from = Math.min(iStart, iEnd);
+            const to = Math.max(iStart, iEnd);
+            return allPs.slice(from, to + 1);
+          }
+        }
+        if (startP && startP !== el) {
+          lastActiveParagraphElRef.current = startP;
+          return [startP];
+        }
+      }
+      if (lastActiveParagraphElRef.current && el.contains(lastActiveParagraphElRef.current)) {
+        return [lastActiveParagraphElRef.current];
+      }
+      return allPs.length > 0 ? [allPs[0]] : [];
+    }, [getParagraphElements]);
+
+    const reportActiveParagraph = useCallback(() => {
+      const el = editorRef.current;
+      if (!el || mode !== 'visual') {
+        setActiveParagraphState(null);
+        onActiveParagraphChange?.(null);
+        return;
+      }
+      const allPs = getParagraphElements();
+      if (allPs.length === 0) {
+        setActiveParagraphState(null);
+        onActiveParagraphChange?.(null);
+        return;
+      }
+      const sel = window.getSelection();
+      let activeP: HTMLElement | null = null;
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        activeP = findAncestorTag(sel.anchorNode, el, ['P', 'DIV']);
+        if (activeP && activeP !== el) {
+          lastActiveParagraphElRef.current = activeP;
+        }
+      }
+      if (!activeP || !el.contains(activeP)) {
+        activeP =
+          lastActiveParagraphElRef.current && el.contains(lastActiveParagraphElRef.current)
+            ? lastActiveParagraphElRef.current
+            : allPs[0];
+      }
+      const idx = Math.max(0, allPs.indexOf(activeP));
+      const ov = readOverrideFromElement(activeP);
+      const info: ActiveParagraphInfo = {
+        index: idx + 1,
+        total: allPs.length,
+        override: ov,
+        hasCustom: hasAnyParagraphOverride(ov),
+      };
+      setActiveParagraphState(info);
+      onActiveParagraphChange?.(info);
+    }, [mode, getParagraphElements, onActiveParagraphChange]);
 
     // Detecta formatações ativas na posição atual do cursor para acender os botões da barra
     const updateActiveFormats = useCallback(() => {
+      reportActiveParagraph();
       if (!onActiveFormatsChange) return;
       if (mode !== 'visual') {
         onActiveFormatsChange(DEFAULT_ACTIVE_FORMATS);
@@ -505,17 +937,21 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
           document.queryCommandState('strikeThrough') ||
           !!findAncestorTag(anchor, el, ['DEL', 'S', 'STRIKE']);
         const mark = !!findAncestorTag(anchor, el, ['MARK']);
+        const sup =
+          document.queryCommandState('superscript') || !!findAncestorTag(anchor, el, ['SUP']);
+        const sub =
+          document.queryCommandState('subscript') || !!findAncestorTag(anchor, el, ['SUB']);
         const ul =
           document.queryCommandState('insertUnorderedList') || !!findAncestorTag(anchor, el, ['UL']);
         const ol =
           document.queryCommandState('insertOrderedList') || !!findAncestorTag(anchor, el, ['OL']);
         const quote = !!findAncestorTag(anchor, el, ['BLOCKQUOTE']);
 
-        onActiveFormatsChange({ bold, italic, underline, strike, mark, ul, ol, quote });
+        onActiveFormatsChange({ bold, italic, underline, strike, mark, sup, sub, ul, ol, quote });
       } catch {
         onActiveFormatsChange(DEFAULT_ACTIVE_FORMATS);
       }
-    }, [mode, onActiveFormatsChange]);
+    }, [mode, onActiveFormatsChange, reportActiveParagraph]);
 
     useEffect(() => {
       if (mode !== 'visual') return;
@@ -834,6 +1270,8 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
               strike: ['~~', '~~', 'texto tachado'],
               mark: ['<mark>', '</mark>', 'texto destacado'],
               campo: ['[', ']', 'PREENCHER'],
+              sup: ['<sup>', '</sup>', '2'],
+              sub: ['<sub>', '</sub>', '2'],
             };
             const [a, d, ph] = map[kind];
             applyTextareaFallback(a, d, ph);
@@ -848,25 +1286,31 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
           const range = ensureSelectionInsideEditor();
           if (!range) return;
 
-          const cmdMap: Record<'bold' | 'italic' | 'underline' | 'strike', string> = {
+          const cmdMap: Record<'bold' | 'italic' | 'underline' | 'strike' | 'sup' | 'sub', string> = {
             bold: 'bold',
             italic: 'italic',
             underline: 'underline',
             strike: 'strikeThrough',
+            sup: 'superscript',
+            sub: 'subscript',
           };
 
-          const labelMap: Record<'bold' | 'italic' | 'underline' | 'strike', string> = {
+          const labelMap: Record<'bold' | 'italic' | 'underline' | 'strike' | 'sup' | 'sub', string> = {
             bold: 'texto em negrito',
             italic: 'texto em itálico',
             underline: 'texto sublinhado',
             strike: 'texto tachado',
+            sup: '2',
+            sub: '2',
           };
 
-          const tagMap: Record<'bold' | 'italic' | 'underline' | 'strike', string> = {
+          const tagMap: Record<'bold' | 'italic' | 'underline' | 'strike' | 'sup' | 'sub', string> = {
             bold: 'strong',
             italic: 'em',
             underline: 'u',
             strike: 'del',
+            sup: 'sup',
+            sub: 'sub',
           };
 
           // Se não há texto selecionado e o editor está vazio, insere exemplo já formatado e selecionado
@@ -934,11 +1378,13 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
         clearFormatting: () => {
           const limparTextoBruto = (str: string) =>
             sanitizarTexto(
-              str
+              stripParagraphDirectives(str)
                 .replace(/\*\*/g, '')
                 .replace(/(?<!\*)\*(?!\*)/g, '')
                 .replace(/<u>|<\/u>/gi, '')
                 .replace(/<mark>|<\/mark>/gi, '')
+                .replace(/<sup>|<\/sup>/gi, '')
+                .replace(/<sub>|<\/sub>/gi, '')
                 .replace(/~~/g, '')
                 .replace(/<del>|<\/del>/gi, '')
                 .replace(/<s>|<\/s>/gi, '')
@@ -970,7 +1416,7 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
           const sel = window.getSelection();
           if (el && sel && sel.rangeCount > 0 && !sel.isCollapsed && el.contains(sel.anchorNode)) {
             document.execCommand('removeFormat', false);
-            const markAnc = findAncestorTag(sel.anchorNode, el, ['MARK', 'U', 'DEL', 'S', 'STRONG', 'B', 'EM', 'I']);
+            const markAnc = findAncestorTag(sel.anchorNode, el, ['MARK', 'U', 'DEL', 'S', 'STRONG', 'B', 'EM', 'I', 'SUP', 'SUB']);
             if (markAnc) unwrapElement(markAnc);
             emitFromDom();
             updateActiveFormats();
@@ -979,11 +1425,284 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
 
           const limpo = limparTextoBruto(value);
           if (el) {
-            el.innerHTML = redatorMarkupToEditorHtml(limpo, sanitizarRef.current);
+            el.innerHTML = redatorMarkupToEditorHtml(limpo, sanitizarRef.current, recuoPrimeiraLinha, recuoSegundaLinha);
           }
           lastSyncedMarkupRef.current = limpo;
           onChange(limpo);
+          syncInvisiblesMirror();
           updateActiveFormats();
+        },
+        updateActiveParagraph: (patch, replace = false) => {
+          if (mode !== 'visual') return;
+          const targets = getSelectedParagraphElements();
+          if (targets.length === 0) return;
+          for (const target of targets) {
+            const current = replace ? {} : readOverrideFromElement(target);
+            const next: ParagraphOverride = { ...current, ...patch };
+            // Remove chaves explícitas undefined
+            if (patch.i1 === undefined && 'i1' in patch) delete next.i1;
+            if (patch.i2 === undefined && 'i2' in patch) delete next.i2;
+            if (patch.tab === undefined && 'tab' in patch) delete next.tab;
+            if (next.tab !== undefined && next.tab <= 0) delete next.tab;
+            if (patch.al === undefined && 'al' in patch) delete next.al;
+            if (patch.lh === undefined && 'lh' in patch) delete next.lh;
+            applyOverrideToElement(target, next, recuoPrimeiraLinha, recuoSegundaLinha);
+          }
+          emitFromDom();
+          reportActiveParagraph();
+        },
+        adjustActiveParagraphTab: (direcao) => {
+          if (mode !== 'visual') return;
+          const targets = getSelectedParagraphElements();
+          if (targets.length === 0) return;
+          for (const target of targets) {
+            const current = readOverrideFromElement(target);
+            const curTab = current.tab || 0;
+            const nextTab = direcao === 'aumentar' ? Math.min(6, curTab + 1) : Math.max(0, curTab - 1);
+            const next: ParagraphOverride = { ...current };
+            if (nextTab > 0) next.tab = nextTab;
+            else delete next.tab;
+            applyOverrideToElement(target, next, recuoPrimeiraLinha, recuoSegundaLinha);
+          }
+          emitFromDom();
+          reportActiveParagraph();
+        },
+        resetActiveParagraph: () => {
+          if (mode !== 'visual') return;
+          const targets = getSelectedParagraphElements();
+          if (targets.length === 0) return;
+          for (const target of targets) {
+            applyOverrideToElement(target, {}, recuoPrimeiraLinha, recuoSegundaLinha);
+          }
+          emitFromDom();
+          reportActiveParagraph();
+        },
+        resetAllParagraphOverrides: () => {
+          const el = editorRef.current;
+          if (mode === 'visual' && el) {
+            el.querySelectorAll('p[data-p-custom="1"]').forEach((p) => {
+              applyOverrideToElement(p as HTMLElement, {}, recuoPrimeiraLinha, recuoSegundaLinha);
+            });
+            emitFromDom();
+            reportActiveParagraph();
+            return;
+          }
+          const cleaned = stripParagraphDirectives(value);
+          if (cleaned !== value) onChange(cleaned);
+        },
+        insertText: (text) => {
+          if (!text) return;
+          if (mode === 'codigo') {
+            const ta = textareaFallbackRef?.current;
+            if (!ta) {
+              onChange(value + text);
+              return;
+            }
+            const start = ta.selectionStart;
+            const end = ta.selectionEnd;
+            const next = ta.value.substring(0, start) + text + ta.value.substring(end);
+            onChange(next);
+            setTimeout(() => {
+              ta.focus();
+              const pos = start + text.length;
+              ta.setSelectionRange(pos, pos);
+            }, 10);
+            return;
+          }
+
+          const range = ensureSelectionInsideEditor();
+          if (!range) return;
+          document.execCommand('insertText', false, text);
+          emitFromDom();
+          updateActiveFormats();
+        },
+        insertTable: (markdownTable) => {
+          if (!markdownTable.trim()) return;
+          if (mode === 'codigo') {
+            const ta = textareaFallbackRef?.current;
+            const block = `\n\n${markdownTable.trim()}\n\n`;
+            if (!ta) {
+              onChange((value ? value.trimEnd() : '') + block);
+              return;
+            }
+            const start = ta.selectionStart;
+            const end = ta.selectionEnd;
+            const next = ta.value.substring(0, start) + block + ta.value.substring(end);
+            onChange(next);
+            setTimeout(() => {
+              ta.focus();
+              const pos = start + block.length;
+              ta.setSelectionRange(pos, pos);
+            }, 10);
+            return;
+          }
+
+          const el = editorRef.current;
+          if (!el) return;
+          const range = ensureSelectionInsideEditor();
+          const sel = window.getSelection();
+          if (!range || !sel) return;
+
+          const tableHtml = redatorMarkupToEditorHtml(markdownTable, sanitizarRef.current, recuoPrimeiraLinha, recuoSegundaLinha);
+          const temp = document.createElement('div');
+          temp.innerHTML = tableHtml;
+          const tableEl = temp.querySelector('table');
+          if (!tableEl) return;
+
+          const afterP = document.createElement('p');
+          afterP.innerHTML = '<br>';
+
+          const currentBlock = findAncestorTag(range.commonAncestorContainer, el, [
+            'P',
+            'DIV',
+            'BLOCKQUOTE',
+            'UL',
+            'OL',
+            'TABLE',
+          ]);
+
+          if (currentBlock && currentBlock.parentNode === el) {
+            currentBlock.after(tableEl, afterP);
+          } else {
+            el.appendChild(tableEl);
+            el.appendChild(afterP);
+          }
+
+          // Foca na primeira célula editável do corpo da tabela
+          const firstCell = tableEl.querySelector('tbody td') || tableEl.querySelector('th');
+          if (firstCell) {
+            const r = document.createRange();
+            r.selectNodeContents(firstCell);
+            sel.removeAllRanges();
+            sel.addRange(r);
+          }
+
+          emitFromDom();
+          updateActiveFormats();
+        },
+        transformCase: (caseMode) => {
+          if (mode === 'codigo') {
+            const ta = textareaFallbackRef?.current;
+            if (!ta) return false;
+            const start = ta.selectionStart;
+            const end = ta.selectionEnd;
+            if (start === end) return false;
+            const selected = ta.value.substring(start, end);
+            const transformed = transformTextCase(selected, caseMode);
+            const next = ta.value.substring(0, start) + transformed + ta.value.substring(end);
+            onChange(next);
+            setTimeout(() => {
+              ta.focus();
+              ta.setSelectionRange(start, start + transformed.length);
+            }, 10);
+            return true;
+          }
+
+          const el = editorRef.current;
+          if (!el) return false;
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0 && !sel.isCollapsed && el.contains(sel.anchorNode)) {
+            const range = sel.getRangeAt(0);
+            const selectedText = range.toString();
+            if (!selectedText.trim()) return false;
+            const transformed = transformTextCase(selectedText, caseMode);
+            document.execCommand('insertText', false, transformed);
+            emitFromDom();
+            updateActiveFormats();
+            return true;
+          }
+
+          // Se não há seleção de texto, aplica no parágrafo ativo atual
+          const targets = getSelectedParagraphElements();
+          if (targets.length === 0) return false;
+          const target = targets[0];
+          const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+          const nodes: Text[] = [];
+          let curr = walker.nextNode();
+          while (curr) {
+            nodes.push(curr as Text);
+            curr = walker.nextNode();
+          }
+          if (nodes.length === 0) return false;
+          const fullText = nodes.map((n) => n.nodeValue || '').join('');
+          const converted = transformTextCase(fullText, caseMode);
+          let cursor = 0;
+          for (const tn of nodes) {
+            const len = (tn.nodeValue || '').length;
+            tn.nodeValue = converted.slice(cursor, cursor + len);
+            cursor += len;
+          }
+          emitFromDom();
+          updateActiveFormats();
+          return true;
+        },
+        selectNextPlaceholder: () => {
+          if (mode === 'codigo') {
+            const ta = textareaFallbackRef?.current;
+            if (!ta) return false;
+            const regex = /\[([A-ZÀ-Ú0-9_\-/\s]{3,})\]/g;
+            const startAfter = ta.selectionEnd || 0;
+            let match: RegExpExecArray | null = null;
+            let firstMatch: RegExpExecArray | null = null;
+            let m: RegExpExecArray | null;
+            while ((m = regex.exec(ta.value)) !== null) {
+              if (!firstMatch) firstMatch = m;
+              if (m.index >= startAfter) {
+                match = m;
+                break;
+              }
+            }
+            const chosen = match || firstMatch;
+            if (!chosen) return false;
+            ta.focus();
+            ta.setSelectionRange(chosen.index, chosen.index + chosen[0].length);
+            return true;
+          }
+
+          const el = editorRef.current;
+          if (!el) return false;
+          const badges = Array.from(el.querySelectorAll('span[data-redator-campo="1"]')) as HTMLElement[];
+          if (badges.length === 0) {
+            // Fallback: busca texto literal [CAMPO] em nós de texto
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let node = walker.nextNode();
+            while (node) {
+              const txt = node.nodeValue || '';
+              const m = txt.match(/\[([A-ZÀ-Ú0-9_\-/\s]{3,})\]/);
+              if (m && m.index !== undefined) {
+                el.focus();
+                const r = document.createRange();
+                r.setStart(node, m.index);
+                r.setEnd(node, m.index + m[0].length);
+                const sel = window.getSelection();
+                sel?.removeAllRanges();
+                sel?.addRange(r);
+                (node.parentElement as HTMLElement | null)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return true;
+              }
+              node = walker.nextNode();
+            }
+            return false;
+          }
+
+          const sel = window.getSelection();
+          let nextIdx = 0;
+          if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+            const currentBadge = findAncestorTag(sel.anchorNode, el, ['SPAN']);
+            const curIdx = currentBadge ? badges.indexOf(currentBadge) : -1;
+            if (curIdx !== -1) {
+              nextIdx = (curIdx + 1) % badges.length;
+            }
+          }
+          const targetBadge = badges[nextIdx];
+          el.focus();
+          const r = document.createRange();
+          r.selectNodeContents(targetBadge);
+          sel?.removeAllRanges();
+          sel?.addRange(r);
+          targetBadge.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          updateActiveFormats();
+          return true;
         },
       }),
       [
@@ -991,6 +1710,8 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
         value,
         onChange,
         sanitizarTexto,
+        recuoPrimeiraLinha,
+        recuoSegundaLinha,
         textareaFallbackRef,
         applyTextareaFallback,
         applyTextareaPrefixFallback,
@@ -998,6 +1719,9 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
         ensureSelectionInsideEditor,
         emitFromDom,
         updateActiveFormats,
+        reportActiveParagraph,
+        getSelectedParagraphElements,
+        syncInvisiblesMirror,
         toggleBlockquote,
         insertHorizontalRule,
         insertNormativePrefix,
@@ -1026,8 +1750,65 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
 
     const handleKeyDownVisual = (e: React.KeyboardEvent<HTMLDivElement>) => {
       if (e.key === 'Tab') {
+        const el = editorRef.current;
+        const sel = window.getSelection();
+        // Dentro de célula de tabela: Tab navega para próxima/anterior célula (como no Word!)
+        if (el && sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+          const cell = findAncestorTag(sel.anchorNode, el, ['TD', 'TH']);
+          const table = cell ? findAncestorTag(cell, el, ['TABLE']) : null;
+          if (cell && table) {
+            e.preventDefault();
+            const allCells = Array.from(table.querySelectorAll('th, td')) as HTMLElement[];
+            const curIdx = allCells.indexOf(cell);
+            const nextIdx = e.shiftKey ? curIdx - 1 : curIdx + 1;
+            if (nextIdx >= 0 && nextIdx < allCells.length) {
+              const r = document.createRange();
+              r.selectNodeContents(allCells[nextIdx]);
+              sel.removeAllRanges();
+              sel.addRange(r);
+            } else if (!e.shiftKey) {
+              // Tab na última célula adiciona automaticamente uma nova linha à tabela!
+              const tbody = table.querySelector('tbody') || table;
+              const lastRow = tbody.querySelector('tr:last-child');
+              const cols = lastRow ? lastRow.children.length : 2;
+              const newTr = document.createElement('tr');
+              for (let c = 0; c < cols; c++) {
+                const td = document.createElement('td');
+                td.innerHTML = '<br>';
+                newTr.appendChild(td);
+              }
+              tbody.appendChild(newTr);
+              const firstNewTd = newTr.querySelector('td');
+              if (firstNewTd) {
+                const r = document.createRange();
+                r.setStart(firstNewTd, 0);
+                r.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(r);
+              }
+              emitFromDom();
+            }
+            return;
+          }
+        }
+
         e.preventDefault();
-        onTabular(e.shiftKey ? 'diminuir' : 'aumentar');
+        if (escopoParagrafo === 'paragrafo') {
+          const targets = getSelectedParagraphElements();
+          for (const target of targets) {
+            const current = readOverrideFromElement(target);
+            const curTab = current.tab || 0;
+            const nextTab = e.shiftKey ? Math.max(0, curTab - 1) : Math.min(6, curTab + 1);
+            const next: ParagraphOverride = { ...current };
+            if (nextTab > 0) next.tab = nextTab;
+            else delete next.tab;
+            applyOverrideToElement(target, next, recuoPrimeiraLinha, recuoSegundaLinha);
+          }
+          emitFromDom();
+          reportActiveParagraph();
+        } else {
+          onTabular(e.shiftKey ? 'diminuir' : 'aumentar');
+        }
         return;
       }
 
@@ -1048,6 +1829,9 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
           document.execCommand('underline', false);
           emitFromDom();
           updateActiveFormats();
+        } else if (k === 'h' && onOpenFindReplace) {
+          e.preventDefault();
+          onOpenFindReplace();
         }
       }
     };
@@ -1055,6 +1839,7 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
     // Cálculos exatos de recuo de 1ª e 2ª linha e margem visual proporcional no editor
     const recuo1 = Number.isFinite(recuoPrimeiraLinha) ? Math.max(0, recuoPrimeiraLinha) : 0;
     const recuo2 = Number.isFinite(recuoSegundaLinha) ? Math.max(0, recuoSegundaLinha) : 0;
+    const lineHeightVal = Number.isFinite(espacamentoLinhas) ? espacamentoLinhas : 1.5;
     const diffIndentCm = (recuo1 - recuo2).toFixed(2);
     const padLeftCm = recuo2.toFixed(2);
 
@@ -1070,9 +1855,23 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
       paddingRight: `${visualPadRightPx}px`,
       '--redator-indent-1': recuo2 > 0 ? `${diffIndentCm}cm` : recuo1 > 0 ? `${recuo1.toFixed(2)}cm` : '0cm',
       '--redator-indent-2': recuo2 > 0 ? `${padLeftCm}cm` : '0cm',
+      '--redator-line-height': String(lineHeightVal),
     };
 
     const isVazio = !value.trim();
+    const wsStats = showNonPrintingChars ? countWhitespaceStats(value) : null;
+    const metrics = showMetrics
+      ? computeDocumentMetrics(value, {
+          fontSizePt: parsePtNumber(tamanhoFonte),
+          lineHeight: lineHeightVal,
+          margemEsq: margemEsquerda,
+          margemDir: margemDireita,
+        })
+      : null;
+
+    const heightClasses = expanded
+      ? 'min-h-[420px] max-h-[70vh]'
+      : 'min-h-[220px] max-h-[460px]';
 
     return (
       <div className="border border-slate-300 dark:border-slate-700 border-t-0 rounded-b-xl bg-white dark:bg-slate-800 shadow-sm overflow-hidden transition-colors">
@@ -1084,10 +1883,11 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
                 style={{
                   fontFamily: getFontFamilyCss(fonte),
                   fontSize: tamanhoFonte,
+                  lineHeight: lineHeightVal,
                   paddingLeft: `${visualPadLeftPx}px`,
                   paddingRight: `${visualPadRightPx}px`,
                 }}
-                className="pointer-events-none select-none absolute inset-x-0 top-3.5 text-slate-400 dark:text-slate-500 leading-relaxed"
+                className="pointer-events-none select-none absolute inset-x-0 top-3.5 text-slate-400 dark:text-slate-500"
               >
                 {placeholder}
               </div>
@@ -1104,6 +1904,11 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
                 emitFromDom();
                 updateActiveFormats();
               }}
+              onScroll={(e) => {
+                if (mirrorRef.current) {
+                  mirrorRef.current.scrollTop = e.currentTarget.scrollTop;
+                }
+              }}
               onFocus={() => {
                 try {
                   document.execCommand('defaultParagraphSeparator', false, 'p');
@@ -1118,15 +1923,23 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
               onKeyDown={handleKeyDownVisual}
               onPaste={handlePasteVisual}
               style={editorStyle}
-              className={`sgep-rich-editor min-h-[220px] max-h-[460px] overflow-y-auto py-3.5 text-slate-900 dark:text-slate-100 leading-relaxed focus:outline-hidden transition-opacity ${
+              className={`sgep-rich-editor ${heightClasses} overflow-y-auto py-3.5 text-slate-900 dark:text-slate-100 focus:outline-hidden transition-all ${
                 disabled ? 'opacity-40 pointer-events-none' : ''
               }`}
             />
+            {showNonPrintingChars && (
+              <div
+                ref={mirrorRef}
+                aria-hidden="true"
+                style={editorStyle}
+                className="sgep-rich-editor sgep-invisibles-mirror absolute top-0 left-0 bottom-0 py-3.5 z-10"
+              />
+            )}
           </div>
         ) : (
           <textarea
             ref={textareaFallbackRef}
-            rows={9}
+            rows={expanded ? 18 : 9}
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onPaste={(e) => {
@@ -1150,25 +1963,69 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
               if (e.key === 'Tab') {
                 e.preventDefault();
                 onTabular(e.shiftKey ? 'diminuir' : 'aumentar');
+              } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h' && onOpenFindReplace) {
+                e.preventDefault();
+                onOpenFindReplace();
               }
             }}
             style={{
               tabSize: 4,
               MozTabSize: 4,
+              lineHeight: lineHeightVal,
             }}
-            className={`w-full px-3.5 py-3 bg-white dark:bg-slate-800 text-xs font-mono leading-relaxed text-slate-800 dark:text-slate-200 focus:outline-hidden transition-opacity ${
+            className={`w-full px-3.5 py-3 bg-white dark:bg-slate-800 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-hidden transition-opacity ${
               disabled ? 'opacity-40 pointer-events-none' : ''
             }`}
             placeholder={placeholder}
           />
         )}
 
-        {/* Barra de Status da Edição em Tempo Real & Alternador Visual/Código */}
+        {/* Legenda de Caracteres Não Imprimíveis (quando ativo) */}
+        {showNonPrintingChars && wsStats && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1 bg-sky-50/90 dark:bg-sky-950/50 border-t border-sky-200 dark:border-sky-800/80 text-[10px] text-sky-900 dark:text-sky-200">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span className="font-bold">Marcas de Formatação Visíveis:</span>
+              <span>
+                <strong className="text-blue-600 dark:text-blue-400">¶</strong> {wsStats.paragrafos} parágrafo(s)
+              </span>
+              <span>
+                <strong className="text-blue-600 dark:text-blue-400">·</strong> espaços
+              </span>
+              <span>
+                <strong className="text-sky-600 dark:text-sky-400">↵</strong> {wsStats.quebrasLinha} quebra(s)
+              </span>
+              <span>
+                <strong className="text-indigo-600 dark:text-indigo-400">→ / ⇥</strong> recuos/tabs
+              </span>
+              {wsStats.espacosDuplos > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-bold">
+                  ·· {wsStats.espacosDuplos} espaço(s) duplo(s)
+                </span>
+              )}
+            </div>
+            {wsStats.espacosDuplos > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const limpo = value.replace(/[ ]{2,}/g, ' ');
+                  if (limpo !== value) onChange(limpo);
+                }}
+                className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] cursor-pointer transition-colors"
+              >
+                Remover espaços duplos
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Barra de Status da Edição em Tempo Real, Métricas A4 & Alternador Visual/Código */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 dark:bg-slate-900/70 border-t border-slate-200 dark:border-slate-700/80 text-[10px] text-slate-500 dark:text-slate-400">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="font-semibold text-slate-700 dark:text-slate-300">{fonte}</span>
             <span>•</span>
             <span>{tamanhoFonte}</span>
+            <span>•</span>
+            <span>Entrelinhas: <strong className="text-slate-700 dark:text-slate-200">{String(lineHeightVal).replace('.', ',')}</strong></span>
             <span>•</span>
             <span>{getAlinhamentoLabel(alinhamento)}</span>
             <span>•</span>
@@ -1183,35 +2040,86 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
                 </span>
               </>
             )}
+            {mode === 'visual' && activeParagraphState && (
+              <>
+                <span>•</span>
+                <span className={activeParagraphState.hasCustom ? 'text-indigo-700 dark:text-indigo-300 font-bold' : ''}>
+                  Parág. {activeParagraphState.index}/{activeParagraphState.total}
+                  {activeParagraphState.hasCustom ? ' ★' : ''}
+                </span>
+              </>
+            )}
+            {metrics && (
+              <>
+                <span>•</span>
+                <span title={`${metrics.caracteres} caracteres • Leitura estimada: ~${metrics.tempoLeituraMin} min`}>
+                  <strong className="text-slate-700 dark:text-slate-200">{metrics.palavras}</strong> pal. •{' '}
+                  <strong className="text-slate-700 dark:text-slate-200">~{metrics.paginasEstimadas}</strong> pág. A4
+                </span>
+                {metrics.camposPendentes.length > 0 && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (ref && typeof ref !== 'function' && ref.current) {
+                        ref.current.selectNextPlaceholder();
+                      }
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700 font-bold text-[10px] cursor-pointer transition-colors"
+                    title="Clique para saltar e selecionar o próximo [CAMPO] pendente de preenchimento"
+                  >
+                    {metrics.camposPendentes.length} [CAMPO] • Ir ao próximo →
+                  </button>
+                )}
+              </>
+            )}
           </div>
 
-          <div className="inline-flex items-center bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-md border border-slate-300/60 dark:border-slate-700">
-            <button
-              type="button"
-              onClick={() => onModeChange('visual')}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition-all cursor-pointer ${
-                mode === 'visual'
-                  ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-2xs font-bold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-              title="Exibe negrito, itálico, fonte, recuos e margens em tempo real sem códigos"
-            >
-              <Eye className="w-3 h-3" />
-              <span>Visual (Tempo Real)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onModeChange('codigo')}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition-all cursor-pointer ${
-                mode === 'codigo'
-                  ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-2xs font-bold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-              title="Alternar para edição de texto puro com marcações"
-            >
-              <Code2 className="w-3 h-3" />
-              <span>Código</span>
-            </button>
+          <div className="flex items-center gap-1.5">
+            {onToggleExpanded && (
+              <button
+                type="button"
+                onClick={onToggleExpanded}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold transition-all cursor-pointer ${
+                  expanded
+                    ? 'bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-200 border-indigo-300 dark:border-indigo-700 font-bold'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+                title={expanded ? 'Restaurar altura padrão do editor' : 'Expandir área do editor (Modo Foco para textos longos)'}
+              >
+                {expanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                <span className="hidden sm:inline">{expanded ? 'Reduzir' : 'Expandir'}</span>
+              </button>
+            )}
+
+            <div className="inline-flex items-center bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-md border border-slate-300/60 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => onModeChange('visual')}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition-all cursor-pointer ${
+                  mode === 'visual'
+                    ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-2xs font-bold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+                title="Exibe negrito, itálico, fonte, recuos, tabelas e margens em tempo real sem códigos"
+              >
+                <Eye className="w-3 h-3" />
+                <span>Visual (Tempo Real)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onModeChange('codigo')}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition-all cursor-pointer ${
+                  mode === 'codigo'
+                    ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-2xs font-bold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+                title="Alternar para edição de texto puro com marcações"
+              >
+                <Code2 className="w-3 h-3" />
+                <span>Código</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

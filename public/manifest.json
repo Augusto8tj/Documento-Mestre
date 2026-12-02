@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "DOCS PMRC — Banco Mestre Administrativo de Rio Claro RJ",
-  "short_name": "DOCS PMRC",
+  "name": "Docs PMRC — Prefeitura Municipal de Rio Claro RJ",
+  "short_name": "Docs PMRC",
   "description": "Sistema Oficial de Gestão Documental e Numeração de Memorandos e Ofícios - Prefeitura Municipal de Rio Claro RJ",
   "theme_color": "#082552",
   "background_color": "#ffffff",
@@ -11,24 +11,19 @@
   "scope": "/",
   "icons": [
     {
-      "src": "/favicon.ico",
-      "sizes": "16x16 32x32 48x48 64x64 128x128 256x256",
-      "type": "image/x-icon"
-    },
-    {
-      "src": "/pwa-192x192.png",
+      "src": "/docs-pmrc-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa-512x512.png",
+      "src": "/docs-pmrc-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa-maskable-512x512.png",
+      "src": "/docs-pmrc-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

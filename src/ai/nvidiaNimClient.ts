@@ -4,7 +4,7 @@
  * Referência: SGEP Web Enterprise — Motor de Inteligência Híbrido
  */
 
-import { maskPII } from '../lib/piiMasking';
+import { maskPII } from '../lib/piiMasking.ts';
 
 export const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 export const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-bolt-e4b';

@@ -29,7 +29,7 @@ interface AjudaAssistenteIAProps {
   activeSecretaria?: string;
   userName?: string;
   onAbrirGuiaCompleto?: () => void;
-  onIrParaAbaGuia?: (aba: 'escrever' | 'estilos' | 'importar' | 'numero' | 'livro' | 'senha' | 'comissoes' | 'app' | 'admin' | 'glossario' | 'faq') => void;
+  onIrParaAbaGuia?: (aba: 'escrever' | 'chefia' | 'sei' | 'ler_responder' | 'estilos' | 'importar' | 'numero' | 'livro' | 'senha' | 'comissoes' | 'app' | 'admin' | 'glossario' | 'faq') => void;
   initialQuestion?: string;
 }
 
@@ -45,37 +45,37 @@ function formatModelLabel(fonte?: string | null): string | null {
 }
 
 const SUGESTOES_HERO = [
-  'Como clonar o estilo de um PDF ou Word do meu setor?',
-  'Como colocar assinatura dupla (Prefeito + Secretário)?',
-  'Como funciona o Marco Zero da numeração?',
-  'Onde encontro modelos da Procuradoria, Gabinete e Licitações?',
+  'Como usar a Pasta da Chefia para redigir em nome do Prefeito ou Secretário sem queimar número?',
+  'Quais ferramentas existem no Modo Avançado do Redator (¶, Aa Itens, Ctrl+H, tabelas)?',
+  'Como usar "Ler & Responder com IA" protegendo dados pela LGPD?',
+  'Como editar um documento já salvo mantendo o mesmo número oficial?',
 ];
 
 const SUGESTOES_GUIA: Array<{ categoria: string; perguntas: string[] }> = [
   {
-    categoria: 'Redator & Estilos Visuais',
+    categoria: 'Assessoria, Chefia & Redator Avançado',
     perguntas: [
-      'Como clonar o estilo visual de um PDF, DOCX ou ODT do meu setor?',
-      'Como configurar Assinatura Dupla / Referendo (Prefeito + Secretário)?',
-      'Qual a diferença entre o Modo Simples e o Modo Avançado no Redator?',
-      'Como mudar a cor, cabeçalho e rodapé do papel timbrado?',
+      'Como vincular autoridades (Vínculo de Assessoria) e usar a Pasta da Chefia sem queimar número?',
+      'Como personalizar parágrafos individuais, espaçamento, caracteres ¶ e fontes (Aa Itens) no Modo Avançado?',
+      'Como editar o chamamento inicial (vocativo) e incluir a Matrícula nº nas assinaturas?',
+      'Como editar um documento já salvo no Livro de Numeração com registro em auditoria?',
     ],
   },
   {
-    categoria: 'Numeração, Livro & Planilha',
+    categoria: 'Ler & Responder (LGPD) & SEI-RJ',
     perguntas: [
-      'Como gerar número oficial sem duplicar entre secretarias?',
-      'Quando devo usar Higienização (Excluir) ou Anulação de número?',
-      'Como configurar o Marco Zero de uma secretaria nova?',
-      'Como responder ou reaproveitar um documento do Livro?',
+      'Como usar "Ler, Entender & Responder com IA" para despachos ou decisões judiciais?',
+      'Como o Escudo LGPD e o Modo 100% Local protegem CPFs, saúde, menores e Segredo de Justiça?',
+      'Como ativar o Modo SEI-RJ e copiar HTML limpo para o Editor Interno do SEI?',
+      'Como movimentar o chat flutuante "Suporte IA" e usar a Visão Contextual da Tela?',
     ],
   },
   {
-    categoria: 'OCR, Assinatura Digital & Setores',
+    categoria: 'Estilos, Numeração, OCR & Gestão',
     perguntas: [
+      'Como clonar o estilo visual de um PDF, DOCX ou ODT e configurar Assinatura Dupla?',
       'O que acontece quando importo um PDF com assinatura digital Gov.br ou ICP-Brasil?',
-      'Como o OCR abastece servidores, cargos e departamentos do sistema?',
-      'Quais modelos já existem para Gabinete, PGM, Controladoria, Finanças e Lei 14.133?',
+      'Quando devo usar Higienização (Excluir) ou Anulação de número?',
       'Como montar assinaturas em trio para Comissões de PAD/Sindicância?',
     ],
   },
@@ -199,6 +199,14 @@ export const AjudaAssistenteIA: React.FC<AjudaAssistenteIAProps> = ({
   const [isHeroAnswerExpanded, setIsHeroAnswerExpanded] = useState(true);
   const [modeloAtivo, setModeloAtivo] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const clean = (initialQuestion || '').trim();
+    if (clean) {
+      setPergunta(clean);
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+    }
+  }, [initialQuestion]);
 
   useEffect(() => {
     let cancelled = false;
@@ -328,7 +336,7 @@ export const AjudaAssistenteIA: React.FC<AjudaAssistenteIAProps> = ({
               value={pergunta}
               onChange={e => setPergunta(e.target.value)}
               disabled={isLoading}
-              placeholder="Ex.: Como clonar o estilo de um PDF do Gabinete ou colocar 2 assinaturas?"
+              placeholder="Ex.: Como usar o Modo SEI-RJ, clonar um PDF do Gabinete ou pesquisar com Ctrl+K?"
               className="w-full px-3.5 py-2.5 bg-white/15 hover:bg-white/20 focus:bg-white/25 border border-white/30 rounded-xl text-xs sm:text-sm text-white placeholder:text-white/65 focus:outline-none focus:ring-2 focus:ring-white/70 transition-colors"
             />
           </div>
@@ -513,7 +521,7 @@ export const AjudaAssistenteIA: React.FC<AjudaAssistenteIAProps> = ({
             value={pergunta}
             onChange={e => setPergunta(e.target.value)}
             disabled={isLoading}
-            placeholder="Digite sua dúvida sobre o sistema... (ex.: Como importar um PDF escaneado e salvar o estilo do setor?)"
+            placeholder="Digite sua dúvida sobre o sistema... (ex.: Como copiar texto limpo para o SEI-RJ ou clonar o estilo de um PDF?)"
             className="flex-1 px-3.5 py-2.5 bg-white dark:bg-slate-900 border border-violet-300 dark:border-violet-700 rounded-xl text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500"
           />
           <button
@@ -642,9 +650,13 @@ export const AjudaAssistenteIA: React.FC<AjudaAssistenteIAProps> = ({
           {(
             [
               { id: 'escrever', label: 'Redator' },
+              { id: 'chefia', label: 'Assessoria & Chefia' },
+              { id: 'sei', label: 'Integração SEI-RJ' },
+              { id: 'ler_responder', label: 'Ler & Responder (LGPD)' },
               { id: 'estilos', label: 'Estilos, Setores & PGM' },
               { id: 'importar', label: 'Importar & OCR' },
               { id: 'numero', label: 'Numeração & Marco Zero' },
+              { id: 'livro', label: 'Livro & Edição' },
               { id: 'admin', label: 'Administração' },
               { id: 'faq', label: 'FAQ' },
             ] as const

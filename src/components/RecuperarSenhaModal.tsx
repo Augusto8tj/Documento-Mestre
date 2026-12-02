@@ -234,6 +234,12 @@ export const RecuperarSenhaModal: React.FC<RecuperarSenhaModalProps> = ({
       return;
     }
 
+    const senhaDigitada = senhaInput.trim();
+    if (senhaDigitada && senhaDigitada.length < 6) {
+      onShowToast('A senha escolhida deve possuir pelo menos 6 caracteres.', 'Atenção', true);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const novoUsuario: Partial<UsuarioSistema> = {
@@ -247,7 +253,7 @@ export const RecuperarSenhaModal: React.FC<RecuperarSenhaModalProps> = ({
         ativo: false
       };
 
-      const senhaFinal = senhaInput.trim() || '123456';
+      const senhaFinal = senhaDigitada || '123456';
       const ok = await onCadastrarServidor(novoUsuario, senhaFinal);
 
       if (ok) {

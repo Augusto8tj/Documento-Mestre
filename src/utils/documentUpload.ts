@@ -1823,3 +1823,78 @@ export async function parseUploadedDocumentFile(
     estiloVisual: localParsed.estiloVisual || normalizeEstiloVisualExtraido(null, { fileName: file.name }),
   };
 }
+
+export interface LocalTriageExtraction {
+  fileName: string;
+  formato: string;
+  texto: string;
+  paginas?: number;
+  isEscaneado?: boolean;
+  possuiAssinaturaDigital?: boolean;
+  aviso?: string;
+}
+
+/**
+ * Extrai texto estritamente de forma local (navegador ou servidor local, SEM enviar arquivo
+ * para nenhuma API externa de IA/OCR), garantindo conformidade LGPD antes da triagem.
+ */
+export async function extractLocalTextForTriage(file: File): Promise<LocalTriageExtraction> {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const isPdf = ext === 'pdf' || file.type === 'application/pdf';
+
+  if (isPdf) {
+    if (file.size > MAX_PDF_UPLOAD_BYTES) {
+      throw new Error(`O arquivo PDF "${file.name}" excede o limite de 10 MB.`);
+    }
+    const buffer = await file.arrayBuffer();
+    const hashSha256 = await computeSha256Hex(buffer);
+    const localSig = detectPdfBinarySignature(buffer, hashSha256);
+    const base64 = await fileToBase64(file);
+
+    const resp = await fetch('/api/documents/extract-pdf-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: file.name, fileBase64: base64 }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data?.success) {
+      throw new Error(data?.error || 'Não foi possível extrair o texto local deste PDF.');
+    }
+
+    const texto = normalizeLineBreaks(String(data.texto || ''));
+    const isEscaneado = Boolean(data.isEscaneado || texto.length < 40);
+    return {
+      fileName: file.name,
+      formato: 'PDF',
+      texto,
+      paginas: data.paginas,
+      isEscaneado,
+      possuiAssinaturaDigital: localSig.detectada,
+      aviso: isEscaneado
+        ? 'Este PDF parece ser escaneado (imagem sem texto pesquisável). Por proteção LGPD, o arquivo não foi enviado para OCR em nuvem. Copie o texto diretamente do PJe/SEI ou use "Importar / OCR" caso o documento não seja sigiloso.'
+        : undefined,
+    };
+  }
+
+  if (['jpg', 'jpeg', 'png', 'webp'].includes(ext) || file.type.startsWith('image/')) {
+    return {
+      fileName: file.name,
+      formato: 'IMAGEM',
+      texto: '',
+      isEscaneado: true,
+      aviso:
+        'Imagens/fotos exigem OCR externo. Para proteger dados sigilosos (LGPD), copie e cole o texto do documento aqui ou utilize "Importar / OCR" apenas para documentos não sigilosos.',
+    };
+  }
+
+  const buffer = await file.arrayBuffer();
+  const hashSha256 = await computeSha256Hex(buffer);
+  const { parsed, localSignature } = await extractLocalOrServerDocument(file, buffer, hashSha256);
+  return {
+    fileName: file.name,
+    formato: parsed.formatoOriginal,
+    texto: normalizeLineBreaks(parsed.texto || ''),
+    possuiAssinaturaDigital: localSignature.detectada,
+  };
+}
+
