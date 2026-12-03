@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef, forwardRef, useCallback, useState } from 'react';
-import { Code2, Eye, Maximize2, Minimize2 } from 'lucide-react';
+import { Code2, Eye, Maximize2, Minimize2, Minus, Plus, Table as TableIcon, Trash2 } from 'lucide-react';
 import type { TamanhoFonteEstilo } from '../documentStyles';
 import {
   ActiveParagraphInfo,
@@ -48,8 +48,21 @@ export interface RedatorRichEditorHandle {
   resetAllParagraphOverrides: () => void;
   insertText: (text: string) => void;
   insertTable: (markdownTable: string) => void;
+  addTableRow: () => boolean;
+  deleteTableRow: () => boolean;
+  addTableColumn: () => boolean;
+  deleteTableColumn: () => boolean;
+  deleteActiveTable: () => boolean;
   transformCase: (caseMode: TextCaseMode) => boolean;
   selectNextPlaceholder: () => boolean;
+}
+
+interface ActiveTableInfo {
+  rowIndex: number;
+  totalRows: number;
+  colIndex: number;
+  totalCols: number;
+  isHeaderRow: boolean;
 }
 
 interface RedatorRichEditorProps {
@@ -757,9 +770,11 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
     const lastSyncedMarkupRef = useRef<string | null>(null);
     const lastModeRef = useRef<'visual' | 'codigo'>(mode);
     const lastActiveParagraphElRef = useRef<HTMLElement | null>(null);
+    const lastActiveTableCellRef = useRef<{ table: HTMLTableElement; cell: HTMLTableCellElement } | null>(null);
     const sanitizarRef = useRef(sanitizarTexto);
     sanitizarRef.current = sanitizarTexto;
     const [activeParagraphState, setActiveParagraphState] = useState<ActiveParagraphInfo | null>(null);
+    const [activeTableInfo, setActiveTableInfo] = useState<ActiveTableInfo | null>(null);
 
     const syncInvisiblesMirror = useCallback(() => {
       if (!showNonPrintingChars || mode !== 'visual') return;
@@ -910,9 +925,287 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
       onActiveParagraphChange?.(info);
     }, [mode, getParagraphElements, onActiveParagraphChange]);
 
+    const getActiveTableContext = useCallback((): {
+      table: HTMLTableElement;
+      tr: HTMLTableRowElement;
+      cell: HTMLTableCellElement;
+    } | null => {
+      const el = editorRef.current;
+      if (!el || mode !== 'visual') return null;
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        const cell = findAncestorTag(sel.anchorNode, el, ['TD', 'TH']) as HTMLTableCellElement | null;
+        const tr = cell ? (findAncestorTag(cell, el, ['TR']) as HTMLTableRowElement | null) : null;
+        const table = tr ? (findAncestorTag(tr, el, ['TABLE']) as HTMLTableElement | null) : null;
+        if (cell && tr && table) {
+          lastActiveTableCellRef.current = { table, cell };
+          return { table, tr, cell };
+        }
+      }
+      const saved = lastActiveTableCellRef.current;
+      if (saved && el.contains(saved.table) && el.contains(saved.cell)) {
+        const tr = findAncestorTag(saved.cell, el, ['TR']) as HTMLTableRowElement | null;
+        if (tr) return { table: saved.table, tr, cell: saved.cell };
+      }
+      return null;
+    }, [mode]);
+
+    const refreshActiveTableInfo = useCallback(() => {
+      const el = editorRef.current;
+      if (!el || mode !== 'visual') {
+        lastActiveTableCellRef.current = null;
+        setActiveTableInfo(null);
+        return;
+      }
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        const cell = findAncestorTag(sel.anchorNode, el, ['TD', 'TH']) as HTMLTableCellElement | null;
+        const tr = cell ? (findAncestorTag(cell, el, ['TR']) as HTMLTableRowElement | null) : null;
+        const table = tr ? (findAncestorTag(tr, el, ['TABLE']) as HTMLTableElement | null) : null;
+        if (cell && tr && table) {
+          lastActiveTableCellRef.current = { table, cell };
+          const allRows = Array.from(table.querySelectorAll('tr'));
+          const rowIndex = Math.max(1, allRows.indexOf(tr) + 1);
+          const rowCells = Array.from(tr.children);
+          const colIndex = Math.max(1, rowCells.indexOf(cell) + 1);
+          const totalCols = Math.max(1, ...allRows.map((r) => r.children.length));
+          const isHeaderRow = tr.parentElement?.tagName.toUpperCase() === 'THEAD' || cell.tagName.toUpperCase() === 'TH';
+          setActiveTableInfo({
+            rowIndex,
+            totalRows: allRows.length,
+            colIndex,
+            totalCols,
+            isHeaderRow,
+          });
+          return;
+        }
+        // Cursor está dentro do editor, mas fora de qualquer tabela
+        lastActiveTableCellRef.current = null;
+        setActiveTableInfo(null);
+        return;
+      }
+      // Se o foco saiu momentaneamente do editor (ex.: clicando em um botão), valida se a última célula ainda existe
+      const saved = lastActiveTableCellRef.current;
+      if (saved && el.contains(saved.table) && el.contains(saved.cell)) {
+        const tr = findAncestorTag(saved.cell, el, ['TR']) as HTMLTableRowElement | null;
+        if (tr) {
+          const allRows = Array.from(saved.table.querySelectorAll('tr'));
+          const rowIndex = Math.max(1, allRows.indexOf(tr) + 1);
+          const rowCells = Array.from(tr.children);
+          const colIndex = Math.max(1, rowCells.indexOf(saved.cell) + 1);
+          const totalCols = Math.max(1, ...allRows.map((r) => r.children.length));
+          const isHeaderRow =
+            tr.parentElement?.tagName.toUpperCase() === 'THEAD' || saved.cell.tagName.toUpperCase() === 'TH';
+          setActiveTableInfo({
+            rowIndex,
+            totalRows: allRows.length,
+            colIndex,
+            totalCols,
+            isHeaderRow,
+          });
+          return;
+        }
+      }
+      lastActiveTableCellRef.current = null;
+      setActiveTableInfo(null);
+    }, [mode]);
+
+    const focusTableCell = useCallback(
+      (cell: HTMLTableCellElement, table: HTMLTableElement) => {
+        const el = editorRef.current;
+        if (!el) return;
+        el.focus();
+        lastActiveTableCellRef.current = { table, cell };
+        const sel = window.getSelection();
+        if (sel) {
+          const r = document.createRange();
+          r.selectNodeContents(cell);
+          r.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+        refreshActiveTableInfo();
+      },
+      [refreshActiveTableInfo]
+    );
+
+    const removeTableCleanly = useCallback(
+      (table: HTMLTableElement) => {
+        const el = editorRef.current;
+        if (!el) return;
+        const nextEl = table.nextElementSibling as HTMLElement | null;
+        const prevEl = table.previousElementSibling as HTMLElement | null;
+        let focusTarget: HTMLElement | null = nextEl || prevEl;
+        if (!focusTarget) {
+          const p = document.createElement('p');
+          p.innerHTML = '<br>';
+          table.after(p);
+          focusTarget = p;
+        }
+        table.remove();
+        lastActiveTableCellRef.current = null;
+        setActiveTableInfo(null);
+        el.focus();
+        const sel = window.getSelection();
+        if (sel && focusTarget) {
+          const r = document.createRange();
+          r.setStart(focusTarget, 0);
+          r.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+        emitFromDom();
+      },
+      [emitFromDom]
+    );
+
+    const handleAddTableRow = useCallback((): boolean => {
+      const ctx = getActiveTableContext();
+      if (!ctx) return false;
+      const { table, tr } = ctx;
+      const colCount = Math.max(1, tr.children.length);
+      const newTr = document.createElement('tr');
+      for (let c = 0; c < colCount; c++) {
+        const td = document.createElement('td');
+        td.innerHTML = '<br>';
+        newTr.appendChild(td);
+      }
+      if (tr.parentElement?.tagName.toUpperCase() === 'THEAD') {
+        let tbody = table.querySelector('tbody');
+        if (!tbody) {
+          tbody = document.createElement('tbody');
+          table.appendChild(tbody);
+        }
+        tbody.prepend(newTr);
+      } else {
+        tr.after(newTr);
+      }
+      const firstCell = newTr.querySelector('td') as HTMLTableCellElement | null;
+      if (firstCell) focusTableCell(firstCell, table);
+      emitFromDom();
+      return true;
+    }, [getActiveTableContext, focusTableCell, emitFromDom]);
+
+    const handleDeleteTableRow = useCallback((): boolean => {
+      const ctx = getActiveTableContext();
+      if (!ctx) return false;
+      const { table, tr, cell } = ctx;
+      const allRows = Array.from(table.querySelectorAll('tr'));
+      if (allRows.length <= 1) {
+        removeTableCleanly(table);
+        return true;
+      }
+
+      const rowIdx = allRows.indexOf(tr);
+      const colIdx = Math.max(0, Array.from(tr.children).indexOf(cell));
+      const isHeader = tr.parentElement?.tagName.toUpperCase() === 'THEAD';
+
+      if (isHeader) {
+        const thead = tr.parentElement;
+        const tbody = table.querySelector('tbody');
+        const firstBodyRow = tbody?.querySelector('tr');
+        tr.remove();
+        if (thead && firstBodyRow) {
+          const promotedTr = document.createElement('tr');
+          Array.from(firstBodyRow.children).forEach((td) => {
+            const th = document.createElement('th');
+            th.innerHTML = td.innerHTML || '<br>';
+            promotedTr.appendChild(th);
+          });
+          thead.appendChild(promotedTr);
+          firstBodyRow.remove();
+          const targetCell = promotedTr.children[Math.min(colIdx, promotedTr.children.length - 1)] as
+            | HTMLTableCellElement
+            | undefined;
+          if (targetCell) focusTableCell(targetCell, table);
+        }
+      } else {
+        const nextTargetRow = allRows[rowIdx + 1] || allRows[rowIdx - 1];
+        tr.remove();
+        if (nextTargetRow) {
+          const targetCell = nextTargetRow.children[Math.min(colIdx, nextTargetRow.children.length - 1)] as
+            | HTMLTableCellElement
+            | undefined;
+          if (targetCell) focusTableCell(targetCell, table);
+        }
+      }
+
+      emitFromDom();
+      return true;
+    }, [getActiveTableContext, removeTableCleanly, focusTableCell, emitFromDom]);
+
+    const handleAddTableColumn = useCallback((): boolean => {
+      const ctx = getActiveTableContext();
+      if (!ctx) return false;
+      const { table, tr, cell } = ctx;
+      const allRows = Array.from(table.querySelectorAll('tr'));
+      const currentCols = Math.max(1, ...allRows.map((r) => r.children.length));
+      if (currentCols >= 8) return false;
+
+      const colIdx = Math.max(0, Array.from(tr.children).indexOf(cell));
+      let cellToFocus: HTMLTableCellElement | null = null;
+
+      allRows.forEach((row) => {
+        const isHeadRow = row.parentElement?.tagName.toUpperCase() === 'THEAD';
+        const newCell = document.createElement(isHeadRow ? 'th' : 'td') as HTMLTableCellElement;
+        newCell.innerHTML = isHeadRow ? `Coluna ${currentCols + 1}` : '<br>';
+        const refCell = row.children[colIdx];
+        if (refCell) {
+          refCell.after(newCell);
+        } else {
+          row.appendChild(newCell);
+        }
+        if (row === tr) {
+          cellToFocus = newCell;
+        }
+      });
+
+      if (cellToFocus) focusTableCell(cellToFocus, table);
+      emitFromDom();
+      return true;
+    }, [getActiveTableContext, focusTableCell, emitFromDom]);
+
+    const handleDeleteTableColumn = useCallback((): boolean => {
+      const ctx = getActiveTableContext();
+      if (!ctx) return false;
+      const { table, tr, cell } = ctx;
+      const allRows = Array.from(table.querySelectorAll('tr'));
+      const totalCols = Math.max(1, ...allRows.map((r) => r.children.length));
+      if (totalCols <= 1) {
+        removeTableCleanly(table);
+        return true;
+      }
+
+      const colIdx = Math.max(0, Array.from(tr.children).indexOf(cell));
+      allRows.forEach((row) => {
+        const target = row.children[colIdx];
+        if (target) target.remove();
+      });
+
+      const remainingCells = Array.from(tr.children);
+      if (remainingCells.length > 0) {
+        const nextCell = remainingCells[Math.min(colIdx, remainingCells.length - 1)] as HTMLTableCellElement;
+        focusTableCell(nextCell, table);
+      } else {
+        removeTableCleanly(table);
+        return true;
+      }
+
+      emitFromDom();
+      return true;
+    }, [getActiveTableContext, removeTableCleanly, focusTableCell, emitFromDom]);
+
+    const handleDeleteActiveTable = useCallback((): boolean => {
+      const ctx = getActiveTableContext();
+      if (!ctx) return false;
+      removeTableCleanly(ctx.table);
+      return true;
+    }, [getActiveTableContext, removeTableCleanly]);
+
     // Detecta formatações ativas na posição atual do cursor para acender os botões da barra
     const updateActiveFormats = useCallback(() => {
       reportActiveParagraph();
+      refreshActiveTableInfo();
       if (!onActiveFormatsChange) return;
       if (mode !== 'visual') {
         onActiveFormatsChange(DEFAULT_ACTIVE_FORMATS);
@@ -951,7 +1244,7 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
       } catch {
         onActiveFormatsChange(DEFAULT_ACTIVE_FORMATS);
       }
-    }, [mode, onActiveFormatsChange, reportActiveParagraph]);
+    }, [mode, onActiveFormatsChange, reportActiveParagraph, refreshActiveTableInfo]);
 
     useEffect(() => {
       if (mode !== 'visual') return;
@@ -1580,6 +1873,11 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
           emitFromDom();
           updateActiveFormats();
         },
+        addTableRow: () => handleAddTableRow(),
+        deleteTableRow: () => handleDeleteTableRow(),
+        addTableColumn: () => handleAddTableColumn(),
+        deleteTableColumn: () => handleDeleteTableColumn(),
+        deleteActiveTable: () => handleDeleteActiveTable(),
         transformCase: (caseMode) => {
           if (mode === 'codigo') {
             const ta = textareaFallbackRef?.current;
@@ -1725,6 +2023,11 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
         toggleBlockquote,
         insertHorizontalRule,
         insertNormativePrefix,
+        handleAddTableRow,
+        handleDeleteTableRow,
+        handleAddTableColumn,
+        handleDeleteTableColumn,
+        handleDeleteActiveTable,
       ]
     );
 
@@ -1875,6 +2178,73 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
 
     return (
       <div className="border border-slate-300 dark:border-slate-700 border-t-0 rounded-b-xl bg-white dark:bg-slate-800 shadow-sm overflow-hidden transition-colors">
+        {/* Barra Contextual de Edição de Tabela (aparece automaticamente ao clicar em qualquer célula) */}
+        {mode === 'visual' && activeTableInfo && !disabled && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-emerald-50/90 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-900/70 text-[11px]">
+            <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-semibold">
+              <TableIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Tabela ativa</span>
+              <span className="text-[10px] font-normal text-emerald-700 dark:text-emerald-300 tabular-nums">
+                Linha {activeTableInfo.rowIndex}/{activeTableInfo.totalRows} · Coluna {activeTableInfo.colIndex}/{activeTableInfo.totalCols}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleAddTableRow}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 font-semibold text-[10px] transition-colors cursor-pointer whitespace-nowrap"
+                title="Inserir nova linha abaixo da linha atual"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Linha</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleDeleteTableRow}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/60 border border-rose-200 dark:border-rose-900/70 text-rose-700 dark:text-rose-300 font-semibold text-[10px] transition-colors cursor-pointer whitespace-nowrap"
+                title="Excluir a linha onde o cursor está posicionado"
+              >
+                <Minus className="w-3 h-3" />
+                <span>Excluir Linha</span>
+              </button>
+              <span className="w-px h-3.5 bg-emerald-200 dark:bg-emerald-800 mx-0.5" />
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleAddTableColumn}
+                disabled={activeTableInfo.totalCols >= 8}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 font-semibold text-[10px] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                title="Inserir nova coluna à direita (até 8 colunas)"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Coluna</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleDeleteTableColumn}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/60 border border-rose-200 dark:border-rose-900/70 text-rose-700 dark:text-rose-300 font-semibold text-[10px] transition-colors cursor-pointer whitespace-nowrap"
+                title="Excluir a coluna onde o cursor está posicionado"
+              >
+                <Minus className="w-3 h-3" />
+                <span>Excluir Coluna</span>
+              </button>
+              <span className="w-px h-3.5 bg-emerald-200 dark:bg-emerald-800 mx-0.5" />
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleDeleteActiveTable}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/70 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-semibold text-[10px] transition-colors cursor-pointer whitespace-nowrap"
+                title="Excluir toda a tabela ativa"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Excluir Tabela</span>
+              </button>
+            </div>
+          </div>
+        )}
         {mode === 'visual' ? (
           <div className="relative">
             {isVazio && (

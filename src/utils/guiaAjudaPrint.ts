@@ -573,7 +573,7 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
       <div class="toc-grid">
         <div class="toc-item"><span class="toc-num">01</span> Primeiros Passos, Central de Início &amp; Busca Global (Ctrl+K)</div>
         <div class="toc-item"><span class="toc-num">08</span> Numeração Oficial, Marco Zero, Livro &amp; Edição Auditada</div>
-        <div class="toc-item"><span class="toc-num">02</span> Redator Oficial (Modo Simples, Avançado, Vocativo &amp; Matrícula)</div>
+        <div class="toc-item"><span class="toc-num">02</span> Redator Oficial (4 Blocos Temáticos, Cláusulas, Versões &amp; Conferência A4)</div>
         <div class="toc-item"><span class="toc-num">09</span> Acesso, Verificação de Matrícula &amp; Senhas</div>
         <div class="toc-item"><span class="toc-num">03</span> Assessoria Documental, Delegação &amp; Pasta da Chefia</div>
         <div class="toc-item"><span class="toc-num">10</span> Comissões de PAD, Sindicância &amp; CAC/TAC</div>
@@ -616,28 +616,28 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
     <section class="section">
       <div class="section-header">
         <span class="section-num">02</span>
-        <h2 class="section-title">Redator Oficial: Modo Simples, Modo Avançado, Vocativo &amp; Matrícula nas Assinaturas</h2>
+        <h2 class="section-title">Redator Oficial: Blocos Temáticos, Modo Por Etapa, Cláusulas, Versões &amp; Conferência A4</h2>
       </div>
       <ol class="steps">
         <li>
           <span class="step-badge">1</span>
           <div class="step-body">
-            <strong class="step-title">Modo Simples vs. Modo Avançado Completo</strong>
-            O Redator abre no <strong>Modo Simples</strong> com os campos essenciais (Tipo, Destinatário, Assunto, <strong>Chamamento Inicial/Vocativo editável</strong>, Texto, Assinatura com <strong>Matrícula nº</strong> e Numeração). Clique em <strong>"Avançado"</strong> no topo para liberar a suíte editorial completa: <em>Local e Data personalizados, personalização individual por parágrafo, espaçamento entre linhas, caracteres não imprimíveis (<code>¶</code>), tamanho de fonte por item (<code>Aa Itens</code>), Localizar/Substituir (<code>Ctrl+H</code>), Conversor de Caixa, Tabelas Oficiais, Símbolos Jurídicos, Pincel de Formatação, Métricas A4, salto entre <code>[CAMPOS]</code>, Margens A4 e Comissões PAD/TAC</em>.
+            <strong class="step-title">Organização em 4 Blocos Temáticos + "Ver Tudo" / "Por Etapa" e "Simples / Avançado"</strong>
+            O Redator organiza todo o trabalho em <strong>4 blocos temáticos recolhíveis</strong> com barra de navegação rápida: <strong>01. Identificação, Destino e Numeração</strong>, <strong>02. Redação Oficial</strong>, <strong>03. Assinatura e Fecho</strong> e <strong>04. Timbrado, Aparência e SEI-RJ</strong> (recolhido por padrão com resumo ao vivo). Alterne entre <strong>Ver Tudo</strong> ou <strong>Por Etapa</strong> (foco em um bloco por vez com <em>Anterior / Próximo</em>) e ative <strong>"Avançado"</strong> no topo para liberar a suíte editorial completa (<em>Local/Data, parágrafos individuais, espaçamento, <code>¶</code>, <code>Aa Itens</code>, <code>Ctrl+H</code>, Caixa, Tabelas, Símbolos Jurídicos, Pincel, Margens A4 e Comissões PAD/TAC</em>).
           </div>
         </li>
         <li>
           <span class="step-badge">2</span>
           <div class="step-body">
             <strong class="step-title">Espécies Documentais, Múltiplos Destinatários (Mesmo Teor) &amp; Vocativo Editável</strong>
-            Escolha entre <strong>Memorando</strong>, <strong>Ofício</strong>, <strong>Despacho</strong>, <strong>Circular</strong>, <strong>Portaria</strong>, <strong>E-mail</strong>, <strong>Decreto</strong>, <strong>Projeto de Lei</strong>, <strong>Resolução</strong>, <strong>Parecer</strong>, <strong>Nota Técnica</strong>, <strong>Petição</strong>, <strong>Notificação</strong>, <strong>Recomendação</strong>, <strong>Contrato</strong>, <strong>Decisão</strong>, <strong>Ato PAD</strong> ou <strong>Termo TAC</strong>. Para expedir o mesmo teor a <strong>2 ou mais secretarias</strong>, clique em <strong>"+ Múltiplos Destinatários"</strong> (ou <strong>"+ Todas as Secretarias"</strong>) e escolha entre <strong>Mesmo Nº (Conjunto / Circular)</strong> — 1 único número com todos os destinatários listados no timbrado e atalhos para Circular/vocativo plural — ou <strong>1 Nº por Destinatário (Lote)</strong>, que gera vias sequenciais independentes com <strong>Impressão / PDF do Lote</strong> (1 via por página A4) e envio em lote à Pasta da Chefia. No campo de <strong>Chamamento Inicial (Vocativo)</strong>, selecione pronomes padronizados ou edite livremente.
+            No <strong>Bloco 01</strong>, escolha entre mais de 20 espécies (<strong>Memorando</strong>, <strong>Ofício</strong>, <strong>Despacho</strong>, <strong>Circular</strong>, <strong>Portaria</strong>, <strong>Decreto</strong>, <strong>Parecer</strong>, <strong>Ato PAD</strong>, <strong>Termo TAC</strong> etc.). Para expedir o mesmo teor a <strong>2 ou mais secretarias</strong>, clique em <strong>"+ Múltiplos Destinatários"</strong> (ou <strong>"+ Todas as Secretarias"</strong>) e escolha entre <strong>Mesmo Nº (Conjunto / Circular)</strong> ou <strong>1 Nº por Destinatário (Lote)</strong> com <strong>Impressão / PDF do Lote</strong> (1 via por página A4) e envio em lote à Pasta da Chefia. No <strong>Bloco 02</strong>, personalize o <strong>Chamamento Inicial (Vocativo)</strong> com pronomes padronizados ou texto livre.
           </div>
         </li>
         <li>
           <span class="step-badge">3</span>
           <div class="step-body">
-            <strong class="step-title">Parágrafos Individuais, Espaçamento entre Linhas, <code>¶</code> Não Imprimíveis &amp; <code>Aa Itens</code></strong>
-            Padrão oficial A4 PMRC: <strong>Esq. 3,0 cm • Dir. 2,0 cm • Sup. 2,5 cm • Inf. 2,0 cm</strong> e recuo de <strong>1ª Linha em 1,50 cm</strong>. No Modo Avançado, personalize <strong>individualmente recuos e tabulações de cada parágrafo</strong> (<code>Tab</code> / <code>Shift+Tab</code>), ajuste o <strong>espaçamento entre linhas</strong> (1,0 / 1,15 / 1,5 / 2,0), ative <strong>Mostrar caracteres não imprimíveis (<code>¶</code>)</strong> para inspecionar espaços (<code>·</code>), alertas de espaços duplicados e quebras (sem sair no PDF), e use <strong><code>Aa Itens</code></strong> para definir tamanhos de fonte específicos para <strong>Cabeçalho, Vocativo, Corpo, Fecho e Assinatura</strong>.
+            <strong class="step-title">Cláusulas Rápidas, Parágrafos Individuais, <code>¶</code> Não Imprimíveis &amp; <code>Aa Itens</code></strong>
+            Use <strong>Cláusulas Rápidas</strong> no editor para inserir em 1 clique frases oficiais de <em>Abertura</em>, <em>Instrução e Prazo</em>, <em>Fundamentação Legal</em> (Lei 14.133/2021, LGPD, Estatuto) e <em>Encerramento</em>. Padrão oficial A4 PMRC: <strong>Esq. 3,0 cm • Dir. 2,0 cm • Sup. 2,5 cm • Inf. 2,0 cm</strong> e recuo de <strong>1ª Linha em 1,50 cm</strong>. No Modo Avançado, personalize <strong>recuos e tabulações por parágrafo</strong> (<code>Tab</code> / <code>Shift+Tab</code>), ajuste o <strong>espaçamento entre linhas</strong>, ative <strong><code>¶</code></strong> (sem sair no PDF), e use <strong><code>Aa Itens</code></strong> para escolher a <strong>fonte</strong> (<em>Arial, Times New Roman ou Calibri</em>) e o <strong>tamanho</strong> de cada item do documento ou de <strong>todos os itens</strong> de uma vez.
           </div>
         </li>
         <li>
@@ -650,8 +650,8 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
         <li>
           <span class="step-badge">5</span>
           <div class="step-body">
-            <strong class="step-title">Assinatura com Matrícula nº, Prévia Flutuante &amp; Exportação</strong>
-            Use <strong>"Tela Toda"</strong> e <strong>"Prévia Flutuante"</strong> para revisar o timbrado A4 lado a lado. O sistema prioriza automaticamente seu <strong>Cargo em Comissão (Anexo I)</strong> ou <strong>Função Gratificada (Anexo II)</strong> e preenche o campo editável <strong>Matrícula nº</strong> (na assinatura Individual e na <strong>Dupla / Referendo</strong>), impresso sob o cargo na prévia, <strong>PDF A4 Timbrado</strong>, <strong>Word (.doc)</strong>, <code>.txt</code> e e-mail.
+            <strong class="step-title">Conferência Pré-Emissão, Prévia Flutuante em Folha A4, Assinatura &amp; Rodapé Organizado</strong>
+            Acima da prévia A4, a barra de <strong>Conferência Pré-Emissão</strong> valida destinatário, assunto, texto, <code>[CAMPOS]</code> pendentes e signatário com salto em 1 clique, ao lado do controle de <strong>Zoom da Prévia (85% / 100% / 115%)</strong>. Na <strong>Visualização Flutuante</strong>, o botão <strong>"Folha A4"</strong> exibe a simulação real de impressão mantendo a proporção exata de <strong>A4, Ofício, Carta ou A5</strong> (<em>Retrato/Paisagem</em>, escala <em>Ajustar / 50% / 75% / 100%</em>, margens reais em cm e guias de quebra de página). No <strong>Bloco 03</strong>, o sistema prioriza automaticamente seu <strong>Cargo em Comissão</strong> ou <strong>Função Gratificada</strong> e preenche <strong>Matrícula nº</strong> (Individual e <strong>Dupla / Referendo</strong>). No rodapé limpo, <strong>Word (.doc)</strong>, <strong>PDF</strong>, <strong>Imprimir</strong>, <strong>Copiar p/ SEI</strong> e o botão principal <strong>Emitir e Registrar</strong> ficam em destaque, com extras (<em>Copiar Texto, .txt, E-mail e API SEI-RJ</em>) agrupados em <strong>Mais</strong>.
           </div>
         </li>
       </ol>
@@ -661,15 +661,15 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
           <ul class="bullet-list">
             <li><strong>Localizar e Substituir (<code>Ctrl+H</code>):</strong> busca e substitui palavras individualmente ou em lote no texto.</li>
             <li><strong>Conversor de Caixa (<code>Aa▾</code>):</strong> transforma seleções em MAIÚSCULAS, minúsculas, Título ou Frase.</li>
-            <li><strong>Tabelas Oficiais &amp; Símbolos (<code>§</code>):</strong> insere tabelas prontas (cronograma/orçamento), símbolos jurídicos (<code>§</code>, <code>º</code>, <code>ª</code>, <code>—</code>) e <em>Data por Extenso</em>.</li>
+            <li><strong>Tabelas Oficiais Editáveis &amp; Símbolos (<code>§</code>):</strong> insere tabelas prontas ou grade livre com barra rápida ao clicar em qualquer célula para <em>+ Linha, Excluir Linha, + Coluna, Excluir Coluna e Excluir Tabela</em>, além de símbolos jurídicos (<code>§</code>, <code>º</code>, <code>ª</code>, <code>—</code>) e <em>Data por Extenso</em>.</li>
           </ul>
         </div>
         <div class="card-soft">
-          <h4>Revisão Visual &amp; Ritmo de Redação</h4>
+          <h4>Segurança Editorial &amp; Versões da Sessão</h4>
           <ul class="bullet-list">
-            <li><strong>Pincel de Formatação + <code>x²</code>/<code>x₂</code>:</strong> replica estilo entre trechos, aplica sobrescrito/subscrito e limpa colagens.</li>
-            <li><strong>Métricas A4 &amp; Salto de <code>[CAMPOS]</code>:</strong> exibe palavras e páginas A4 estimadas ao vivo e salta direto ao próximo campo pendente.</li>
-            <li><strong>Modo Foco / Rascunho Auto-save:</strong> expande a escrita e salva automaticamente o texto contra quedas de energia.</li>
+            <li><strong>Histórico de Versões (Pontos de Restauração):</strong> salve versões nomeadas da minuta pelo botão <em>Versões</em> e restaure qualquer texto em 1 clique.</li>
+            <li><strong>Botão "Novo" com Backup Automático:</strong> guarda uma cópia de segurança na lista de versões antes de limpar os campos para um novo expediente.</li>
+            <li><strong>Pincel + Métricas A4 + Auto-save:</strong> replica estilos, exibe palavras/páginas estimadas e salva automaticamente contra quedas de energia.</li>
           </ul>
         </div>
       </div>
@@ -747,7 +747,7 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
           <h4>Antecipação por Órgão &amp; Suporte IA Arrastável</h4>
           <ul class="bullet-list">
             <li><strong>Plano de Ação sob Medida:</strong> analisa expedientes recebidos, identifica prazos/CNJ/SEI e sugere de 2 a 4 respostas adequadas ao órgão ativo (PGM, Gabinete, SMA/DRH, SMF, CGM e Secretarias), abrindo no Redator com checklist <code>[COMPLETAR]</code>.</li>
-            <li><strong>Janela Arrastável + Alta Visibilidade:</strong> o botão <strong>"Ajuda IA"</strong> (canto inferior direito, compatível inclusive com computadores antigos) abre um chat que pode ser <strong>arrastado pela barra superior</strong> para qualquer ponto da tela (duplo clique restaura a posição).</li>
+            <li><strong>Botão e Janela Livremente Arrastáveis + Alta Visibilidade:</strong> tanto o botão flutuante <strong>"Ajuda IA"</strong> quanto a janela do chat podem ser <strong>arrastados livremente</strong> com o mouse ou toque para qualquer ponto da tela (com memorização automática e restauração em 1 clique ao canto padrão), mantendo alto contraste inclusive em computadores antigos.</li>
             <li><strong>Visão Contextual da Tela (LGPD):</strong> com os botões <strong>Lendo tela / Pausado</strong> e <strong>Diagnosticar</strong>, analisa o estado da tela atual sem expor dados sigilosos.</li>
           </ul>
         </div>
@@ -763,12 +763,23 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
       <div class="grid-2">
         <div class="card">
           <h4>6 Perfis Visuais + Clonador de PDF/DOCX/ODT</h4>
-          <p>No topo do Redator, selecione o <strong>Estilo do Setor</strong> (<em>PMRC/SMA, Gabinete Solene, PGM Jurídico, Controladoria CGM, Finanças SMF ou Secretarias</em>). Para reproduzir exatamente o layout de um arquivo já usado na sua pasta, clique em <strong>"Clonar de PDF/DOCX"</strong>, envie o arquivo modelo e clique em <strong>"Salvar Estilo p/ o Setor"</strong>.</p>
+          <p>No topo do Redator, selecione o <strong>Modelo Visual</strong> (<em>Meus Modelos Pessoais, PMRC/SMA, Gabinete Solene, PGM Jurídico, Controladoria CGM, Finanças SMF ou Secretarias</em>). Para reproduzir exatamente o layout de um arquivo já usado na sua pasta, clique em <strong>"Clonar PDF/DOCX"</strong>, envie o arquivo modelo e clique em <strong>"Salvar p/ Setor"</strong>.</p>
         </div>
         <div class="card">
           <h4>Assinatura Dupla / Referendo com Matrícula nº</h4>
           <p>Na área de assinaturas (inclusive no Modo Simples), clique em <strong>"Dupla / Referendo"</strong> e escolha a 2ª autoridade no combo. As duas assinaturas (com <strong>Matrícula nº</strong> editável) saem alinhadas lado a lado na prévia, impressão, PDF, Word (<code>.doc</code>) e <code>.txt</code> — ativada automaticamente em Decretos, Projetos de Lei e Termos de Posse.</p>
         </div>
+      </div>
+
+      <div class="callout" style="margin-top: 10px;">
+        <strong>Personalização Completa de Cabeçalho, Endereço, Setor, Assinatura &amp; Salvamento Individual por Usuário:</strong>
+        Clique em <strong>"Personalizar Timbrado &amp; Assinatura"</strong> na barra de Modelo Visual (tudo atualiza ao vivo na prévia A4, impressão, PDF, Word <code>.doc</code> e <code>.txt</code>):
+        <ul style="margin: 6px 0 0 18px; padding: 0;">
+          <li><strong>Posição do Setor &amp; Itens do Cabeçalho:</strong> coloque o Setor <em>Abaixo da Secretaria</em>, <em>Acima da Secretaria</em> ou <em>Oculto</em>; ligue/desligue <em>Brasão Oficial</em> (ideal para papel pré-timbrado), <em>Estado</em>, <em>Prefeitura</em>, <em>Secretaria</em>, <em>Linha Divisória</em> e <em>Prefeitura no Destinatário</em> (útil em Ofícios externos).</li>
+          <li><strong>Endereço Próprio da Secretaria, CNPJ &amp; Contato:</strong> escolha se o endereço aparece no <em>Cabeçalho</em>, no <em>Rodapé</em>, em <em>Ambos</em> ou <em>Oculto</em>; informe o <strong>endereço próprio da Secretaria/Setor</strong>, ligue/desligue o CNPJ e inclua telefone/e-mail institucional.</li>
+          <li><strong>Campos e Alinhamento da Assinatura:</strong> escolha alinhamento (<em>Esquerda, Centro ou Direita</em>) e decida individualmente quais campos exibir (<em>Linha, Cargo/Função, Matrícula nº, Setor/Departamento, Secretaria/Órgão e Prefeitura Municipal</em>).</li>
+          <li><strong>Salvamento Individual por Usuário:</strong> clique em <strong>"Salvar Meu Padrão"</strong> (carrega automaticamente sempre que <em>você</em> logar, isolado pela sua matrícula) ou em <strong>"Salvar Modelo Pessoal"</strong> (fica na sua lista exclusiva <em>★ Meus Modelos</em>).</li>
+        </ul>
       </div>
 
       <table>
@@ -974,7 +985,7 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
         <h2 class="section-title">Rotinas do Painel de Gestão &amp; Administração Municipal (Perfil ADMIN)</h2>
       </div>
       <ul class="bullet-list">
-        <li><strong>Autorizações &amp; Recusa de Pendentes:</strong> Quando houver solicitações, um indicador pulsante aparece em <strong>"Gestão Admin"</strong>. Na aba <em>Autorizações &amp; Senhas</em>, aprove novos cadastros, redefina senhas ou utilize o botão <strong>"Recusar"</strong> para remover pedidos indevidos de servidores inativos com registro em auditoria.</li>
+        <li><strong>Autorizações, Recusa de Pendentes &amp; Gestão Mobile:</strong> O painel <strong>"Gestão Admin"</strong> é 100% responsivo para celulares e telas pequenas (cards otimizados ao toque para Servidores, Mapa de Numeração e Quadro de Vagas). Na aba <em>Autorizações &amp; Senhas</em>, aprove novos cadastros, redefina senhas ou utilize o botão <strong>"Recusar"</strong> para remover pedidos indevidos de servidores inativos com registro em auditoria.</li>
         <li><strong>Cadastro Inteligente &amp; Vínculo de Assessoria:</strong> O campo <em>Departamento / Divisão</em> apresenta lista combo filtrada pelas secretarias do servidor, mantendo separação entre <em>Cargo Efetivo</em> e <em>Cargo em Comissão / FG</em>. Configure também o <strong>Vínculo de Assessoria (Redigir em Nome de...)</strong> para autorizar secretárias e assessores a elaborarem documentos para o Prefeito Municipal ou Secretários.</li>
         <li><strong>Quadro Oficial de Cargos e Funções Editável ("Quadro de Vagas"):</strong> Controle vagas legais × ocupadas × disponíveis para <strong>Anexo I (SS / CC-01 a CC-08)</strong>, <strong>Anexo II (FG)</strong> e <strong>Efetivos</strong> (<code>*</code> Em Extinção e <code>**</code> Extintos), com botão <strong>"Editar"</strong> em cada linha, inclusão por nova lei municipal e exportação em CSV.</li>
         <li><strong>Higienização vs. Anulação na Planilha <code>Numeração</code>:</strong> Administradores contam com seleção individual ou em lote para <strong>Excluir (Higienização)</strong> de testes/duplicidades ou <strong>Anular Número (Protocolo)</strong> preservando a sequência com marcação <code>[ANULADO - motivo]</code> e auditoria nos Logs.</li>
@@ -1055,7 +1066,7 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
           </tr>
           <tr>
             <td><strong>Não Imprimíveis (<code>¶</code>) &amp; <code>Aa Itens</code></strong></td>
-            <td>Recursos do Modo Avançado que exibem espaços/quebras durante a revisão (sem sair no PDF) e ajustam o tamanho de fonte por parte do documento.</td>
+            <td>Recursos do Modo Avançado que exibem espaços/quebras durante a revisão (sem sair no PDF) e permitem escolher a fonte (Arial, Times ou Calibri) e o tamanho para cada parte do documento ou para todos de uma vez.</td>
           </tr>
           <tr>
             <td><strong>Matrícula nº &amp; Vocativo Editável</strong></td>

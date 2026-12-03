@@ -12,12 +12,82 @@ export type FonteOficialEstilo = 'Times New Roman' | 'Arial' | 'Calibri';
 export type TamanhoFonteEstilo = '9pt' | '10pt' | '11pt' | '12pt' | '13pt' | '14pt';
 export type AlinhamentoTextoEstilo = 'justify' | 'left' | 'center';
 
+export type PosicaoSetorCabecalho = 'ABAIXO_SECRETARIA' | 'ACIMA_SECRETARIA' | 'OCULTO';
+export type LocalEnderecoDocumento = 'CABECALHO' | 'RODAPE' | 'AMBOS' | 'OCULTO';
+export type AlinhamentoAssinaturaDoc = 'CENTER' | 'LEFT' | 'RIGHT';
+
+export interface PersonalizacaoDocumentoConfig {
+  // Cabeçalho & Identidade
+  mostrarBrasao: boolean;
+  mostrarEstado: boolean;
+  mostrarPrefeituraCabecalho: boolean;
+  mostrarSecretariaCabecalho: boolean;
+  mostrarBordaCabecalho: boolean;
+  posicaoSetorCabecalho: PosicaoSetorCabecalho;
+
+  // Endereço, CNPJ & Contato (Secretarias com endereços diversos)
+  localEndereco: LocalEnderecoDocumento;
+  usarEnderecoCustom: boolean;
+  enderecoCustom: string;
+  mostrarCnpj: boolean;
+  contatoInstitucional: string;
+  localContato: LocalEnderecoDocumento;
+
+  // Destinatário
+  mostrarPrefeituraDestinatario: boolean;
+
+  // Assinatura (campos selecionáveis pelo servidor)
+  assinaturaAlinhamento: AlinhamentoAssinaturaDoc;
+  assinaturaMostrarLinha: boolean;
+  assinaturaMostrarCargo: boolean;
+  assinaturaMostrarMatricula: boolean;
+  assinaturaMostrarSetor: boolean;
+  assinaturaMostrarSecretaria: boolean;
+  assinaturaMostrarPrefeitura: boolean;
+
+  // Rodapé
+  mostrarRodape: boolean;
+  rodapeTextoCustom: string;
+}
+
+export const ENDERECO_SEDE_PMRC = 'Av. João Batista Portugal, nº 230';
+export const ENDERECO_SEDE_PMRC_COMPLETO = 'Av. João Batista Portugal, nº 230 – Centro – Rio Claro/RJ – CEP 27460-000';
+export const CNPJ_PMRC = 'CNPJ: 29.051.216/0001-68';
+
+export const DEFAULT_PERSONALIZACAO_DOC: PersonalizacaoDocumentoConfig = {
+  mostrarBrasao: true,
+  mostrarEstado: true,
+  mostrarPrefeituraCabecalho: true,
+  mostrarSecretariaCabecalho: true,
+  mostrarBordaCabecalho: true,
+  posicaoSetorCabecalho: 'ABAIXO_SECRETARIA',
+  localEndereco: 'CABECALHO',
+  usarEnderecoCustom: false,
+  enderecoCustom: '',
+  mostrarCnpj: true,
+  contatoInstitucional: '',
+  localContato: 'RODAPE',
+  mostrarPrefeituraDestinatario: true,
+  assinaturaAlinhamento: 'CENTER',
+  assinaturaMostrarLinha: true,
+  assinaturaMostrarCargo: true,
+  assinaturaMostrarMatricula: true,
+  assinaturaMostrarSetor: false,
+  assinaturaMostrarSecretaria: true,
+  assinaturaMostrarPrefeitura: true,
+  mostrarRodape: true,
+  rodapeTextoCustom: '',
+};
+
 export interface PerfilEstiloDocumental {
   id: string;
   nome: string;
   setorReferencia: string; // Ex.: 'SEGOV', 'PGM', 'CGM', 'SMF', 'SMA', 'GERAL'
   descricao: string;
   origem: 'NATIVO' | 'CLONADO_PDF' | 'PERSONALIZADO';
+  escopo?: 'USUARIO' | 'SETOR';
+  usuarioMatricula?: string;
+  usuarioNome?: string;
   arquivoOrigem?: string;
   criadoEm?: string;
   fonte: FonteOficialEstilo;
@@ -40,6 +110,19 @@ export interface PerfilEstiloDocumental {
   epigrafeCaixaAlta: boolean;
   ementaEstilo: EmentaEstiloVisual;
   assinaturaPadrao: AssinaturaPadraoEstilo;
+  personalizacao?: Partial<PersonalizacaoDocumentoConfig>;
+  tipografiaSecoes?: {
+    cabecalho?: number;
+    metadados?: number;
+    vocativo?: number;
+    fecho?: number;
+    assinatura?: number;
+    fonteCabecalho?: FonteOficialEstilo;
+    fonteMetadados?: FonteOficialEstilo;
+    fonteVocativo?: FonteOficialEstilo;
+    fonteFecho?: FonteOficialEstilo;
+    fonteAssinatura?: FonteOficialEstilo;
+  };
 }
 
 export interface EstiloVisualExtraido {
@@ -228,18 +311,202 @@ export function saveCustomDocumentStyles(styles: PerfilEstiloDocumental[]): void
   }
 }
 
-export function getAllDocumentStyles(customStyles: PerfilEstiloDocumental[] = []): PerfilEstiloDocumental[] {
+function normalizeUserKeySegment(matricula?: string | null): string {
+  const clean = String(matricula || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  return clean || 'anon';
+}
+
+export function getUserStylesStorageKey(matricula?: string | null): string {
+  return `bm_user_estilos_v1_${normalizeUserKeySegment(matricula)}`;
+}
+
+export function getUserActiveStyleStorageKey(matricula?: string | null): string {
+  return `bm_user_estilo_ativo_v1_${normalizeUserKeySegment(matricula)}`;
+}
+
+export function getUserPersonalizacaoStorageKey(matricula?: string | null): string {
+  return `bm_user_personalizacao_doc_v1_${normalizeUserKeySegment(matricula)}`;
+}
+
+export function normalizePersonalizacaoDoc(
+  raw?: Partial<PersonalizacaoDocumentoConfig> | null
+): PersonalizacaoDocumentoConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_PERSONALIZACAO_DOC };
+  }
+  const posSetor = raw.posicaoSetorCabecalho;
+  const locEnd = raw.localEndereco;
+  const locCont = raw.localContato;
+  const assAlinh = raw.assinaturaAlinhamento;
+  return {
+    mostrarBrasao: raw.mostrarBrasao !== false,
+    mostrarEstado: raw.mostrarEstado !== false,
+    mostrarPrefeituraCabecalho: raw.mostrarPrefeituraCabecalho !== false,
+    mostrarSecretariaCabecalho: raw.mostrarSecretariaCabecalho !== false,
+    mostrarBordaCabecalho: raw.mostrarBordaCabecalho !== false,
+    posicaoSetorCabecalho:
+      posSetor === 'ACIMA_SECRETARIA' || posSetor === 'OCULTO' || posSetor === 'ABAIXO_SECRETARIA'
+        ? posSetor
+        : DEFAULT_PERSONALIZACAO_DOC.posicaoSetorCabecalho,
+    localEndereco:
+      locEnd === 'CABECALHO' || locEnd === 'RODAPE' || locEnd === 'AMBOS' || locEnd === 'OCULTO'
+        ? locEnd
+        : DEFAULT_PERSONALIZACAO_DOC.localEndereco,
+    usarEnderecoCustom: Boolean(raw.usarEnderecoCustom),
+    enderecoCustom: typeof raw.enderecoCustom === 'string' ? raw.enderecoCustom : '',
+    mostrarCnpj: raw.mostrarCnpj !== false,
+    contatoInstitucional: typeof raw.contatoInstitucional === 'string' ? raw.contatoInstitucional : '',
+    localContato:
+      locCont === 'CABECALHO' || locCont === 'RODAPE' || locCont === 'AMBOS' || locCont === 'OCULTO'
+        ? locCont
+        : DEFAULT_PERSONALIZACAO_DOC.localContato,
+    mostrarPrefeituraDestinatario: raw.mostrarPrefeituraDestinatario !== false,
+    assinaturaAlinhamento:
+      assAlinh === 'LEFT' || assAlinh === 'RIGHT' || assAlinh === 'CENTER'
+        ? assAlinh
+        : DEFAULT_PERSONALIZACAO_DOC.assinaturaAlinhamento,
+    assinaturaMostrarLinha: raw.assinaturaMostrarLinha !== false,
+    assinaturaMostrarCargo: raw.assinaturaMostrarCargo !== false,
+    assinaturaMostrarMatricula: raw.assinaturaMostrarMatricula !== false,
+    assinaturaMostrarSetor: Boolean(raw.assinaturaMostrarSetor),
+    assinaturaMostrarSecretaria: raw.assinaturaMostrarSecretaria !== false,
+    assinaturaMostrarPrefeitura: raw.assinaturaMostrarPrefeitura !== false,
+    mostrarRodape: raw.mostrarRodape !== false,
+    rodapeTextoCustom: typeof raw.rodapeTextoCustom === 'string' ? raw.rodapeTextoCustom : '',
+  };
+}
+
+export function loadUserDocumentStyles(matricula?: string | null): PerfilEstiloDocumental[] {
+  try {
+    const raw = localStorage.getItem(getUserStylesStorageKey(matricula));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is PerfilEstiloDocumental =>
+        Boolean(item && typeof item === 'object' && typeof item.id === 'string' && typeof item.nome === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveUserDocumentStyles(matricula: string | null | undefined, styles: PerfilEstiloDocumental[]): void {
+  try {
+    localStorage.setItem(getUserStylesStorageKey(matricula), JSON.stringify(styles));
+  } catch {
+    // Ignora quota localStorage
+  }
+}
+
+export function loadUserPersonalizacao(matricula?: string | null): PersonalizacaoDocumentoConfig | null {
+  try {
+    const raw = localStorage.getItem(getUserPersonalizacaoStorageKey(matricula));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return normalizePersonalizacaoDoc(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export function saveUserPersonalizacao(matricula: string | null | undefined, cfg: PersonalizacaoDocumentoConfig): void {
+  try {
+    localStorage.setItem(getUserPersonalizacaoStorageKey(matricula), JSON.stringify(cfg));
+  } catch {
+    // Ignora quota localStorage
+  }
+}
+
+export function loadUserActiveStyleId(matricula?: string | null): string | null {
+  try {
+    return localStorage.getItem(getUserActiveStyleStorageKey(matricula));
+  } catch {
+    return null;
+  }
+}
+
+export function saveUserActiveStyleId(matricula: string | null | undefined, styleId: string): void {
+  try {
+    localStorage.setItem(getUserActiveStyleStorageKey(matricula), styleId);
+  } catch {
+    // Ignora quota localStorage
+  }
+}
+
+export function buildCabecalhoEnderecoContatoLinha(cfg: PersonalizacaoDocumentoConfig): string {
+  const partes: string[] = [];
+  if (cfg.localEndereco === 'CABECALHO' || cfg.localEndereco === 'AMBOS') {
+    const endTexto = cfg.usarEnderecoCustom && cfg.enderecoCustom.trim()
+      ? cfg.enderecoCustom.trim()
+      : ENDERECO_SEDE_PMRC;
+    partes.push(endTexto);
+    if (cfg.mostrarCnpj) {
+      partes.push(CNPJ_PMRC);
+    }
+  } else if (cfg.mostrarCnpj && cfg.localEndereco === 'OCULTO') {
+    // Quando endereço está oculto, não polui cabeçalho com CNPJ solto (a menos que contato esteja no cabeçalho)
+  }
+  if (cfg.contatoInstitucional.trim() && (cfg.localContato === 'CABECALHO' || cfg.localContato === 'AMBOS')) {
+    partes.push(cfg.contatoInstitucional.trim());
+  }
+  return partes.join(' • ');
+}
+
+export function buildRodapeDocumentoLinha(
+  cfg: PersonalizacaoDocumentoConfig,
+  styleRodapeTexto?: string
+): string {
+  if (!cfg.mostrarRodape) return '';
+  const customLivre = cfg.rodapeTextoCustom.trim();
+  const partes: string[] = [];
+
+  if (cfg.localEndereco === 'RODAPE' || cfg.localEndereco === 'AMBOS') {
+    const endTexto = cfg.usarEnderecoCustom && cfg.enderecoCustom.trim()
+      ? cfg.enderecoCustom.trim()
+      : ENDERECO_SEDE_PMRC_COMPLETO;
+    partes.push(endTexto);
+    if (cfg.mostrarCnpj) {
+      partes.push(CNPJ_PMRC);
+    }
+  }
+  if (cfg.contatoInstitucional.trim() && (cfg.localContato === 'RODAPE' || cfg.localContato === 'AMBOS')) {
+    partes.push(cfg.contatoInstitucional.trim());
+  }
+  if (customLivre) {
+    partes.push(customLivre);
+  }
+
+  if (partes.length > 0) {
+    return partes.join(' • ');
+  }
+
+  if (cfg.localEndereco === 'OCULTO') {
+    return '';
+  }
+
+  return (styleRodapeTexto || '').trim();
+}
+
+export function getAllDocumentStyles(
+  customStyles: PerfilEstiloDocumental[] = [],
+  userStyles: PerfilEstiloDocumental[] = []
+): PerfilEstiloDocumental[] {
   const map = new Map<string, PerfilEstiloDocumental>();
   for (const s of ESTILOS_INSTITUCIONAIS_NATIVOS) map.set(s.id, s);
   for (const c of customStyles) map.set(c.id, c);
+  for (const u of userStyles) map.set(u.id, u);
   return Array.from(map.values());
 }
 
 export function getDocumentStyleById(
   id?: string | null,
-  customStyles: PerfilEstiloDocumental[] = []
+  customStyles: PerfilEstiloDocumental[] = [],
+  userStyles: PerfilEstiloDocumental[] = []
 ): PerfilEstiloDocumental {
   if (id) {
+    const foundUser = userStyles.find(s => s.id === id);
+    if (foundUser) return foundUser;
     const foundCustom = customStyles.find(s => s.id === id);
     if (foundCustom) return foundCustom;
     const foundNative = ESTILOS_INSTITUCIONAIS_NATIVOS.find(s => s.id === id);

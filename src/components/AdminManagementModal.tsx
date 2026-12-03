@@ -1034,408 +1034,556 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 lg:p-5 animate-in fade-in duration-200" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-2xl w-full sm:w-[96vw] sm:max-w-[1360px] shadow-2xl flex flex-col h-[96dvh] sm:h-[92dvh] max-h-[96dvh] overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 rounded-none sm:rounded-2xl w-full sm:w-[96vw] sm:max-w-[1360px] shadow-2xl flex flex-col h-[100dvh] sm:h-[92dvh] max-h-[100dvh] sm:max-h-[96dvh] overflow-hidden">
         
-        {/* Cabeçalho do Painel Admin */}
-        <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 bg-slate-900 text-white flex items-center justify-between">
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-600/30 border border-indigo-400/40 flex items-center justify-center text-indigo-400">
-              <ShieldCheck className="w-6 h-6" />
+        {/* Cabeçalho Compacto do Painel Admin (otimizado para telas pequenas) */}
+        <div className="px-3.5 py-3 sm:px-5 sm:py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-900 text-white flex items-center justify-between gap-2.5 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-indigo-600/30 border border-indigo-400/40 flex items-center justify-center text-indigo-400 shrink-0">
+              <ShieldCheck className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h2 className="text-base sm:text-lg font-bold">Painel de Administração Municipal</h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-500 text-white uppercase tracking-wider">
-                  Admin Master
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm sm:text-lg font-bold truncate">
+                  <span className="sm:hidden">Gestão Admin</span>
+                  <span className="hidden sm:inline">Painel de Administração Municipal</span>
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-500 text-white uppercase tracking-wider shrink-0">
+                  Admin
                 </span>
               </div>
-              <p className="text-xs text-slate-400">
-                Gestão central de Servidores, Senhas, Secretarias e Departamentos • PMRC
+              <p className="text-[11px] sm:text-xs text-slate-400 truncate">
+                Servidores, Senhas, Secretarias, Marco Zero e Quadro de Vagas • PMRC
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+            aria-label="Fechar Painel Admin"
+            className="w-10 h-10 sm:w-9 sm:h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5 sm:w-4 sm:h-4" />
           </button>
         </div>
 
-        {/* Métricas Rápidas no Topo */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-slate-50 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800">
-          <div className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center space-x-3 shadow-xs">
-            <div className="w-9 h-9 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <Users className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Servidores Ativos</span>
-              <strong className="text-base font-extrabold text-slate-800 dark:text-slate-100">{ativosCount} <span className="text-xs font-normal text-slate-400">/ {totalServidores}</span></strong>
-            </div>
-          </div>
-
-          <div className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center space-x-3 shadow-xs">
-            <div className="w-9 h-9 rounded-lg bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-              <Building2 className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Secretarias Cadastradas</span>
-              <strong className="text-base font-extrabold text-slate-800 dark:text-slate-100">{secretarias.length}</strong>
-            </div>
-          </div>
-
-          <div className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center space-x-3 shadow-xs">
-            <div className="w-9 h-9 rounded-lg bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
-              <Key className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Perfil Administrador</span>
-              <strong className="text-base font-extrabold text-slate-800 dark:text-slate-100">{adminCount}</strong>
-            </div>
-          </div>
-
-          {/* Card Especial de Pedidos de Recuperação de Senha */}
-          <div 
-            onClick={() => setActiveTab('pedidos')}
-            className={`p-3 bg-white dark:bg-slate-800 rounded-xl border flex items-center space-x-3 shadow-xs cursor-pointer transition-all ${
-              pendentesCount > 0
-                ? 'border-amber-400 bg-amber-50/30 dark:border-amber-500/70 hover:bg-amber-50 dark:hover:bg-amber-950/30 ring-1 ring-amber-400/30'
-                : 'border-slate-200 dark:border-slate-700/80 hover:border-slate-400'
-            }`}
-          >
-            <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-              pendentesCount > 0 
-                ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400' 
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
-            }`}>
-              <Key className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Pedidos de Senha</span>
-                {pendentesCount > 0 && (
-                  <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping"></span>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <strong className={`text-base font-extrabold ${pendentesCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-800 dark:text-slate-100'}`}>
-                  {pendentesCount}
-                </strong>
-                <span className="text-[10px] text-slate-400 font-medium">
-                  {pendentesCount === 1 ? 'pendente' : 'pendentes'}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Abas de Navegação */}
-        <div className="flex border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 bg-white dark:bg-slate-900 overflow-x-auto scrollbar-none">
+        {/* Abas de Navegação (Fixas e confortáveis ao toque em celulares) */}
+        <div className="flex border-b border-slate-200 dark:border-slate-800 px-2 sm:px-6 bg-white dark:bg-slate-900 overflow-x-auto scrollbar-none snap-x snap-mandatory shrink-0">
           <button
+            type="button"
             onClick={() => setActiveTab('servidores')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center space-x-2 transition-all whitespace-nowrap cursor-pointer ${
+            className={`min-h-[44px] py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap cursor-pointer snap-start shrink-0 ${
               activeTab === 'servidores'
                 ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
                 : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            <Users className="w-4 h-4" />
-            <span>Servidores & Senhas ({usuarios.length})</span>
+            <Users className="w-4 h-4 shrink-0" />
+            <span>Servidores ({usuarios.length})</span>
           </button>
 
-          {/* NOVA ABA: PEDIDOS DE RECUPERAÇÃO DE SENHA */}
+          {/* ABA: PEDIDOS DE RECUPERAÇÃO E AUTORIZAÇÕES */}
           <button
+            type="button"
             onClick={() => setActiveTab('pedidos')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center space-x-2 transition-all whitespace-nowrap cursor-pointer relative ${
+            className={`min-h-[44px] py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap cursor-pointer relative snap-start shrink-0 ${
               activeTab === 'pedidos'
                 ? 'border-amber-500 text-amber-600 dark:text-amber-400'
                 : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            <Key className="w-4 h-4 text-amber-500" />
-            <span>Autorizações & Senhas</span>
+            <Key className="w-4 h-4 text-amber-500 shrink-0" />
+            <span>Autorizações &amp; Senhas</span>
             {pendentesCount > 0 ? (
-              <span className="px-1.5 py-0.2 bg-amber-500 text-slate-950 font-black text-[10px] rounded-full animate-pulse ml-1">
+              <span className="px-1.5 py-0.5 bg-amber-500 text-slate-950 font-black text-[10px] rounded-full tabular-nums">
                 {pendentesCount}
               </span>
             ) : (
-              <span className="text-[10px] text-slate-400 ml-1">({pedidosRecuperacao.length})</span>
+              <span className="text-[10px] text-slate-400 tabular-nums">({pedidosRecuperacao.length})</span>
             )}
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('secretarias')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center space-x-2 transition-all whitespace-nowrap cursor-pointer ${
+            className={`min-h-[44px] py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap cursor-pointer snap-start shrink-0 ${
               activeTab === 'secretarias'
                 ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
                 : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            <Building2 className="w-4 h-4" />
-            <span>Secretarias & Departamentos ({secretarias.length})</span>
+            <Building2 className="w-4 h-4 shrink-0" />
+            <span>Secretarias ({secretarias.length})</span>
           </button>
 
           <button
+            type="button"
             data-tip="marcozero"
             onClick={() => setActiveTab('numeracao')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center space-x-2 transition-all whitespace-nowrap cursor-pointer ${
+            className={`min-h-[44px] py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap cursor-pointer snap-start shrink-0 ${
               activeTab === 'numeracao'
                 ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
                 : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            <ListOrdered className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <span>Numeração & Marco Zero</span>
+            <ListOrdered className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Numeração &amp; Marco Zero</span>
             {tiposGlobaisDraft.length > 0 && (
-              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 tabular-nums">
                 {tiposGlobaisDraft.length} global
               </span>
             )}
           </button>
 
           <button
+            type="button"
             data-tip="quadrovagas"
             onClick={() => setActiveTab('quadro_vagas')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center space-x-2 transition-all whitespace-nowrap cursor-pointer ${
+            className={`min-h-[44px] py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap cursor-pointer snap-start shrink-0 ${
               activeTab === 'quadro_vagas'
                 ? 'border-violet-600 text-violet-700 dark:text-violet-400'
                 : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            <Award className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-            <span>Quadro de Vagas (Anexos I e II)</span>
-            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-violet-100 dark:bg-violet-950/70 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800">
+            <Award className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
+            <span>Quadro de Vagas</span>
+            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-violet-100 dark:bg-violet-950/70 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800 tabular-nums">
               {quadroVagasStats.totalAnexos}
             </span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('auditoria')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center space-x-2 transition-all whitespace-nowrap cursor-pointer ${
+            className={`min-h-[44px] py-2.5 px-3 sm:px-4 text-xs font-bold border-b-2 flex items-center gap-1.5 sm:gap-2 transition-all whitespace-nowrap cursor-pointer snap-start shrink-0 ${
               activeTab === 'auditoria'
                 ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
                 : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            <Download className="w-4 h-4" />
-            <span>Exportação & Auditoria</span>
+            <Download className="w-4 h-4 shrink-0" />
+            <span>Auditoria &amp; CSV</span>
           </button>
         </div>
 
-        {/* Conteúdo das Abas */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        {/* Conteúdo Rolável das Abas (com Métricas Rápidas integradas para não roubar espaço vertical no celular) */}
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5">
+
+          {/* Métricas Rápidas */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
+            <div className="p-2.5 sm:p-3 bg-slate-50/70 dark:bg-slate-800/70 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center gap-2.5 sm:gap-3">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block truncate">Servidores Ativos</span>
+                <strong className="text-sm sm:text-base font-extrabold text-slate-800 dark:text-slate-100 tabular-nums">
+                  {ativosCount} <span className="text-[11px] font-normal text-slate-400">/ {totalServidores}</span>
+                </strong>
+              </div>
+            </div>
+
+            <div className="p-2.5 sm:p-3 bg-slate-50/70 dark:bg-slate-800/70 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center gap-2.5 sm:gap-3">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <Building2 className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block truncate">Secretarias</span>
+                <strong className="text-sm sm:text-base font-extrabold text-slate-800 dark:text-slate-100 tabular-nums">{secretarias.length}</strong>
+              </div>
+            </div>
+
+            <div className="p-2.5 sm:p-3 bg-slate-50/70 dark:bg-slate-800/70 rounded-xl border border-slate-200 dark:border-slate-700/80 flex items-center gap-2.5 sm:gap-3">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+                <Key className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block truncate">Administradores</span>
+                <strong className="text-sm sm:text-base font-extrabold text-slate-800 dark:text-slate-100 tabular-nums">{adminCount}</strong>
+              </div>
+            </div>
+
+            {/* Card Especial de Pedidos de Recuperação / Autorizações */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('pedidos')}
+              className={`text-left p-2.5 sm:p-3 rounded-xl border flex items-center gap-2.5 sm:gap-3 cursor-pointer transition-colors ${
+                pendentesCount > 0
+                  ? 'border-amber-400 bg-amber-50/60 dark:bg-amber-950/30 dark:border-amber-600/70 hover:bg-amber-50 dark:hover:bg-amber-950/50'
+                  : 'bg-slate-50/70 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700/80 hover:border-slate-400'
+              }`}
+            >
+              <div className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                pendentesCount > 0
+                  ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400'
+                  : 'bg-slate-200/70 dark:bg-slate-700 text-slate-500 dark:text-slate-300'
+              }`}>
+                <Key className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block truncate">Autorizações</span>
+                <div className="flex items-baseline gap-1.5">
+                  <strong className={`text-sm sm:text-base font-extrabold tabular-nums ${pendentesCount > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-800 dark:text-slate-100'}`}>
+                    {pendentesCount}
+                  </strong>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium truncate">
+                    {pendentesCount === 1 ? 'pendente' : 'pendentes'}
+                  </span>
+                </div>
+              </div>
+            </button>
+          </div>
           
           {/* ABA 1: SERVIDORES & SENHAS */}
           {activeTab === 'servidores' && (
-            <div className="space-y-4">
+            <div className="space-y-3.5 sm:space-y-4">
               {/* Barra de Filtros e Ações */}
-              <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
+              <div className="flex flex-col lg:flex-row gap-2.5 items-stretch lg:items-center justify-between">
                 <div className="flex-1 flex flex-col sm:flex-row gap-2">
                   <div className="relative flex-1">
-                    <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
                       value={buscaServidor}
                       onChange={e => setBuscaServidor(e.target.value)}
                       placeholder="Buscar por nome, matrícula, cargo ou secretaria..."
-                      className="w-full pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full min-h-[42px] sm:min-h-[38px] pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
                   
-                  <select
-                    value={filtroSec}
-                    onChange={e => setFiltroSec(e.target.value)}
-                    className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    <option value="TODAS">🏛️ Todas as Secretarias</option>
-                    {secretarias.map(s => (
-                      <option key={s.sigla} value={s.sigla}>{s.sigla} — {s.nome}</option>
-                    ))}
-                  </select>
+                  <div className="grid grid-cols-2 sm:flex gap-2">
+                    <select
+                      value={filtroSec}
+                      onChange={e => setFiltroSec(e.target.value)}
+                      className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="TODAS">Todas as Secretarias</option>
+                      {secretarias.map(s => (
+                        <option key={s.sigla} value={s.sigla}>{s.sigla} — {s.nome}</option>
+                      ))}
+                    </select>
 
-                  <select
-                    value={filtroStatus}
-                    onChange={e => setFiltroStatus(e.target.value as any)}
-                    className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    <option value="TODOS">Todos os Status</option>
-                    <option value="ATIVOS">Apenas Ativos</option>
-                    <option value="INATIVOS">Apenas Inativos</option>
-                  </select>
+                    <select
+                      value={filtroStatus}
+                      onChange={e => setFiltroStatus(e.target.value as any)}
+                      className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="TODOS">Todos os Status</option>
+                      <option value="ATIVOS">Apenas Ativos</option>
+                      <option value="INATIVOS">Apenas Inativos</option>
+                    </select>
+                  </div>
                 </div>
 
                 <button
+                  type="button"
                   onClick={handleOpenNovoServidor}
-                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center justify-center space-x-1.5 transition-all shadow-xs shrink-0 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Cadastrar Servidor</span>
                 </button>
               </div>
 
-              {/* Tabela de Servidores */}
-              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="p-3">Servidor / Nome</th>
-                      <th className="p-3">Matrícula</th>
-                      <th className="p-3">Secretaria / Lotação</th>
-                      <th className="p-3">Nível</th>
-                      <th className="p-3">Status</th>
-                      <th className="p-3 text-right">Ações Rápidas</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                    {servidoresFiltrados.length === 0 ? (
+              {/* Lista em Cards para Celulares e Telas Pequenas */}
+              <div className="md:hidden space-y-2.5">
+                {servidoresFiltrados.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400 border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900">
+                    Nenhum servidor encontrado com os filtros aplicados.
+                  </div>
+                ) : (
+                  servidoresFiltrados.map(u => {
+                    const initials = u.nome.split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase();
+                    const statusEfetivo = getStatusCargoEfetivo(u.cargo);
+                    const fgSimbologia = extractSimbologiaLabel(u.funcaoGratificada);
+                    const fgNomeLimpo = stripSimbologiaLabel(u.funcaoGratificada);
+                    return (
+                      <div
+                        key={`mob-${u.matricula}`}
+                        className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <div className="w-9 h-9 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold text-xs flex items-center justify-center shrink-0">
+                              {initials}
+                            </div>
+                            <div className="min-w-0">
+                              <strong className="text-xs font-bold text-slate-900 dark:text-slate-100 block leading-snug">
+                                {u.nome}
+                              </strong>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                  Mat. {u.matricula}
+                                </span>
+                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  u.nivel === 'ADMIN'
+                                    ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
+                                    : u.nivel === 'EDITOR'
+                                    ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                                    : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                }`}>
+                                  {u.nivel}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          {u.ativo ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                              Ativo
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                              Inativo
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1 bg-slate-50/80 dark:bg-slate-800/50 rounded-lg p-2.5 border border-slate-100 dark:border-slate-800">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-slate-400">Cargo:</span>
+                            <span className="font-medium text-slate-700 dark:text-slate-200">
+                              {u.cargo || (u.funcaoGratificada ? 'Livre Nomeação' : 'Servidor Municipal')}
+                            </span>
+                            {u.cargo && statusEfetivo.status === 'EM_EXTINCAO' && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">* Extinção</span>
+                            )}
+                            {u.cargo && statusEfetivo.status === 'EXTINTO' && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">** Extinto</span>
+                            )}
+                          </div>
+                          {fgNomeLimpo && (
+                            <div className="flex items-center flex-wrap gap-1">
+                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                fgSimbologia === 'SS'
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700'
+                                  : fgSimbologia === 'FG'
+                                  ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-700'
+                                  : 'bg-violet-100 text-violet-900 border-violet-300 dark:bg-violet-950/60 dark:text-violet-200 dark:border-violet-700'
+                              }`}>
+                                {fgSimbologia || 'CC/FG'}
+                              </span>
+                              <span className="font-semibold text-violet-700 dark:text-violet-300">{fgNomeLimpo}</span>
+                            </div>
+                          )}
+                          <div>
+                            <span className="text-slate-400">Lotação: </span>
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">{u.secretaria || 'PMRC'}</span>
+                            {u.departamento && <span className="text-slate-500 dark:text-slate-400"> — {u.departamento}</span>}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            <span>Docs: <strong className="text-slate-700 dark:text-slate-200">{formatAccessibilityFilterLabel(u)}</strong></span>
+                            {u.delegacoesAutoridades && u.delegacoesAutoridades.length > 0 && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                                <Briefcase className="w-2.5 h-2.5" />
+                                Assessoria ({u.delegacoesAutoridades.length})
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditarServidor(u)}
+                            className="min-h-[40px] px-2 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>Editar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenResetSenha(u)}
+                            className="min-h-[40px] px-2 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Key className="w-3.5 h-3.5" />
+                            <span>Senha</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStatus(u)}
+                            className={`min-h-[40px] px-2 py-2 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1.5 border cursor-pointer ${
+                              u.ativo
+                                ? 'bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/60'
+                                : 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                            }`}
+                          >
+                            {u.ativo ? <XCircle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                            <span>{u.ativo ? 'Desativar' : 'Ativar'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Tabela de Servidores (Tablets e Desktop) */}
+              <div className="hidden md:block border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
                       <tr>
-                        <td colSpan={6} className="p-8 text-center text-slate-400">
-                          Nenhum servidor encontrado com os filtros aplicados.
-                        </td>
+                        <th className="p-3">Servidor / Nome</th>
+                        <th className="p-3">Matrícula</th>
+                        <th className="p-3">Secretaria / Lotação</th>
+                        <th className="p-3">Nível</th>
+                        <th className="p-3">Status</th>
+                        <th className="p-3 text-right">Ações Rápidas</th>
                       </tr>
-                    ) : (
-                      servidoresFiltrados.map(u => {
-                        const initials = u.nome.split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase();
-                        const statusEfetivo = getStatusCargoEfetivo(u.cargo);
-                        const fgSimbologia = extractSimbologiaLabel(u.funcaoGratificada);
-                        const fgNomeLimpo = stripSimbologiaLabel(u.funcaoGratificada);
-                        return (
-                          <tr key={u.matricula} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                            <td className="p-3">
-                              <div className="flex items-start space-x-2.5">
-                                <div className="w-7 h-7 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
-                                  {initials}
-                                </div>
-                                <div className="min-w-0 space-y-0.5">
-                                  <strong className="text-slate-900 dark:text-slate-100 block">{u.nome}</strong>
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                      {u.cargo || (u.funcaoGratificada ? 'Livre Nomeação (Sem vínculo efetivo)' : 'Servidor Municipal')}
-                                    </span>
-                                    {u.cargo && statusEfetivo.status === 'EM_EXTINCAO' && (
-                                      <span
-                                        className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
-                                        title="Cargo em Extinção (*)"
-                                      >
-                                        * Em Extinção
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                      {servidoresFiltrados.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="p-8 text-center text-slate-400">
+                            Nenhum servidor encontrado com os filtros aplicados.
+                          </td>
+                        </tr>
+                      ) : (
+                        servidoresFiltrados.map(u => {
+                          const initials = u.nome.split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase();
+                          const statusEfetivo = getStatusCargoEfetivo(u.cargo);
+                          const fgSimbologia = extractSimbologiaLabel(u.funcaoGratificada);
+                          const fgNomeLimpo = stripSimbologiaLabel(u.funcaoGratificada);
+                          return (
+                            <tr key={u.matricula} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                              <td className="p-3">
+                                <div className="flex items-start space-x-2.5">
+                                  <div className="w-7 h-7 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                                    {initials}
+                                  </div>
+                                  <div className="min-w-0 space-y-0.5">
+                                    <strong className="text-slate-900 dark:text-slate-100 block">{u.nome}</strong>
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        {u.cargo || (u.funcaoGratificada ? 'Livre Nomeação (Sem vínculo efetivo)' : 'Servidor Municipal')}
                                       </span>
-                                    )}
-                                    {u.cargo && statusEfetivo.status === 'EXTINTO' && (
-                                      <span
-                                        className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
-                                        title="Cargo Extinto (**)"
-                                      >
-                                        ** Extinto
-                                      </span>
+                                      {u.cargo && statusEfetivo.status === 'EM_EXTINCAO' && (
+                                        <span
+                                          className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                                          title="Cargo em Extinção (*)"
+                                        >
+                                          * Em Extinção
+                                        </span>
+                                      )}
+                                      {u.cargo && statusEfetivo.status === 'EXTINTO' && (
+                                        <span
+                                          className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
+                                          title="Cargo Extinto (**)"
+                                        >
+                                          ** Extinto
+                                        </span>
+                                      )}
+                                    </div>
+                                    {fgNomeLimpo && (
+                                      <div className="flex items-center gap-1 pt-0.5">
+                                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                          fgSimbologia === 'SS'
+                                            ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700'
+                                            : fgSimbologia === 'FG'
+                                            ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-700'
+                                            : 'bg-violet-100 text-violet-900 border-violet-300 dark:bg-violet-950/60 dark:text-violet-200 dark:border-violet-700'
+                                        }`}>
+                                          {fgSimbologia || 'CC/FG'}
+                                        </span>
+                                        <span className="text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+                                          {fgNomeLimpo}
+                                        </span>
+                                      </div>
                                     )}
                                   </div>
-                                  {fgNomeLimpo && (
-                                    <div className="flex items-center gap-1 pt-0.5">
-                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
-                                        fgSimbologia === 'SS'
-                                          ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700'
-                                          : fgSimbologia === 'FG'
-                                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-700'
-                                          : 'bg-violet-100 text-violet-900 border-violet-300 dark:bg-violet-950/60 dark:text-violet-200 dark:border-violet-700'
-                                      }`}>
-                                        {fgSimbologia || 'CC/FG'}
-                                      </span>
-                                      <span className="text-[11px] font-semibold text-violet-700 dark:text-violet-300">
-                                        {fgNomeLimpo}
-                                      </span>
-                                    </div>
-                                  )}
                                 </div>
-                              </div>
-                            </td>
-                            <td className="p-3">
-                              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                                {u.matricula}
-                              </span>
-                            </td>
-                            <td className="p-3">
-                              <div className="text-slate-800 dark:text-slate-200 font-medium">{u.secretaria || 'PMRC'}</div>
-                              {u.departamento && (
-                                <span className="text-[11px] text-slate-400 block">{u.departamento}</span>
-                              )}
-                            </td>
-                            <td className="p-3">
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                u.nivel === 'ADMIN'
-                                  ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
-                                  : u.nivel === 'EDITOR'
-                                  ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
-                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                              }`}>
-                                {u.nivel}
-                              </span>
-                              <span
-                                className="block mt-1 text-[10px] text-slate-500 dark:text-slate-400 font-medium"
-                                title="Filtro de acessibilidade de documentos configurado"
-                              >
-                                Docs: {formatAccessibilityFilterLabel(u)}
-                              </span>
-                              {u.delegacoesAutoridades && u.delegacoesAutoridades.length > 0 && (
+                              </td>
+                              <td className="p-3">
+                                <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                  {u.matricula}
+                                </span>
+                              </td>
+                              <td className="p-3">
+                                <div className="text-slate-800 dark:text-slate-200 font-medium">{u.secretaria || 'PMRC'}</div>
+                                {u.departamento && (
+                                  <span className="text-[11px] text-slate-400 block">{u.departamento}</span>
+                                )}
+                              </td>
+                              <td className="p-3">
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  u.nivel === 'ADMIN'
+                                    ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
+                                    : u.nivel === 'EDITOR'
+                                    ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                                    : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                }`}>
+                                  {u.nivel}
+                                </span>
                                 <span
-                                  className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700"
-                                  title={`Autorizado a redigir em nome de ${u.delegacoesAutoridades.length} autoridade(s)/chefia(s)`}
+                                  className="block mt-1 text-[10px] text-slate-500 dark:text-slate-400 font-medium"
+                                  title="Filtro de acessibilidade de documentos configurado"
                                 >
-                                  <Briefcase className="w-2.5 h-2.5" />
-                                  Assessoria ({u.delegacoesAutoridades.length})
+                                  Docs: {formatAccessibilityFilterLabel(u)}
                                 </span>
-                              )}
-                            </td>
-                            <td className="p-3">
-                              {u.ativo ? (
-                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                  Ativo
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                                  Inativo
-                                </span>
-                              )}
-                            </td>
-                            <td className="p-3 text-right">
-                              <div className="flex items-center justify-end space-x-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenEditarServidor(u)}
-                                  className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                                  title="Editar dados cadastrais"
-                                >
-                                  <Edit2 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenResetSenha(u)}
-                                  className="p-1.5 rounded-lg text-amber-600 hover:text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors cursor-pointer"
-                                  title="Redefinir senha de acesso"
-                                >
-                                  <Key className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleStatus(u)}
-                                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                                    u.ativo
-                                      ? 'text-rose-600 hover:text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50'
-                                      : 'text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
-                                  }`}
-                                  title={u.ativo ? 'Desativar acesso do servidor' : 'Reativar acesso do servidor'}
-                                >
-                                  {u.ativo ? <XCircle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
+                                {u.delegacoesAutoridades && u.delegacoesAutoridades.length > 0 && (
+                                  <span
+                                    className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700"
+                                    title={`Autorizado a redigir em nome de ${u.delegacoesAutoridades.length} autoridade(s)/chefia(s)`}
+                                  >
+                                    <Briefcase className="w-2.5 h-2.5" />
+                                    Assessoria ({u.delegacoesAutoridades.length})
+                                  </span>
+                                )}
+                              </td>
+                              <td className="p-3">
+                                {u.ativo ? (
+                                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                    Ativo
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                                    Inativo
+                                  </span>
+                                )}
+                              </td>
+                              <td className="p-3 text-right">
+                                <div className="flex items-center justify-end space-x-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditarServidor(u)}
+                                    className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                    title="Editar dados cadastrais"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenResetSenha(u)}
+                                    className="p-1.5 rounded-lg text-amber-600 hover:text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors cursor-pointer"
+                                    title="Redefinir senha de acesso"
+                                  >
+                                    <Key className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleStatus(u)}
+                                    className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                      u.ativo
+                                        ? 'text-rose-600 hover:text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50'
+                                        : 'text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+                                    }`}
+                                    title={u.ativo ? 'Desativar acesso do servidor' : 'Reativar acesso do servidor'}
+                                  >
+                                    {u.ativo ? <XCircle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
@@ -1790,7 +1938,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                       <button
                         type="submit"
                         disabled={!mzNumeroValido || isSavingMarcoZero}
-                        className="sgep-btn-primary px-4 py-2.5 rounded-lg border text-xs font-bold flex items-center gap-2 shadow-sm active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                        className="sgep-btn-primary w-full sm:w-auto min-h-[42px] sm:min-h-0 px-4 py-2.5 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 shadow-sm active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                       >
                         {isSavingMarcoZero ? (
                           <>
@@ -1821,7 +1969,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {TIPOS_DOCUMENTO_NUMERADOS.map(tipo => {
                         const ativo = tiposGlobaisDraft.includes(tipo);
                         const recomendado = tipo === 'DECRETO' || tipo === 'PORTARIA';
@@ -1830,7 +1978,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                             key={tipo}
                             type="button"
                             onClick={() => handleToggleTipoGlobal(tipo)}
-                            className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer flex items-start justify-between gap-2 ${
+                            className={`min-h-[44px] p-2.5 rounded-lg border text-left transition-all cursor-pointer flex items-start justify-between gap-2 ${
                               ativo
                                 ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-700 text-indigo-900 dark:text-indigo-100 shadow-2xs'
                                 : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1861,7 +2009,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 dark:border-slate-700/70 flex items-center justify-between gap-2">
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
                       {tiposGlobaisDraft.length === 0
                         ? 'Todos os atos isolados por Secretaria.'
@@ -1871,7 +2019,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                       type="button"
                       disabled={isSavingConfigNum}
                       onClick={handleSalvarRegrasNumeracao}
-                      className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm active:scale-95 disabled:opacity-60 cursor-pointer shrink-0"
+                      className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm active:scale-95 disabled:opacity-60 cursor-pointer shrink-0"
                     >
                       {isSavingConfigNum ? (
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -1899,20 +2047,89 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                   <select
                     value={mapaSecFiltro}
                     onChange={e => setMapaSecFiltro(e.target.value)}
-                    className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full sm:w-auto min-h-[40px] sm:min-h-0 px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
                     {secretarias.map(s => {
                       const label = `${s.nome} (${s.sigla})`;
                       return (
                         <option key={s.sigla} value={label}>
-                          🏛️ {label}
+                          {label}
                         </option>
                       );
                     })}
                   </select>
                 </div>
 
-                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
+                {/* Cards Mobile do Mapa de Numeração */}
+                <div className="md:hidden space-y-2">
+                  {TIPOS_DOCUMENTO_NUMERADOS.map(tipo => {
+                    const isGlobal = isTipoSequenciaGlobal(tipo, { tiposSequenciaGlobal: tiposGlobaisDraft });
+                    const maior = getMaxSequentialForSecretaria(
+                      numeracoes,
+                      tipo,
+                      mapaSecFiltro,
+                      mzAno,
+                      secretarias,
+                      { tiposSequenciaGlobal: tiposGlobaisDraft }
+                    );
+                    const proximoFmt = formatNumeroOficialSequencial(
+                      maior + 1,
+                      mzAno,
+                      false,
+                      getSecretariaSigla(mapaSecFiltro, secretarias),
+                      isGlobal
+                    );
+                    return (
+                      <div
+                        key={`mob-num-${tipo}`}
+                        className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="text-xs font-bold text-slate-800 dark:text-slate-100">{tipo}</strong>
+                          {isGlobal ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300">
+                              <Globe className="w-3 h-3" />
+                              Global Municipal
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                              Pasta ({getSecretariaSigla(mapaSecFiltro, secretarias)})
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-[11px]">
+                          <div className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
+                            <span className="text-[9px] uppercase font-bold text-slate-400 block">Último Registrado</span>
+                            <span className="font-mono font-bold text-slate-700 dark:text-slate-200 tabular-nums">
+                              {maior > 0 ? `${String(maior).padStart(3, '0')}/${mzAno}` : `Sem registro`}
+                            </span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
+                            <span className="text-[9px] uppercase font-bold text-slate-400 block">Próximo Previsto</span>
+                            <span className={`font-mono font-bold tabular-nums ${maior === 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                              {proximoFmt}
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMzSecretaria(mapaSecFiltro);
+                            setMzTipoDocumento(tipo);
+                            setMzUltimoNumero(maior > 0 ? String(maior + 1) : '');
+                            marcoZeroFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }}
+                          className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold cursor-pointer transition-colors"
+                        >
+                          Definir Marco Zero
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Tabela Desktop do Mapa de Numeração */}
+                <div className="hidden md:block overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-50 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-700 text-[10px] uppercase tracking-wider text-slate-500">
@@ -1956,7 +2173,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                 </span>
                               )}
                             </td>
-                            <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
+                            <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
                               {maior > 0 ? (
                                 `${String(maior).padStart(3, '0')}/${mzAno}`
                               ) : (
@@ -1967,7 +2184,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                             </td>
                             <td className="py-2.5 px-3">
                               <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[11px] ${
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[11px] tabular-nums ${
                                   maior === 0
                                     ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
                                     : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
@@ -2090,13 +2307,13 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center flex-wrap gap-2 shrink-0">
+                      <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0">
                         <button
                           type="button"
                           onClick={async () => {
                             await onToggleStatusUsuario(srv.matricula, true);
                           }}
-                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs cursor-pointer transition-all"
+                          className="min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-all"
                           title="Autorizar e ativar acesso deste servidor no sistema"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
@@ -2106,7 +2323,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleOpenRecusarServidorInativo(srv)}
-                            className="px-3 py-1.5 bg-white hover:bg-rose-600 text-rose-600 hover:text-white dark:bg-slate-900 dark:text-rose-400 dark:hover:bg-rose-600 dark:hover:text-white border border-rose-300 dark:border-rose-800 active:scale-95 rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs cursor-pointer transition-all"
+                            className="min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 bg-white hover:bg-rose-600 text-rose-600 hover:text-white dark:bg-slate-900 dark:text-rose-400 dark:hover:bg-rose-600 dark:hover:text-white border border-rose-300 dark:border-rose-800 active:scale-95 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-all"
                             title="Recusar cadastro pendente e remover este registro inativo da fila"
                           >
                             <XCircle className="w-3.5 h-3.5" />
@@ -2162,7 +2379,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                 {pedido.nome}
                               </strong>
                               {isPendente && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300 animate-pulse">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300">
                                   <Clock className="w-3 h-3" /> Aguardando Atendimento
                                 </span>
                               )}
@@ -2219,7 +2436,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                     navigator.clipboard.writeText(texto);
                                     showToast('Mensagem de aviso copiada para o WhatsApp/E-mail!');
                                   }}
-                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded text-[11px] flex items-center gap-1 cursor-pointer"
+                                  className="w-full sm:w-auto min-h-[36px] sm:min-h-0 px-2.5 py-1.5 sm:py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded text-[11px] flex items-center justify-center gap-1 cursor-pointer"
                                   title="Copiar texto de aviso para enviar ao servidor"
                                 >
                                   <Copy className="w-3 h-3" /> Copiar Aviso p/ WhatsApp
@@ -2228,7 +2445,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                             )}
                           </div>
 
-                          <div className="flex sm:flex-col items-center gap-1.5 shrink-0 self-end sm:self-center">
+                          <div className="w-full sm:w-auto flex flex-wrap sm:flex-col items-stretch gap-1.5 shrink-0 sm:self-center">
                             {isPendente && pedido.tipo === 'NOVO_CADASTRO' && (
                               <>
                                 <button
@@ -2239,7 +2456,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                       showToast(`Novo servidor ${pedido.nome} autorizado e ativado com sucesso!`);
                                     }
                                   }}
-                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs cursor-pointer"
+                                  className="flex-1 sm:flex-none min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
                                   title="Autorizar cadastro e ativar acesso preservando a senha escolhida pelo servidor"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
@@ -2254,7 +2471,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                       showToast(`Servidor ${pedido.nome} autorizado com senha provisória 123456!`);
                                     }
                                   }}
-                                  className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-md text-[11px] font-semibold flex items-center space-x-1 cursor-pointer"
+                                  className="flex-1 sm:flex-none min-h-[40px] sm:min-h-0 px-2.5 py-2 sm:py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-lg sm:rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
                                   title="Ativar acesso e redefinir senha para 123456"
                                 >
                                   <Key className="w-3 h-3" />
@@ -2269,7 +2486,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                       showToast('Solicitação de novo servidor recusada (permanece inativo).');
                                     }
                                   }}
-                                  className="px-2.5 py-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-md text-[11px] font-semibold cursor-pointer"
+                                  className="min-h-[38px] sm:min-h-0 px-2.5 py-1.5 sm:py-1 text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg sm:rounded-md text-[11px] font-semibold cursor-pointer"
                                   title="Recusar solicitação e manter servidor inativo"
                                 >
                                   Recusar
@@ -2287,7 +2504,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                       showToast(`Senha do servidor ${pedido.nome} redefinida para 123456 com sucesso!`);
                                     }
                                   }}
-                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs cursor-pointer"
+                                  className="flex-1 sm:flex-none min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
                                   title="Redefinir senha imediatamente para o padrão 123456"
                                 >
                                   <Key className="w-3.5 h-3.5" />
@@ -2317,7 +2534,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                       }
                                     });
                                   }}
-                                  className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-md text-[11px] font-semibold flex items-center space-x-1 cursor-pointer"
+                                  className="flex-1 sm:flex-none min-h-[40px] sm:min-h-0 px-2.5 py-2 sm:py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-lg sm:rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
                                   title="Definir outra senha além do padrão"
                                 >
                                   <Edit2 className="w-3 h-3" />
@@ -2332,7 +2549,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                       showToast('Pedido de redefinição descartado.');
                                     }
                                   }}
-                                  className="px-2.5 py-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-md text-[11px] font-semibold cursor-pointer"
+                                  className="min-h-[38px] sm:min-h-0 px-2.5 py-1.5 sm:py-1 text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg sm:rounded-md text-[11px] font-semibold cursor-pointer"
                                   title="Descartar ou cancelar esta solicitação"
                                 >
                                   Descartar
@@ -2349,7 +2566,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                     showToast(`Acesso/senha de ${pedido.nome} reativado com 123456.`);
                                   }
                                 }}
-                                className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-md text-[11px] font-semibold flex items-center space-x-1 cursor-pointer"
+                                className="w-full sm:w-auto min-h-[40px] sm:min-h-0 px-2.5 py-2 sm:py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-lg sm:rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
                                 title="Reativar e redefinir senha para 123456"
                               >
                                 <RotateCcw className="w-3 h-3" />
@@ -2387,11 +2604,11 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                     Controle integrado das vagas previstas em Lei (<strong>Anexo I</strong> — Subsídio e Cargos em Comissão; <strong>Anexo II</strong> — Funções Gratificadas de 10% a 40%) e situação legal do <strong>Quadro Efetivo</strong> (<strong>*</strong> Em Extinção • <strong>**</strong> Extintos).
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-1.5 w-full lg:w-auto shrink-0">
                   <button
                     type="button"
                     onClick={qvCategoria === 'EFETIVOS' ? handleOpenNovoEfetivo : handleOpenNovaFuncao}
-                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    className="min-h-[40px] sm:min-h-0 px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                     title={qvCategoria === 'EFETIVOS' ? 'Adicionar novo cargo efetivo' : 'Adicionar novo cargo em comissão ou FG'}
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -2400,7 +2617,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                   <button
                     type="button"
                     onClick={handleExportarQuadroVagasCSV}
-                    className="px-3 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                    className="min-h-[40px] sm:min-h-0 px-3 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
                     title="Exportar relatório de vagas e ocupação em CSV para Excel"
                   >
                     <Download className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
@@ -2409,16 +2626,16 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                   <button
                     type="button"
                     onClick={handleRestaurarQuadroPadrao}
-                    className="px-2.5 py-2 bg-white dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-amber-300 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 px-2.5 py-2 bg-white dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-amber-300 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                     title="Restaurar a relação padrão da Lei Municipal"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Padrão</span>
+                    <span>Padrão</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleOpenNovoServidor}
-                    className="px-3 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    className="min-h-[40px] sm:min-h-0 px-3 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>Novo Servidor</span>
@@ -2427,62 +2644,62 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
               </div>
 
               {/* 4 KPIs Resumo */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 block">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+                <div className="p-2.5 sm:p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 block truncate">
                     Anexo I • Subsídio (SS)
                   </span>
-                  <div className="mt-1 flex items-baseline justify-between">
-                    <strong className="text-lg font-black text-amber-900 dark:text-amber-100">
+                  <div className="mt-1 flex flex-wrap items-baseline justify-between gap-1">
+                    <strong className="text-base sm:text-lg font-black text-amber-900 dark:text-amber-100 tabular-nums">
                       {quadroVagasStats.ocupSS} / {quadroVagasStats.totalSS}
                     </strong>
-                    <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                      {Math.max(0, quadroVagasStats.totalSS - quadroVagasStats.ocupSS)} vagas livres
+                    <span className="text-[10px] sm:text-[11px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                      {Math.max(0, quadroVagasStats.totalSS - quadroVagasStats.ocupSS)} livres
                     </span>
                   </div>
                 </div>
 
-                <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900/50">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-800 dark:text-indigo-300 block">
-                    Anexo I • Comissão (CC-01..08)
+                <div className="p-2.5 sm:p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900/50">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-800 dark:text-indigo-300 block truncate">
+                    Anexo I • Comissão (CC)
                   </span>
-                  <div className="mt-1 flex items-baseline justify-between">
-                    <strong className="text-lg font-black text-indigo-900 dark:text-indigo-100">
+                  <div className="mt-1 flex flex-wrap items-baseline justify-between gap-1">
+                    <strong className="text-base sm:text-lg font-black text-indigo-900 dark:text-indigo-100 tabular-nums">
                       {quadroVagasStats.ocupCC} / {quadroVagasStats.totalCC}
                     </strong>
-                    <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                      {Math.max(0, quadroVagasStats.totalCC - quadroVagasStats.ocupCC)} vagas livres
+                    <span className="text-[10px] sm:text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                      {Math.max(0, quadroVagasStats.totalCC - quadroVagasStats.ocupCC)} livres
                     </span>
                   </div>
                 </div>
 
-                <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 block">
-                    Anexo II • Funções Gratificadas (FG)
+                <div className="p-2.5 sm:p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 block truncate">
+                    Anexo II • FG (10–40%)
                   </span>
-                  <div className="mt-1 flex items-baseline justify-between">
-                    <strong className="text-lg font-black text-emerald-900 dark:text-emerald-100">
+                  <div className="mt-1 flex flex-wrap items-baseline justify-between gap-1">
+                    <strong className="text-base sm:text-lg font-black text-emerald-900 dark:text-emerald-100 tabular-nums">
                       {quadroVagasStats.ocupFG} / {quadroVagasStats.totalFG}
                     </strong>
-                    <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                      {Math.max(0, quadroVagasStats.totalFG - quadroVagasStats.ocupFG)} vagas livres
+                    <span className="text-[10px] sm:text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                      {Math.max(0, quadroVagasStats.totalFG - quadroVagasStats.ocupFG)} livres
                     </span>
                   </div>
                 </div>
 
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 block">
-                    Quadro Efetivo ({quadroVagasStats.efetivosTotal} cargos)
+                <div className="p-2.5 sm:p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 block truncate">
+                    Quadro Efetivo ({quadroVagasStats.efetivosTotal})
                   </span>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                  <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] font-bold tabular-nums">
                     <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                       {quadroVagasStats.efetivosAtivos} Ativos
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                      {quadroVagasStats.efetivosEmExtincao} * Extinção
+                      {quadroVagasStats.efetivosEmExtincao} * Ext.
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
-                      {quadroVagasStats.efetivosExtintos} ** Extintos
+                      {quadroVagasStats.efetivosExtintos} **
                     </span>
                   </div>
                 </div>
@@ -2490,19 +2707,19 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
 
               {/* Seletor de Categoria + Filtros */}
               <div className="flex flex-col gap-2.5">
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex overflow-x-auto sm:flex-wrap gap-1.5 pb-1 sm:pb-0 scrollbar-none">
                   {([
-                    { id: 'TODOS', label: `Todos Anexos (${listaFuncoesOficiais.length} cargos)` },
+                    { id: 'TODOS', label: `Todos Anexos (${listaFuncoesOficiais.length})` },
                     { id: 'SUBSIDIO', label: `Subsídio • SS (${listaFuncoesOficiais.filter(i => i.categoria === 'SUBSIDIO').length})` },
                     { id: 'COMISSAO', label: `Comissão • CC (${listaFuncoesOficiais.filter(i => i.categoria === 'COMISSAO').length})` },
-                    { id: 'FG', label: `Funções Gratificadas • FG (${listaFuncoesOficiais.filter(i => i.categoria === 'FG').length})` },
-                    { id: 'EFETIVOS', label: `Quadro Efetivo • * / ** (${listaCargosEfetivos.length})` }
+                    { id: 'FG', label: `FG (${listaFuncoesOficiais.filter(i => i.categoria === 'FG').length})` },
+                    { id: 'EFETIVOS', label: `Quadro Efetivo (${listaCargosEfetivos.length})` }
                   ] as const).map(cat => (
                     <button
                       key={cat.id}
                       type="button"
                       onClick={() => setQvCategoria(cat.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border ${
+                      className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
                         qvCategoria === cat.id
                           ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
                           : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -2515,17 +2732,17 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
 
                 <div className="flex flex-col sm:flex-row gap-2">
                   <div className="relative flex-1">
-                    <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
                       value={qvBusca}
                       onChange={e => setQvBusca(e.target.value)}
                       placeholder={
                         qvCategoria === 'EFETIVOS'
-                          ? 'Buscar cargo efetivo (ex: Auxiliar, Médico, Docente, Fiscal)...'
-                          : 'Buscar por nome do cargo, simbologia (CC-03, FG, SS) ou secretaria...'
+                          ? 'Buscar cargo efetivo (ex: Auxiliar, Médico, Docente)...'
+                          : 'Buscar por cargo, simbologia (CC-03, FG, SS) ou secretaria...'
                       }
-                      className="w-full pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                      className="w-full min-h-[42px] sm:min-h-[38px] pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500"
                     />
                   </div>
 
@@ -2533,7 +2750,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                     <select
                       value={qvStatusEfetivo}
                       onChange={e => setQvStatusEfetivo(e.target.value as any)}
-                      className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                      className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-violet-500"
                     >
                       <option value="TODOS">Todas as Situações ({listaCargosEfetivos.length})</option>
                       <option value="ATIVO">Quadro Permanente Ativo ({quadroVagasStats.efetivosAtivos})</option>
@@ -2544,9 +2761,9 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                     <select
                       value={qvSecretaria}
                       onChange={e => setQvSecretaria(e.target.value)}
-                      className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-violet-500"
+                      className="w-full sm:w-auto min-h-[42px] sm:min-h-[38px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-violet-500"
                     >
-                      <option value="TODAS">🏛️ Todas as Secretarias / Órgãos</option>
+                      <option value="TODAS">Todas as Secretarias / Órgãos</option>
                       <option value="ALTA_ADM">ALTA ADM — Alta Administração (Subsídio)</option>
                       {secretarias.map(s => (
                         <option key={s.sigla} value={s.sigla}>
@@ -2589,7 +2806,116 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                         <strong className="text-emerald-700 dark:text-emerald-400">{Math.max(0, totalVagasFiltradas - totalOcupFiltradas)}</strong>
                       </span>
                     </div>
-                    <div className="overflow-x-auto">
+                    {/* Cards Mobile: Anexos I e II */}
+                    <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                      {listaAnexos.length === 0 ? (
+                        <div className="p-8 text-center text-xs text-slate-400">
+                          Nenhum cargo ou função encontrado com os filtros aplicados.
+                        </div>
+                      ) : (
+                        listaAnexos.map(item => {
+                          const ocupantes = quadroVagasStats.ocupacaoPorId.get(item.id) || [];
+                          const ocupadas = ocupantes.length;
+                          const livres = item.vagas - ocupadas;
+                          return (
+                            <div key={`mob-anx-${item.id}`} className="p-3.5 space-y-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <strong className="text-xs font-bold text-slate-900 dark:text-slate-100 block leading-snug">
+                                    {item.nome}
+                                  </strong>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                      {item.secretariaSigla === 'ALTA_ADM' ? 'ALTA ADM' : item.secretariaSigla}
+                                    </span>
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400">{item.secretariaNome}</span>
+                                  </div>
+                                </div>
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap shrink-0 ${
+                                  item.categoria === 'SUBSIDIO'
+                                    ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700'
+                                    : item.categoria === 'FG'
+                                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-700'
+                                    : 'bg-violet-100 text-violet-900 border-violet-300 dark:bg-violet-950/60 dark:text-violet-200 dark:border-violet-700'
+                                }`}>
+                                  {item.simbologia}
+                                </span>
+                              </div>
+
+                              {(item.percentualFG || item.observacao) && (
+                                <div className="text-[10.5px] space-y-0.5">
+                                  {item.percentualFG && (
+                                    <span className="text-emerald-700 dark:text-emerald-400 font-medium block">
+                                      Gratificação: {item.percentualFG} (Anexo II)
+                                    </span>
+                                  )}
+                                  {item.observacao && (
+                                    <span className="text-slate-400 block">{item.observacao}</span>
+                                  )}
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-3 gap-1.5 text-center bg-slate-50 dark:bg-slate-800/60 rounded-lg p-2 border border-slate-100 dark:border-slate-800">
+                                <div>
+                                  <span className="text-[9px] uppercase font-bold text-slate-400 block">Vagas Lei</span>
+                                  <strong className="font-mono text-xs text-slate-800 dark:text-slate-200 tabular-nums">{item.vagas}</strong>
+                                </div>
+                                <div>
+                                  <span className="text-[9px] uppercase font-bold text-slate-400 block">Ocupadas</span>
+                                  <strong className="font-mono text-xs text-indigo-700 dark:text-indigo-300 tabular-nums">{ocupadas}</strong>
+                                </div>
+                                <div>
+                                  <span className="text-[9px] uppercase font-bold text-slate-400 block">Livres</span>
+                                  <strong className={`font-mono text-xs tabular-nums ${
+                                    livres < 0
+                                      ? 'text-rose-700 dark:text-rose-300'
+                                      : livres === 0
+                                      ? 'text-slate-500 dark:text-slate-400'
+                                      : 'text-emerald-700 dark:text-emerald-300'
+                                  }`}>
+                                    {livres < 0 ? `${livres} (Exc.)` : livres}
+                                  </strong>
+                                </div>
+                              </div>
+
+                              {ocupantes.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {ocupantes.map(oc => (
+                                    <span
+                                      key={oc.matricula}
+                                      className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[10px] font-medium"
+                                    >
+                                      {oc.nome} (Mat. {oc.matricula})
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditarFuncao(item)}
+                                  className="min-h-[40px] px-3 py-2 rounded-lg bg-slate-100 hover:bg-blue-600 text-slate-700 hover:text-white dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-blue-600 border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                  <span>Editar</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleVincularVagaOficial(item)}
+                                  className="min-h-[40px] px-3 py-2 rounded-lg bg-violet-50 hover:bg-violet-600 text-violet-700 hover:text-white dark:bg-violet-950/50 dark:text-violet-300 dark:hover:bg-violet-600 border border-violet-200 dark:border-violet-800 text-xs font-bold inline-flex items-center justify-center cursor-pointer"
+                                >
+                                  + Vincular
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Tabela Desktop: Anexos I e II */}
+                    <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left text-xs">
                         <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
                           <tr>
@@ -2656,14 +2982,14 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                       {item.simbologia}
                                     </span>
                                   </td>
-                                  <td className="p-3 text-center font-mono font-bold text-slate-800 dark:text-slate-200">
+                                  <td className="p-3 text-center font-mono font-bold text-slate-800 dark:text-slate-200 tabular-nums">
                                     {item.vagas}
                                   </td>
-                                  <td className="p-3 text-center font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                                  <td className="p-3 text-center font-mono font-bold text-indigo-700 dark:text-indigo-300 tabular-nums">
                                     {ocupadas}
                                   </td>
                                   <td className="p-3 text-center">
-                                    <span className={`font-mono font-bold px-2 py-0.5 rounded text-[11px] ${
+                                    <span className={`font-mono font-bold px-2 py-0.5 rounded text-[11px] tabular-nums ${
                                       livres < 0
                                         ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
                                         : livres === 0
@@ -2730,7 +3056,62 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                         <strong className="text-rose-700 dark:text-rose-400">** Cargo Extinto</strong>
                       </span>
                     </div>
-                    <div className="overflow-x-auto">
+
+                    {/* Cards Mobile: Quadro Efetivo */}
+                    <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                      {listaEfetivos.length === 0 ? (
+                        <div className="p-8 text-center text-xs text-slate-400">
+                          Nenhum cargo efetivo encontrado com os filtros aplicados.
+                        </div>
+                      ) : (
+                        listaEfetivos.map(item => (
+                          <div key={`mob-ef-${item.nomeOriginal}`} className="p-3.5 space-y-2">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <strong className="text-xs font-bold text-slate-900 dark:text-slate-100 block leading-snug">
+                                  {item.info.nomeLimpo}
+                                </strong>
+                                {item.info.status !== 'ATIVO' && (
+                                  <span className="text-[10px] font-mono text-slate-400 block">
+                                    Registro: {item.nomeOriginal}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-300 shrink-0 tabular-nums">
+                                {item.servidoresAtivos.length} serv.
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                              {item.info.status === 'ATIVO' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                  <BadgeCheck className="w-3 h-3" />
+                                  Quadro Permanente
+                                </span>
+                              ) : item.info.status === 'EM_EXTINCAO' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                  * Cargo em Extinção
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                                  ** Cargo Extinto
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditarEfetivo(item.nomeOriginal)}
+                                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-blue-600 text-slate-700 hover:text-white dark:bg-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                                <span>Editar</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    {/* Tabela Desktop: Quadro Efetivo */}
+                    <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left text-xs">
                         <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
                           <tr>
@@ -2773,7 +3154,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                                   )}
                                 </td>
                                 <td className="p-3 text-center">
-                                  <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
+                                  <span className="font-mono font-bold text-slate-700 dark:text-slate-300 tabular-nums">
                                     {item.servidoresAtivos.length}
                                   </span>
                                 </td>
@@ -2803,13 +3184,14 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
         </div>
 
         {/* Rodapé do Modal Principal */}
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-          <span className="text-[11px] text-slate-500">
-            Administrador logado: <strong>{currentUser.nome}</strong> (Matrícula {currentUser.matricula})
+        <div className="px-4 py-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
+          <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            Admin: <strong className="text-slate-700 dark:text-slate-200">{currentUser.nome}</strong> (Mat. {currentUser.matricula})
           </span>
           <button
+            type="button"
             onClick={onClose}
-            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
+            className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-semibold cursor-pointer"
           >
             Fechar Painel
           </button>
@@ -3485,18 +3867,18 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end space-x-2">
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setIsFormServidorOpen(false)}
-                  className="px-3.5 py-2 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg font-semibold"
+                  className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg font-semibold cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingServidor}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-bold flex items-center space-x-1.5 shadow-xs"
+                  className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>{isSavingServidor ? 'Gravando...' : 'Salvar Servidor'}</span>
@@ -3609,7 +3991,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">E-mail Institucional</label>
                   <input
@@ -3634,18 +4016,18 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
 
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Departamentos & Divisões</label>
-                <div className="flex gap-2 mb-2">
+                <div className="flex flex-col sm:flex-row gap-2 mb-2">
                   <input
                     type="text"
                     value={novoDeptInput}
                     onChange={e => setNovoDeptInput(e.target.value)}
                     placeholder="Nome do departamento (ex: Divisão de RH)"
-                    className="flex-1 px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                    className="flex-1 min-h-[40px] sm:min-h-0 px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
                   />
                   <button
                     type="button"
                     onClick={handleAddDept}
-                    className="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-slate-800 dark:text-slate-200 rounded-lg font-bold"
+                    className="min-h-[40px] sm:min-h-0 px-3 py-1.5 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-slate-800 dark:text-slate-200 rounded-lg font-bold cursor-pointer shrink-0"
                   >
                     + Adicionar
                   </button>
@@ -3654,7 +4036,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                   {(editingSec.departamentos || []).map(d => (
                     <span key={d} className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-200">
                       <span>{d}</span>
-                      <button type="button" onClick={() => handleRemoveDept(d)} className="text-slate-400 hover:text-rose-500">×</button>
+                      <button type="button" onClick={() => handleRemoveDept(d)} className="text-slate-400 hover:text-rose-500 px-0.5">×</button>
                     </span>
                   ))}
                   {(!editingSec.departamentos || editingSec.departamentos.length === 0) && (
@@ -3663,17 +4045,17 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end space-x-2">
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setIsFormSecOpen(false)}
-                  className="px-3.5 py-2 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg font-semibold"
+                  className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg font-semibold cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg font-bold shadow-xs"
+                  className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg font-bold shadow-xs cursor-pointer"
                 >
                   Salvar Secretaria
                 </button>
@@ -3828,30 +4210,30 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                 />
               </div>
 
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
                 {editingFuncaoId ? (
                   <button
                     type="button"
                     onClick={handleExcluirFuncaoOficial}
-                    className="px-3 py-2 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-600 border border-rose-200 dark:border-rose-800 rounded-lg font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                    className="w-full sm:w-auto min-h-[40px] sm:min-h-0 px-3 py-2 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-600 border border-rose-200 dark:border-rose-800 rounded-lg font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Excluir</span>
                   </button>
                 ) : (
-                  <span />
+                  <span className="hidden sm:inline" />
                 )}
-                <div className="flex items-center gap-2">
+                <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setIsFormFuncaoOpen(false)}
-                    className="px-3.5 py-2 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg font-semibold cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 px-3.5 py-2 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg font-semibold cursor-pointer"
                   >
                     Cancelar
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[42px] sm:min-h-0 px-4 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg font-bold shadow-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span>Salvar Alterações</span>
@@ -3941,30 +4323,30 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                 </strong>
               </div>
 
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
                 {editingEfetivoOriginal ? (
                   <button
                     type="button"
                     onClick={handleExcluirEfetivo}
-                    className="px-3 py-2 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-600 border border-rose-200 dark:border-rose-800 rounded-lg font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                    className="w-full sm:w-auto min-h-[40px] sm:min-h-0 px-3 py-2 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-600 border border-rose-200 dark:border-rose-800 rounded-lg font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Excluir</span>
                   </button>
                 ) : (
-                  <span />
+                  <span className="hidden sm:inline" />
                 )}
-                <div className="flex items-center gap-2">
+                <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setIsFormEfetivoOpen(false)}
-                    className="px-3.5 py-2 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg font-semibold cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 px-3.5 py-2 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg font-semibold cursor-pointer"
                   >
                     Cancelar
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[42px] sm:min-h-0 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-bold shadow-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span>Salvar Cargo</span>
@@ -3979,7 +4361,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
       {/* MODAL INTERNO DE CONFIRMAÇÃO / ENTRADA (COMPATÍVEL COM IFRAME E PWA) */}
       {confirmDialog && (
         <div
-          className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/75 backdrop-blur-xs"
           onClick={() => {
             if (!isConfirmSubmitting) {
               setConfirmDialog(null);
@@ -3988,11 +4370,11 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
           }}
         >
           <div
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden"
+            className="bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-700 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full sm:max-w-md max-h-[90dvh] flex flex-col overflow-hidden"
             onClick={e => e.stopPropagation()}
           >
             <div
-              className={`p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between ${
+              className={`p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 ${
                 confirmDialog.tone === 'danger'
                   ? 'bg-rose-50 dark:bg-rose-950/30'
                   : confirmDialog.tone === 'warning'
@@ -4002,9 +4384,9 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                       : 'bg-indigo-50 dark:bg-indigo-950/30'
               }`}
             >
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <div
-                  className={`p-2 rounded-lg text-white ${
+                  className={`p-2 rounded-lg text-white shrink-0 ${
                     confirmDialog.tone === 'danger'
                       ? 'bg-rose-600'
                       : confirmDialog.tone === 'warning'
@@ -4024,7 +4406,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                     <Key className="w-4 h-4" />
                   )}
                 </div>
-                <h4 className="font-bold text-sm text-slate-800 dark:text-slate-100">
+                <h4 className="font-bold text-sm text-slate-800 dark:text-slate-100 truncate">
                   {confirmDialog.title}
                 </h4>
               </div>
@@ -4035,14 +4417,14 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                   setConfirmDialog(null);
                   setConfirmInputValue('');
                 }}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg cursor-pointer"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-2 rounded-lg cursor-pointer shrink-0"
                 aria-label="Fechar confirmação"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleConfirmDialogSubmit} className="p-5 space-y-4">
+            <form onSubmit={handleConfirmDialogSubmit} className="p-4 sm:p-5 space-y-4 overflow-y-auto">
               <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 leading-relaxed">
                 {confirmDialog.message}
               </p>
@@ -4064,7 +4446,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                     value={confirmInputValue}
                     onChange={e => setConfirmInputValue(e.target.value)}
                     placeholder={confirmDialog.inputConfig.placeholder || ''}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-500 outline-none"
+                    className="w-full min-h-[42px] sm:min-h-0 px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-500 outline-none"
                   />
                   {confirmDialog.inputConfig.presets && confirmDialog.inputConfig.presets.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
@@ -4073,7 +4455,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                           key={preset}
                           type="button"
                           onClick={() => setConfirmInputValue(preset)}
-                          className={`px-2 py-1 rounded-md text-[10px] font-semibold border transition-colors cursor-pointer ${
+                          className={`px-2.5 py-1.5 sm:py-1 rounded-md text-[10px] font-semibold border transition-colors cursor-pointer ${
                             confirmInputValue === preset
                               ? 'bg-rose-600 text-white border-rose-600'
                               : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -4087,7 +4469,7 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                 </div>
               )}
 
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
                 <button
                   type="button"
                   disabled={isConfirmSubmitting}
@@ -4095,14 +4477,14 @@ export const AdminManagementModal: React.FC<AdminManagementModalProps> = ({
                     setConfirmDialog(null);
                     setConfirmInputValue('');
                   }}
-                  className="px-3.5 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold cursor-pointer transition-colors"
+                  className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold cursor-pointer transition-colors"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isConfirmSubmitting}
-                  className={`px-4 py-2 text-white rounded-lg text-xs font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60 ${
+                  className={`w-full sm:w-auto min-h-[42px] sm:min-h-0 px-4 py-2 text-white rounded-lg text-xs font-bold shadow-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all disabled:opacity-60 ${
                     confirmDialog.tone === 'danger'
                       ? 'bg-rose-600 hover:bg-rose-500'
                       : confirmDialog.tone === 'warning'

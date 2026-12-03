@@ -79,20 +79,37 @@ import {
 } from './documentTypes';
 import {
   ACTIVE_STYLE_STORAGE_KEY,
+  AlinhamentoAssinaturaDoc,
   CabecalhoLayoutEstilo,
+  DEFAULT_PERSONALIZACAO_DOC,
+  ENDERECO_SEDE_PMRC,
   EmentaEstiloVisual,
   EstiloVisualExtraido,
+  LocalEnderecoDocumento,
   PerfilEstiloDocumental,
+  PersonalizacaoDocumentoConfig,
+  PosicaoSetorCabecalho,
   TamanhoFonteEstilo,
+  buildCabecalhoEnderecoContatoLinha,
+  buildRodapeDocumentoLinha,
   estiloExtraidoParaPerfil,
   getAllDocumentStyles,
   getDocumentStyleById,
   loadCustomDocumentStyles,
-  saveCustomDocumentStyles
+  loadUserActiveStyleId,
+  loadUserDocumentStyles,
+  loadUserPersonalizacao,
+  normalizePersonalizacaoDoc,
+  saveCustomDocumentStyles,
+  saveUserActiveStyleId,
+  saveUserDocumentStyles,
+  saveUserPersonalizacao
 } from './documentStyles';
 import {
   ActiveParagraphInfo,
   DEFAULT_DOCUMENT_TYPOGRAPHY,
+  DOCUMENT_FONT_OPTIONS,
+  DocumentSectionFont,
   DocumentTypographySizes,
   FONT_SIZE_PT_OPTIONS,
   LINE_SPACING_OPTIONS,
@@ -100,9 +117,11 @@ import {
   ParagraphOverride,
   computeParagraphIndentGeometry,
   hasAnyParagraphOverride,
+  normalizeSectionFont,
   parseParagraphDirective,
   parsePtNumber,
   ptToScreenFontSize,
+  sectionFontToCss,
   stripParagraphDirectives
 } from './utils/paragraphFormatting';
 import {
@@ -222,8 +241,19 @@ import {
   Palette,
   Paintbrush,
   Briefcase,
-  MessageSquare
+  MessageSquare,
+  MoreHorizontal,
+  FilePlus2
 } from 'lucide-react';
+import {
+  RedatorBlockId,
+  RedatorReadinessItem,
+  RedatorReadinessStrip,
+  RedatorSectionBlock,
+  RedatorSnapshotItem,
+  RedatorSnapshotsDrawer,
+  RedatorSnippetsDrawer
+} from './components/RedatorStudioHelpers';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton';
 import { BRASAO_RIO_CLARO } from './brasaoBase64';
 import { FloatingTips } from './components/FloatingTips';
@@ -1904,17 +1934,18 @@ export default function App() {
     isWord: boolean = false
   ): string => {
     const efetivos = lista.length > 0 ? lista : ['Secretaria Municipal de Saúde'];
+    const showPrefDest = redatorPersonalizacao.mostrarPrefeituraDestinatario;
+    const metaFontCss = sectionFontToCss(redatorTipografia.fonteMetadados, isWord ? 'word' : 'screen');
     if (efetivos.length === 1) {
       const linha = formatDestinatarioComPreposicao(efetivos[0]);
       if (isWord) {
-        return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: Arial, sans-serif; font-size: ${fontSizeCss}; text-indent: 0;">
-          <strong>${linha}</strong><br>
-          <span style="font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</span>
+        return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: ${metaFontCss}; font-size: ${fontSizeCss}; text-indent: 0;">
+          <strong>${linha}</strong>${showPrefDest ? `<br><span style="font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</span>` : ''}
         </div>`;
       }
-      return `<div style="margin-bottom: 18px;">
+      return `<div style="margin-bottom: 18px; font-family: ${metaFontCss};">
         <p style="font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; margin: 0; line-height: 1.25;">${linha}</p>
-        <p style="font-size: ${subFontSizeCss}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>
+        ${showPrefDest ? `<p style="font-size: ${subFontSizeCss}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
       </div>`;
     }
 
@@ -1922,24 +1953,24 @@ export default function App() {
       .map(d => {
         const linha = formatDestinatarioComPreposicao(d);
         if (isWord) {
-          return `<p style="margin: 1.5pt 0; text-indent: 0; font-family: Arial, sans-serif; font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; line-height: 1.25;">• ${linha}</p>`;
+          return `<p style="margin: 1.5pt 0; text-indent: 0; font-family: ${metaFontCss}; font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; line-height: 1.25;">• ${linha}</p>`;
         }
         return `<p style="font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; margin: 2px 0 0 0; line-height: 1.25;">• ${linha}</p>`;
       })
       .join('');
 
     if (isWord) {
-      return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: Arial, sans-serif; text-indent: 0;">
+      return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: ${metaFontCss}; text-indent: 0;">
         <p style="margin: 0 0 3pt 0; text-indent: 0; font-size: ${subFontSizeCss}; font-weight: bold; color: #475569; text-transform: uppercase;">Aos(Às) Destinatários (${efetivos.length}):</p>
         ${itensHtml}
-        <p style="margin: 3pt 0 0 0; text-indent: 0; font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</p>
+        ${showPrefDest ? `<p style="margin: 3pt 0 0 0; text-indent: 0; font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
       </div>`;
     }
 
-    return `<div style="margin-bottom: 18px;">
+    return `<div style="margin-bottom: 18px; font-family: ${metaFontCss};">
       <p style="font-size: ${subFontSizeCss}; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.4px; margin: 0 0 4px 0;">Aos(Às) Destinatários (${efetivos.length}):</p>
       ${itensHtml}
-      <p style="font-size: ${subFontSizeCss}; color: #475569; font-weight: 500; margin: 4px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>
+      ${showPrefDest ? `<p style="font-size: ${subFontSizeCss}; color: #475569; font-weight: 500; margin: 4px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
     </div>`;
   };
 
@@ -1959,7 +1990,13 @@ export default function App() {
     const subSize = ptToScreenFontSize(Math.max(7.5, metaPt - 1.5), context);
 
     return (
-      <div className={context === 'print' ? 'mb-6 font-sans' : 'mb-4 font-sans'} style={{ fontSize: ptToScreenFontSize(metaPt, context) }}>
+      <div
+        className={context === 'print' ? 'mb-6 font-sans' : 'mb-4 font-sans'}
+        style={{
+          fontSize: ptToScreenFontSize(metaPt, context),
+          fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados),
+        }}
+      >
         {isPreviaLote && (
           <div className="print:hidden mb-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-700">
             <span>Prévia da via 1 de {lista.length} (Lote Individual — 1 nº por destinatário)</span>
@@ -1981,9 +2018,11 @@ export default function App() {
             ))}
           </div>
         )}
-        <p className={context === 'print' ? 'text-slate-700 font-medium leading-tight mt-0.5' : 'text-slate-600 font-medium leading-tight mt-0.5'} style={{ fontSize: subSize }}>
-          Prefeitura Municipal de Rio Claro – RJ
-        </p>
+        {redatorPersonalizacao.mostrarPrefeituraDestinatario && (
+          <p className={context === 'print' ? 'text-slate-700 font-medium leading-tight mt-0.5' : 'text-slate-600 font-medium leading-tight mt-0.5'} style={{ fontSize: subSize }}>
+            Prefeitura Municipal de Rio Claro – RJ
+          </p>
+        )}
       </div>
     );
   };
@@ -2113,6 +2152,91 @@ export default function App() {
   const [seiApiStatus, setSeiApiStatus] = useState<SeiApiStatusResponse | null>(null);
   const [isSendingToSei, setIsSendingToSei] = useState<boolean>(false);
 
+  // Reestruturação Temática & Ferramentas Editoriais do Redator Oficial
+  const [redatorLayoutMode, setRedatorLayoutMode] = useState<'ALL' | 'FOCUS'>(() => {
+    try {
+      return localStorage.getItem('bm_redator_layout_mode') === 'FOCUS' ? 'FOCUS' : 'ALL';
+    } catch {
+      return 'ALL';
+    }
+  });
+  const toggleRedatorLayoutMode = (mode: 'ALL' | 'FOCUS') => {
+    setRedatorLayoutMode(mode);
+    try {
+      localStorage.setItem('bm_redator_layout_mode', mode);
+    } catch {}
+  };
+  const [redatorActiveBlock, setRedatorActiveBlock] = useState<RedatorBlockId>('identificacao');
+  const [redatorOpenBlocks, setRedatorOpenBlocks] = useState<Record<RedatorBlockId, boolean>>({
+    identificacao: true,
+    redacao: true,
+    assinatura: true,
+    estilo: false,
+  });
+  const toggleRedatorBlock = (block: RedatorBlockId) => {
+    setRedatorOpenBlocks(prev => ({ ...prev, [block]: !prev[block] }));
+    setRedatorActiveBlock(block);
+  };
+  const handleJumpToRedatorBlock = (block: RedatorBlockId) => {
+    setRedatorActiveBlock(block);
+    setRedatorOpenBlocks(prev => ({ ...prev, [block]: true }));
+    if (redatorLayoutMode === 'ALL') {
+      window.setTimeout(() => {
+        const el = document.getElementById(`redator-sec-${block}`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    }
+  };
+
+  const [redatorPreviewZoom, setRedatorPreviewZoom] = useState<85 | 100 | 115>(100);
+  const [isRedatorSnippetsOpen, setIsRedatorSnippetsOpen] = useState<boolean>(false);
+  const [isRedatorSnapshotsOpen, setIsRedatorSnapshotsOpen] = useState<boolean>(false);
+  const [isRedatorMoreExportOpen, setIsRedatorMoreExportOpen] = useState<boolean>(false);
+  const [redatorSnapshots, setRedatorSnapshots] = useState<RedatorSnapshotItem[]>([]);
+
+  const handleSaveRedatorSnapshot = (customLabel?: string) => {
+    const now = new Date();
+    const hhmm = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const snap: RedatorSnapshotItem = {
+      id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      label: customLabel || `Versão ${redatorSnapshots.length + 1}`,
+      savedAt: hhmm,
+      assunto: redatorAssunto,
+      destinatario: redatorDestinatario,
+      texto: redatorTexto,
+      vocativo: redatorVocativo,
+      fecho: redatorFecho,
+      charCount: redatorTexto.length,
+    };
+    setRedatorSnapshots(prev => [snap, ...prev].slice(0, 12));
+    if (!customLabel) {
+      showToast(`Ponto de restauração "${snap.label}" salvo às ${hhmm}.`);
+    }
+  };
+
+  const handleRestoreRedatorSnapshot = (snap: RedatorSnapshotItem) => {
+    setRedatorAssunto(snap.assunto);
+    if (snap.destinatario) {
+      setRedatorDestinatario(snap.destinatario);
+    }
+    setRedatorTexto(snap.texto);
+    setRedatorVocativo(snap.vocativo);
+    setRedatorFecho(snap.fecho);
+    showToast(`Versão "${snap.label}" (${snap.savedAt}) restaurada no editor.`);
+  };
+
+  const handleDeleteRedatorSnapshot = (id: string) => {
+    setRedatorSnapshots(prev => prev.filter(s => s.id !== id));
+  };
+
+  const handleInsertOfficialSnippet = (snippetText: string) => {
+    setRedatorTexto(prev => {
+      const trimmed = prev.trimEnd();
+      return trimmed ? `${trimmed}\n\n${snippetText}` : snippetText;
+    });
+    showToast('Cláusula oficial inserida no corpo do documento.');
+  };
+
   useEffect(() => {
     let cancelled = false;
     fetch('/api/sei/status')
@@ -2213,6 +2337,11 @@ export default function App() {
           vocativo: typeof parsed.vocativo === 'number' ? parsed.vocativo : DEFAULT_DOCUMENT_TYPOGRAPHY.vocativo,
           fecho: typeof parsed.fecho === 'number' ? parsed.fecho : DEFAULT_DOCUMENT_TYPOGRAPHY.fecho,
           assinatura: typeof parsed.assinatura === 'number' ? parsed.assinatura : DEFAULT_DOCUMENT_TYPOGRAPHY.assinatura,
+          fonteCabecalho: normalizeSectionFont(parsed.fonteCabecalho, 'Arial'),
+          fonteMetadados: normalizeSectionFont(parsed.fonteMetadados, 'Arial'),
+          fonteVocativo: normalizeSectionFont(parsed.fonteVocativo, 'Arial'),
+          fonteFecho: normalizeSectionFont(parsed.fonteFecho, 'Arial'),
+          fonteAssinatura: normalizeSectionFont(parsed.fonteAssinatura, 'Arial'),
         };
       }
     } catch {}
@@ -2231,27 +2360,49 @@ export default function App() {
     const safePt = Math.max(8, Math.min(16, Math.round(pt)));
     const corpoPt = Math.max(9, Math.min(14, safePt));
     setRedatorTamanhoFonte(`${corpoPt}pt` as TamanhoFonteEstilo);
-    const next: DocumentTypographySizes = {
-      cabecalho: safePt,
-      metadados: safePt,
-      vocativo: safePt,
-      fecho: safePt,
-      assinatura: safePt,
-    };
-    setRedatorTipografia(next);
-    try {
-      localStorage.setItem('bm_redator_tipografia_v1', JSON.stringify(next));
-    } catch {}
-    showToast(`Fonte ${safePt} pt aplicada a todos os itens do documento (Cabeçalho, Dados, Vocativo, Corpo, Fecho e Assinatura).`);
+    setRedatorTipografia(prev => {
+      const next: DocumentTypographySizes = {
+        ...prev,
+        cabecalho: safePt,
+        metadados: safePt,
+        vocativo: safePt,
+        fecho: safePt,
+        assinatura: safePt,
+      };
+      try {
+        localStorage.setItem('bm_redator_tipografia_v1', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    showToast(`Tamanho ${safePt} pt aplicado a todos os itens do documento (Cabeçalho, Dados, Vocativo, Corpo, Fecho e Assinatura).`);
+  };
+  const aplicarFonteFamiliaTodoDocumento = (fonte: DocumentSectionFont) => {
+    setRedatorFonte(fonte);
+    setRedatorTipografia(prev => {
+      const next: DocumentTypographySizes = {
+        ...prev,
+        fonteCabecalho: fonte,
+        fonteMetadados: fonte,
+        fonteVocativo: fonte,
+        fonteFecho: fonte,
+        fonteAssinatura: fonte,
+      };
+      try {
+        localStorage.setItem('bm_redator_tipografia_v1', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+    showToast(`Fonte "${fonte}" aplicada a todos os itens do documento (Cabeçalho, Dados, Vocativo, Corpo, Fecho e Assinatura).`);
   };
   const restaurarTipografiaPadrao = () => {
+    setRedatorFonte('Times New Roman');
     setRedatorTamanhoFonte('12pt');
     const next = { ...DEFAULT_DOCUMENT_TYPOGRAPHY };
     setRedatorTipografia(next);
     try {
       localStorage.setItem('bm_redator_tipografia_v1', JSON.stringify(next));
     } catch {}
-    showToast('Tamanhos de fonte restaurados para o Padrão Oficial PMRC.');
+    showToast('Fontes e tamanhos restaurados para o Padrão Oficial PMRC.');
   };
   const [redatorRecuoParagrafo, setRedatorRecuoParagrafo] = useState<number>(() => {
     try {
@@ -2317,9 +2468,15 @@ export default function App() {
     } catch { return 0.0; }
   });
 
-  // Perfis de Estilo Visual por Setor (Nativos + Clonados de PDF/DOCX/ODT)
+  // Perfis de Estilo Visual por Setor (Nativos + Clonados de PDF/DOCX/ODT) + Modelos Pessoais por Usuário
   const [customDocumentStyles, setCustomDocumentStyles] = useState<PerfilEstiloDocumental[]>(() =>
     loadCustomDocumentStyles()
+  );
+  const [userDocumentStyles, setUserDocumentStyles] = useState<PerfilEstiloDocumental[]>(() =>
+    loadUserDocumentStyles(undefined)
+  );
+  const [redatorPersonalizacao, setRedatorPersonalizacao] = useState<PersonalizacaoDocumentoConfig>(() =>
+    loadUserPersonalizacao(undefined) ?? { ...DEFAULT_PERSONALIZACAO_DOC }
   );
   const [redatorEstiloId, setRedatorEstiloId] = useState<string>(() => {
     try {
@@ -2337,13 +2494,72 @@ export default function App() {
   const [estiloEditEmenta, setEstiloEditEmenta] = useState<EmentaEstiloVisual>('DIREITA_BORDA');
 
   const allDocumentStyles = useMemo(
-    () => getAllDocumentStyles(customDocumentStyles),
-    [customDocumentStyles]
+    () => getAllDocumentStyles(customDocumentStyles, userDocumentStyles),
+    [customDocumentStyles, userDocumentStyles]
   );
-  const activeDocumentStyle = useMemo(
-    () => getDocumentStyleById(redatorEstiloId, customDocumentStyles),
-    [redatorEstiloId, customDocumentStyles]
+  const baseActiveDocumentStyle = useMemo(
+    () => getDocumentStyleById(redatorEstiloId, customDocumentStyles, userDocumentStyles),
+    [redatorEstiloId, customDocumentStyles, userDocumentStyles]
   );
+  const activeDocumentStyle = useMemo<PerfilEstiloDocumental>(() => {
+    if (!isEstiloEditorOpen) return baseActiveDocumentStyle;
+    return {
+      ...baseActiveDocumentStyle,
+      cabecalhoLayout: estiloEditCabecalho,
+      corPrimaria: estiloEditCor || '#002b82',
+      corBordaCabecalho: estiloEditCor || '#002b82',
+      cabecalhoSubtituloCustom: estiloEditSubtitulo.trim() || undefined,
+      rodapeTexto: estiloEditRodape.trim() || undefined,
+      ementaEstilo: estiloEditEmenta,
+    };
+  }, [
+    baseActiveDocumentStyle,
+    isEstiloEditorOpen,
+    estiloEditCabecalho,
+    estiloEditCor,
+    estiloEditSubtitulo,
+    estiloEditRodape,
+    estiloEditEmenta,
+  ]);
+
+  const updateRedatorPersonalizacao = (patch: Partial<PersonalizacaoDocumentoConfig>) => {
+    setRedatorPersonalizacao(prev => ({ ...prev, ...patch }));
+  };
+
+  // Carrega automaticamente os modelos pessoais e personalização do servidor logado (isolado por matrícula)
+  useEffect(() => {
+    const mat = currentUser?.matricula;
+    const loadedUserStyles = loadUserDocumentStyles(mat);
+    const loadedPers = loadUserPersonalizacao(mat) ?? { ...DEFAULT_PERSONALIZACAO_DOC };
+    const loadedStyleId = loadUserActiveStyleId(mat);
+
+    setUserDocumentStyles(loadedUserStyles);
+    setRedatorPersonalizacao(loadedPers);
+
+    const targetStyle = getDocumentStyleById(loadedStyleId, customDocumentStyles, loadedUserStyles);
+    setRedatorEstiloId(targetStyle.id);
+    setEstiloEditCabecalho(targetStyle.cabecalhoLayout);
+    setEstiloEditCor(targetStyle.corPrimaria);
+    setEstiloEditSubtitulo(targetStyle.cabecalhoSubtituloCustom || '');
+    setEstiloEditRodape(targetStyle.rodapeTexto || '');
+    setEstiloEditEmenta(targetStyle.ementaEstilo);
+
+    // Se o usuário tiver um estilo salvo pessoalmente como padrão, aplica fonte/margens/tipografia dele automaticamente
+    if (targetStyle.escopo === 'USUARIO') {
+      setRedatorFonte(targetStyle.fonte);
+      setRedatorTamanhoFonte(targetStyle.tamanhoFonte);
+      setRedatorAlinhamento(targetStyle.alinhamento);
+      setRedatorRecuoParagrafo(targetStyle.recuoParagrafoCm);
+      setRedatorMargemSuperior(targetStyle.margens.superior);
+      setRedatorMargemInferior(targetStyle.margens.inferior);
+      setRedatorMargemEsquerda(targetStyle.margens.esquerda);
+      setRedatorMargemDireita(targetStyle.margens.direita);
+      if (targetStyle.tipografiaSecoes) {
+        handleAtualizarTipografia(targetStyle.tipografiaSecoes);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.matricula]);
 
   // Estados de Assinatura Individual, Dupla / Referendo (Prefeito + Secretário) e Comissões
   const [redatorModoAssinatura, setRedatorModoAssinatura] = useState<
@@ -2440,9 +2656,7 @@ export default function App() {
 
   const aplicarPerfilEstiloDocumental = (style: PerfilEstiloDocumental, silent: boolean = false) => {
     setRedatorEstiloId(style.id);
-    try {
-      localStorage.setItem(ACTIVE_STYLE_STORAGE_KEY, style.id);
-    } catch {}
+    saveUserActiveStyleId(currentUser?.matricula, style.id);
     setRedatorFonte(style.fonte);
     setRedatorTamanhoFonte(style.tamanhoFonte);
     setRedatorAlinhamento(style.alinhamento);
@@ -2452,83 +2666,161 @@ export default function App() {
     setRedatorMargemInferior(style.margens.inferior);
     setRedatorMargemEsquerda(style.margens.esquerda);
     setRedatorMargemDireita(style.margens.direita);
+    setEstiloEditCabecalho(style.cabecalhoLayout);
+    setEstiloEditCor(style.corPrimaria);
+    setEstiloEditSubtitulo(style.cabecalhoSubtituloCustom || '');
+    setEstiloEditRodape(style.rodapeTexto || '');
+    setEstiloEditEmenta(style.ementaEstilo);
+    if (style.personalizacao) {
+      const mergedPers = normalizePersonalizacaoDoc(style.personalizacao);
+      setRedatorPersonalizacao(mergedPers);
+      saveUserPersonalizacao(currentUser?.matricula, mergedPers);
+    }
+    if (style.tipografiaSecoes) {
+      handleAtualizarTipografia(style.tipografiaSecoes);
+    }
     if (style.assinaturaPadrao === 'DUPLA_REFERENDO') {
       setRedatorModoAssinatura('DUPLA_REFERENDO');
     } else if (style.assinaturaPadrao === 'INDIVIDUAL' && redatorModoAssinatura === 'DUPLA_REFERENDO') {
       setRedatorModoAssinatura('INDIVIDUAL');
     }
     if (!silent) {
-      showToast(`Perfil visual "${style.nome}" aplicado ao documento!`);
+      showToast(`Modelo visual "${style.nome}" aplicado ao documento!`);
     }
   };
 
   const abrirEditorEstiloAtual = () => {
     setEstiloEditNome(
-      activeDocumentStyle.origem === 'NATIVO'
-        ? `${activeDocumentStyle.nome.split('(')[0].trim()} — Personalizado`
-        : activeDocumentStyle.nome
+      baseActiveDocumentStyle.origem === 'NATIVO'
+        ? `Modelo de ${currentUser?.nome?.split(' ')[0] || 'Servidor'} (${getSecretariaSigla(redatorSecretaria, secretarias) || 'PMRC'})`
+        : baseActiveDocumentStyle.nome
     );
-    setEstiloEditCabecalho(activeDocumentStyle.cabecalhoLayout);
-    setEstiloEditCor(activeDocumentStyle.corPrimaria);
-    setEstiloEditSubtitulo(activeDocumentStyle.cabecalhoSubtituloCustom || '');
-    setEstiloEditRodape(activeDocumentStyle.rodapeTexto || '');
-    setEstiloEditEmenta(activeDocumentStyle.ementaEstilo);
+    setEstiloEditCabecalho(baseActiveDocumentStyle.cabecalhoLayout);
+    setEstiloEditCor(baseActiveDocumentStyle.corPrimaria);
+    setEstiloEditSubtitulo(baseActiveDocumentStyle.cabecalhoSubtituloCustom || '');
+    setEstiloEditRodape(baseActiveDocumentStyle.rodapeTexto || '');
+    setEstiloEditEmenta(baseActiveDocumentStyle.ementaEstilo);
     setIsEstiloEditorOpen(prev => !prev);
+  };
+
+  const construirPerfilAtualParaSalvar = (
+    nomeLimpo: string,
+    escopo: 'USUARIO' | 'SETOR',
+    fixedId?: string
+  ): PerfilEstiloDocumental => ({
+    id: fixedId || `${escopo === 'USUARIO' ? 'USER' : 'CUSTOM'}-${Date.now().toString(36).toUpperCase()}`,
+    nome: nomeLimpo,
+    setorReferencia: getSecretariaSigla(redatorSecretaria, secretarias) || 'GERAL',
+    descricao: `${redatorFonte} ${redatorTamanhoFonte}, cabeçalho ${estiloEditCabecalho.toLowerCase()}, endereço ${redatorPersonalizacao.localEndereco.toLowerCase()}, setor ${redatorPersonalizacao.posicaoSetorCabecalho.toLowerCase()}.`,
+    origem: 'PERSONALIZADO',
+    escopo,
+    usuarioMatricula: escopo === 'USUARIO' ? currentUser?.matricula : undefined,
+    usuarioNome: escopo === 'USUARIO' ? currentUser?.nome : undefined,
+    criadoEm: new Date().toISOString(),
+    fonte: redatorFonte,
+    tamanhoFonte: redatorTamanhoFonte,
+    alinhamento: redatorAlinhamento,
+    espacamentoLinhas: redatorEspacamentoLinhas || 1.5,
+    recuoParagrafoCm: redatorRecuoParagrafo,
+    margens: {
+      superior: redatorMargemSuperior,
+      inferior: redatorMargemInferior,
+      esquerda: redatorMargemEsquerda,
+      direita: redatorMargemDireita,
+    },
+    corPrimaria: estiloEditCor || '#002b82',
+    corBordaCabecalho: estiloEditCor || '#002b82',
+    cabecalhoLayout: estiloEditCabecalho,
+    cabecalhoSubtituloCustom: estiloEditSubtitulo.trim() || undefined,
+    rodapeTexto: estiloEditRodape.trim() || undefined,
+    epigrafeAlinhamento: baseActiveDocumentStyle.epigrafeAlinhamento,
+    epigrafeCaixaAlta: baseActiveDocumentStyle.epigrafeCaixaAlta,
+    ementaEstilo: estiloEditEmenta,
+    assinaturaPadrao: redatorModoAssinatura === 'DUPLA_REFERENDO' ? 'DUPLA_REFERENDO' : redatorModoAssinatura === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'COMISSAO_PAD',
+    personalizacao: { ...redatorPersonalizacao },
+    tipografiaSecoes: { ...redatorTipografia },
+  });
+
+  const handleSalvarMeuPadraoUsuario = () => {
+    const mat = currentUser?.matricula;
+    const matKey = (mat || 'ANON').replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase();
+    const primeiroNome = currentUser?.nome?.split(' ')[0] || 'Servidor';
+    const perfilPadrao = construirPerfilAtualParaSalvar(
+      `Meu Padrão Automático (${primeiroNome})`,
+      'USUARIO',
+      `USER-DEFAULT-${matKey}`
+    );
+    setUserDocumentStyles(prev => {
+      const next = [perfilPadrao, ...prev.filter(s => s.id !== perfilPadrao.id)];
+      saveUserDocumentStyles(mat, next);
+      return next;
+    });
+    saveUserPersonalizacao(mat, redatorPersonalizacao);
+    setRedatorEstiloId(perfilPadrao.id);
+    saveUserActiveStyleId(mat, perfilPadrao.id);
+    showToast(`Padrão automático salvo para ${currentUser?.nome || 'seu usuário'}! Será carregado sempre que você entrar.`);
+  };
+
+  const handleSalvarModeloPessoalUsuario = () => {
+    const mat = currentUser?.matricula;
+    const primeiroNome = currentUser?.nome?.split(' ')[0] || 'Servidor';
+    const nomeLimpo = estiloEditNome.trim() || `Modelo de ${primeiroNome} (${getSecretariaSigla(redatorSecretaria, secretarias) || 'PMRC'})`;
+    const novoPerfil = construirPerfilAtualParaSalvar(nomeLimpo, 'USUARIO');
+    setUserDocumentStyles(prev => {
+      const next = [novoPerfil, ...prev.filter(s => s.nome.toLowerCase() !== nomeLimpo.toLowerCase())];
+      saveUserDocumentStyles(mat, next);
+      return next;
+    });
+    saveUserPersonalizacao(mat, redatorPersonalizacao);
+    setRedatorEstiloId(novoPerfil.id);
+    saveUserActiveStyleId(mat, novoPerfil.id);
+    setIsEstiloEditorOpen(false);
+    showToast(`Modelo pessoal "${nomeLimpo}" salvo individualmente para o seu usuário!`);
   };
 
   const handleSalvarEstiloPersonalizadoAtual = () => {
     const nomeLimpo = estiloEditNome.trim() || `Estilo Personalizado (${getSecretariaSigla(redatorSecretaria, secretarias)})`;
-    const novoPerfil: PerfilEstiloDocumental = {
-      id: `CUSTOM-${Date.now().toString(36).toUpperCase()}`,
-      nome: nomeLimpo,
-      setorReferencia: getSecretariaSigla(redatorSecretaria, secretarias) || 'GERAL',
-      descricao: `${redatorFonte} ${redatorTamanhoFonte}, cabeçalho ${estiloEditCabecalho.toLowerCase()}, margens ${redatorMargemSuperior}/${redatorMargemEsquerda}/${redatorMargemDireita}/${redatorMargemInferior} cm.`,
-      origem: 'PERSONALIZADO',
-      criadoEm: new Date().toISOString(),
-      fonte: redatorFonte,
-      tamanhoFonte: redatorTamanhoFonte,
-      alinhamento: redatorAlinhamento,
-      espacamentoLinhas: redatorEspacamentoLinhas || 1.5,
-      recuoParagrafoCm: redatorRecuoParagrafo,
-      margens: {
-        superior: redatorMargemSuperior,
-        inferior: redatorMargemInferior,
-        esquerda: redatorMargemEsquerda,
-        direita: redatorMargemDireita,
-      },
-      corPrimaria: estiloEditCor || '#002b82',
-      corBordaCabecalho: estiloEditCor || '#002b82',
-      cabecalhoLayout: estiloEditCabecalho,
-      cabecalhoSubtituloCustom: estiloEditSubtitulo.trim() || undefined,
-      rodapeTexto: estiloEditRodape.trim() || undefined,
-      epigrafeAlinhamento: activeDocumentStyle.epigrafeAlinhamento,
-      epigrafeCaixaAlta: activeDocumentStyle.epigrafeCaixaAlta,
-      ementaEstilo: estiloEditEmenta,
-      assinaturaPadrao: redatorModoAssinatura === 'DUPLA_REFERENDO' ? 'DUPLA_REFERENDO' : redatorModoAssinatura === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'COMISSAO_PAD',
-    };
+    const novoPerfil = construirPerfilAtualParaSalvar(nomeLimpo, 'SETOR');
     setCustomDocumentStyles(prev => {
       const next = [novoPerfil, ...prev.filter(s => s.nome.toLowerCase() !== nomeLimpo.toLowerCase())];
       saveCustomDocumentStyles(next);
       return next;
     });
+    saveUserPersonalizacao(currentUser?.matricula, redatorPersonalizacao);
     setRedatorEstiloId(novoPerfil.id);
-    try {
-      localStorage.setItem(ACTIVE_STYLE_STORAGE_KEY, novoPerfil.id);
-    } catch {}
+    saveUserActiveStyleId(currentUser?.matricula, novoPerfil.id);
     setIsEstiloEditorOpen(false);
     showToast(`Perfil visual "${nomeLimpo}" salvo e pronto para uso em todo o setor!`);
   };
 
+  const handleRestaurarPadraoPersonalizacao = () => {
+    const padraoLimpo: PersonalizacaoDocumentoConfig = { ...DEFAULT_PERSONALIZACAO_DOC };
+    setRedatorPersonalizacao(padraoLimpo);
+    saveUserPersonalizacao(currentUser?.matricula, padraoLimpo);
+    const nativo = getDocumentStyleById('ESTILO_PADRAO_PMRC', [], []);
+    aplicarPerfilEstiloDocumental(nativo, true);
+    showToast('Personalização restaurada para o Padrão Oficial PMRC.');
+  };
+
   const handleExcluirEstiloCustom = (styleId: string) => {
-    setCustomDocumentStyles(prev => {
-      const next = prev.filter(s => s.id !== styleId);
-      saveCustomDocumentStyles(next);
-      return next;
-    });
-    if (redatorEstiloId === styleId) {
-      aplicarPerfilEstiloDocumental(getDocumentStyleById('ESTILO_PADRAO_PMRC', []), true);
+    const isUserStyle = userDocumentStyles.some(s => s.id === styleId);
+    if (isUserStyle) {
+      setUserDocumentStyles(prev => {
+        const next = prev.filter(s => s.id !== styleId);
+        saveUserDocumentStyles(currentUser?.matricula, next);
+        return next;
+      });
+    } else {
+      setCustomDocumentStyles(prev => {
+        const next = prev.filter(s => s.id !== styleId);
+        saveCustomDocumentStyles(next);
+        return next;
+      });
     }
-    showToast('Perfil visual personalizado removido.');
+    if (redatorEstiloId === styleId) {
+      aplicarPerfilEstiloDocumental(getDocumentStyleById('ESTILO_PADRAO_PMRC', [], []), true);
+    }
+    showToast(isUserStyle ? 'Modelo pessoal removido.' : 'Perfil visual personalizado removido.');
   };
 
   const handleClonarEstiloVisual = (
@@ -2800,6 +3092,33 @@ export default function App() {
   });
   const [isFloatingPreviewMinimized, setIsFloatingPreviewMinimized] = useState(false);
   const [floatingZoom, setFloatingZoom] = useState<'normal' | 'compact' | 'mini'>('normal');
+  type FloatingPaperSizeKey = 'A4' | 'OFICIO' | 'CARTA' | 'A5';
+  const FLOATING_PAPER_FORMATS: Record<
+    FloatingPaperSizeKey,
+    { label: string; shortLabel: string; widthMm: number; heightMm: number; widthPx: number; heightPx: number }
+  > = {
+    A4: { label: 'A4 (210 × 297 mm)', shortLabel: 'A4', widthMm: 210, heightMm: 297, widthPx: 794, heightPx: 1123 },
+    OFICIO: { label: 'Ofício (216 × 330 mm)', shortLabel: 'Ofício', widthMm: 216, heightMm: 330, widthPx: 816, heightPx: 1247 },
+    CARTA: { label: 'Carta (216 × 279 mm)', shortLabel: 'Carta', widthMm: 216, heightMm: 279, widthPx: 816, heightPx: 1056 },
+    A5: { label: 'A5 (148 × 210 mm)', shortLabel: 'A5', widthMm: 148, heightMm: 210, widthPx: 559, heightPx: 794 },
+  };
+  const [floatingPaperMode, setFloatingPaperMode] = useState<boolean>(() => {
+    return localStorage.getItem('bm_redator_floating_paper_mode') === 'true';
+  });
+  const [floatingPaperSize, setFloatingPaperSize] = useState<FloatingPaperSizeKey>(() => {
+    const saved = localStorage.getItem('bm_redator_floating_paper_size');
+    if (saved === 'A4' || saved === 'OFICIO' || saved === 'CARTA' || saved === 'A5') return saved;
+    return 'A4';
+  });
+  const [floatingPaperOrientation, setFloatingPaperOrientation] = useState<'PORTRAIT' | 'LANDSCAPE'>(() => {
+    return localStorage.getItem('bm_redator_floating_paper_orient') === 'LANDSCAPE' ? 'LANDSCAPE' : 'PORTRAIT';
+  });
+  const [floatingPaperScale, setFloatingPaperScale] = useState<'fit' | '50' | '75' | '100'>('fit');
+  const [floatingViewportWidth, setFloatingViewportWidth] = useState<number>(480);
+  const [floatingSheetMeasuredHeight, setFloatingSheetMeasuredHeight] = useState<number>(1123);
+  const floatingPaperViewportRef = useRef<HTMLDivElement | null>(null);
+  const floatingPaperSheetRef = useRef<HTMLDivElement | null>(null);
+
   const [floatingPreviewPos, setFloatingPreviewPos] = useState<{ x: number; y: number } | null>(() => {
     try {
       const saved = localStorage.getItem('bm_redator_floating_pos');
@@ -3051,6 +3370,109 @@ export default function App() {
     } catch {
       // fallback seguro
     }
+  };
+
+  const activeFloatingPaper = useMemo(() => {
+    const base = FLOATING_PAPER_FORMATS[floatingPaperSize] || FLOATING_PAPER_FORMATS.A4;
+    const isLandscape = floatingPaperOrientation === 'LANDSCAPE';
+    return {
+      key: floatingPaperSize,
+      shortLabel: base.shortLabel,
+      label: base.label,
+      widthMm: isLandscape ? base.heightMm : base.widthMm,
+      heightMm: isLandscape ? base.widthMm : base.heightMm,
+      widthPx: isLandscape ? base.heightPx : base.widthPx,
+      heightPx: isLandscape ? base.widthPx : base.heightPx,
+      isLandscape,
+    };
+  }, [floatingPaperSize, floatingPaperOrientation]);
+
+  const floatingPaperEffectiveScale = useMemo(() => {
+    if (floatingPaperScale === 'fit') {
+      const availableW = Math.max(240, floatingViewportWidth - 28);
+      return Math.min(1, Math.max(0.28, availableW / activeFloatingPaper.widthPx));
+    }
+    return Number(floatingPaperScale) / 100;
+  }, [floatingPaperScale, floatingViewportWidth, activeFloatingPaper.widthPx]);
+
+  const floatingEstimatedPages = useMemo(() => {
+    const effectiveH = Math.max(floatingSheetMeasuredHeight, activeFloatingPaper.heightPx);
+    return Math.max(1, Math.ceil((effectiveH - 12) / activeFloatingPaper.heightPx));
+  }, [floatingSheetMeasuredHeight, activeFloatingPaper.heightPx]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('bm_redator_floating_paper_mode', floatingPaperMode ? 'true' : 'false');
+      localStorage.setItem('bm_redator_floating_paper_size', floatingPaperSize);
+      localStorage.setItem('bm_redator_floating_paper_orient', floatingPaperOrientation);
+    } catch {
+      // ignora restrições de armazenamento
+    }
+  }, [floatingPaperMode, floatingPaperSize, floatingPaperOrientation]);
+
+  useEffect(() => {
+    if (!isFloatingPreview || isFloatingPreviewMinimized || !floatingPaperMode) return;
+    const viewportEl = floatingPaperViewportRef.current;
+    const sheetEl = floatingPaperSheetRef.current;
+
+    const measureAll = () => {
+      if (viewportEl) {
+        const w = viewportEl.clientWidth;
+        if (w > 0) setFloatingViewportWidth(w);
+      }
+      if (sheetEl) {
+        const h = sheetEl.scrollHeight || sheetEl.offsetHeight;
+        if (h > 0) setFloatingSheetMeasuredHeight(h);
+      }
+    };
+
+    measureAll();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => measureAll());
+      if (viewportEl) ro.observe(viewportEl);
+      if (sheetEl) ro.observe(sheetEl);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measureAll);
+    return () => window.removeEventListener('resize', measureAll);
+  }, [
+    isFloatingPreview,
+    isFloatingPreviewMinimized,
+    floatingPaperMode,
+    floatingPaperSize,
+    floatingPaperOrientation,
+    floatingPreviewSize,
+    redatorTexto,
+    redatorAssunto,
+    redatorTipo,
+    redatorMargemSuperior,
+    redatorMargemInferior,
+    redatorMargemEsquerda,
+    redatorMargemDireita,
+    redatorTamanhoFonte,
+    redatorEspacamentoLinhas,
+    redatorModoAssinatura
+  ]);
+
+  const handleToggleFloatingPaperMode = () => {
+    setFloatingPaperMode(prev => {
+      const next = !prev;
+      if (next) {
+        setIsFloatingPreviewMinimized(false);
+        if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+          setFloatingPreviewSize(curr => {
+            const targetW = Math.min(580, window.innerWidth - 32);
+            const targetH = Math.min(Math.round(window.innerHeight * 0.84), 780);
+            if (!curr) return { width: targetW, height: targetH };
+            if (curr.width < 480) {
+              return { width: Math.max(curr.width, targetW), height: Math.max(curr.height, targetH) };
+            }
+            return curr;
+          });
+        }
+      }
+      return next;
+    });
   };
 
   const handleFloatingHeaderDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -6672,30 +7094,210 @@ export default function App() {
     return formatIniciaisElaborador(nomeElab, matElab);
   };
 
+  // Helper unificado para renderizar o Cabeçalho / Timbrado Oficial em JSX (Prévia A4 e Impressão Nativa)
+  const renderCabecalhoTimbradoJSX = (context: 'preview' | 'print') => {
+    const isPrint = context === 'print';
+    const cor = activeDocumentStyle.corPrimaria || '#002b82';
+    const subtituloCab = activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria;
+    const setorTexto = (redatorSetorOrigem || '').trim();
+    const pers = redatorPersonalizacao;
+    const isCentralizado =
+      activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' ||
+      activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO';
+
+    const borderBottomStyle = !pers.mostrarBordaCabecalho
+      ? 'none'
+      : activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO'
+        ? `4px double ${cor}`
+        : `2px solid ${cor}`;
+
+    const mostrarSetor =
+      pers.posicaoSetorCabecalho !== 'OCULTO' &&
+      Boolean(setorTexto) &&
+      (!pers.mostrarSecretariaCabecalho || setorTexto.toLowerCase() !== (subtituloCab || '').trim().toLowerCase());
+
+    const linhaEndContatoCab = buildCabecalhoEnderecoContatoLinha(pers);
+
+    const szEst = ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - (isCentralizado ? 1.5 : 1)), context);
+    const szPref = ptToScreenFontSize(redatorTipografia.cabecalho + (isPrint || !isCentralizado ? 1.5 : 1), context);
+    const szSec = ptToScreenFontSize(Math.max(7.5, redatorTipografia.cabecalho - 1), context);
+    const szSetor = ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 2.5), context);
+    const szEnd = ptToScreenFontSize(Math.max(6.5, redatorTipografia.cabecalho - (isCentralizado ? 3 : 2.5)), context);
+
+    const setorNode = mostrarSetor ? (
+      <div
+        className={
+          pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA'
+            ? `font-bold uppercase leading-tight ${isPrint ? 'mt-1' : 'mt-0.5'}`
+            : `${isPrint ? 'text-slate-700' : 'text-slate-600'} font-medium leading-tight mt-0.5`
+        }
+        style={{
+          color: pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' ? cor : undefined,
+          fontSize: pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' ? szSec : szSetor,
+        }}
+      >
+        {setorTexto}
+      </div>
+    ) : null;
+
+    const secretariaNode = pers.mostrarSecretariaCabecalho ? (
+      <div
+        className={
+          pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && mostrarSetor
+            ? `${isPrint ? 'text-slate-700' : 'text-slate-600'} font-semibold uppercase leading-tight mt-0.5`
+            : `font-bold uppercase leading-tight ${isPrint ? 'mt-1' : 'mt-0.5'}`
+        }
+        style={{
+          color: pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && mostrarSetor ? undefined : cor,
+          fontSize: pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && mostrarSetor ? szSetor : szSec,
+        }}
+      >
+        {subtituloCab}
+      </div>
+    ) : null;
+
+    const blocoTextos = (
+      <div className="font-sans" style={{ color: cor, fontFamily: sectionFontToCss(redatorTipografia.fonteCabecalho) }}>
+        {pers.mostrarEstado && (
+          <div
+            className={`font-extrabold ${isCentralizado ? (isPrint ? 'tracking-widest' : 'tracking-wider') : 'tracking-wide'} uppercase leading-tight`}
+            style={{ fontSize: szEst }}
+          >
+            ESTADO DO RIO DE JANEIRO
+          </div>
+        )}
+        {pers.mostrarPrefeituraCabecalho && (
+          <div
+            className="font-black tracking-tight uppercase leading-tight mt-0.5"
+            style={{ fontSize: szPref }}
+          >
+            PREFEITURA MUNICIPAL DE RIO CLARO
+          </div>
+        )}
+        {pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' ? (
+          <>
+            {setorNode}
+            {secretariaNode}
+          </>
+        ) : (
+          <>
+            {secretariaNode}
+            {setorNode}
+          </>
+        )}
+        {linhaEndContatoCab && (
+          <div
+            className={`${isPrint ? 'text-slate-600 mt-1' : 'text-slate-500 mt-0.5'} font-medium leading-tight`}
+            style={{ fontSize: szEnd }}
+          >
+            {linhaEndContatoCab}
+          </div>
+        )}
+      </div>
+    );
+
+    if (isCentralizado) {
+      const imgW = isPrint ? 68 : 52;
+      const imgH = isPrint ? 79 : 60;
+      return (
+        <div
+          id={isPrint ? 'cabecalho-timbrado' : undefined}
+          className={`${isPrint ? 'cabecalho-timbrado avoid-break gap-2 pb-5 mb-8' : 'gap-1.5 pb-3.5 mb-4'} flex flex-col items-center text-center`}
+          style={{
+            ...(isPrint ? { breakInside: 'avoid', pageBreakInside: 'avoid' } : {}),
+            borderBottom: borderBottomStyle,
+          }}
+        >
+          {pers.mostrarBrasao && (
+            <img
+              src={BRASAO_RIO_CLARO}
+              onError={e => { (e.target as HTMLImageElement).src = BRASAO_RIO_CLARO; }}
+              alt="Brasão Oficial de Rio Claro RJ"
+              width={imgW}
+              height={imgH}
+              style={{ width: `${imgW}px`, height: `${imgH}px`, objectFit: 'contain', display: 'block' }}
+              className="brasao-oficial-img object-contain shrink-0"
+            />
+          )}
+          {blocoTextos}
+        </div>
+      );
+    }
+
+    const latW = isPrint ? 83 : 60;
+    const latH = isPrint ? 96 : 70;
+    return (
+      <div
+        id={isPrint ? 'cabecalho-timbrado' : undefined}
+        className={`${isPrint ? 'cabecalho-timbrado avoid-break gap-5 pb-5 mb-8' : 'gap-3.5 pb-4 mb-4'} flex items-center`}
+        style={{
+          ...(isPrint ? { breakInside: 'avoid', pageBreakInside: 'avoid' } : {}),
+          borderBottom: borderBottomStyle,
+        }}
+      >
+        {pers.mostrarBrasao && (
+          <img
+            src={BRASAO_RIO_CLARO}
+            onError={e => { (e.target as HTMLImageElement).src = BRASAO_RIO_CLARO; }}
+            alt="Brasão Oficial de Rio Claro RJ"
+            width={latW}
+            height={latH}
+            style={{
+              width: `${latW}px`,
+              height: `${latH}px`,
+              minWidth: `${latW}px`,
+              minHeight: `${latH}px`,
+              maxWidth: `${latW}px`,
+              maxHeight: `${latH}px`,
+              aspectRatio: '86 / 100',
+              objectFit: 'contain',
+              flexShrink: 0,
+              display: 'block',
+            }}
+            className="brasao-oficial-img object-contain shrink-0"
+          />
+        )}
+        {blocoTextos}
+      </div>
+    );
+  };
+
   // Helper para renderizar assinaturas individuais, dupla/referendo ou Comissão Processante no Word (.doc / MHTML)
   const renderAssinaturasHtmlWord = () => {
     const sec = redatorSecretaria.trim() || 'Secretaria Municipal de Administração (SMA)';
+    const setorAss = (redatorSetorOrigem || '').trim();
+    const pers = redatorPersonalizacao;
     const accentColor = activeDocumentStyle.corPrimaria || '#002b82';
+    const sigFontWord = sectionFontToCss(redatorTipografia.fonteAssinatura, 'word');
     const sigNamePt = redatorTipografia.assinatura;
     const sigCargoPt = Math.max(7.5, sigNamePt - 1.5);
     const sigSecPt = Math.max(7.5, sigNamePt - 2);
     const sigFootPt = Math.max(7, sigNamePt - 2.5);
     const rodapeElabTxt = getRodapeElaboracaoTexto();
     const rodapeElabWord = rodapeElabTxt
-      ? `<div style="margin-top: 14pt; text-align: left; font-family: Arial, sans-serif; font-size: 7.5pt; color: #64748b; text-indent: 0;">${rodapeElabTxt}</div>`
+      ? `<div style="margin-top: 14pt; text-align: left; font-family: ${sigFontWord}; font-size: 7.5pt; color: #64748b; text-indent: 0;">${rodapeElabTxt}</div>`
       : '';
+
+    const mostrarSetorNoBloco = (secAlvo: string) =>
+      pers.assinaturaMostrarSetor &&
+      Boolean(setorAss) &&
+      (!pers.assinaturaMostrarSecretaria || setorAss.toLowerCase() !== secAlvo.trim().toLowerCase());
+
     if (redatorModoAssinatura === 'INDIVIDUAL') {
       const sig = redatorSignatario.trim() || (redatorTipo === 'DECRETO' ? 'Prefeito Municipal' : 'Augusto Lourenço da Silva Júnior');
       const cargo = redatorCargo.trim() || (redatorTipo === 'DECRETO' ? 'Prefeito Municipal de Rio Claro' : 'Chefe de Divisão de Treinamento e RH');
       const mat1 = redatorMatricula.trim();
+      const alignCss = pers.assinaturaAlinhamento === 'LEFT' ? 'left' : pers.assinaturaAlinhamento === 'RIGHT' ? 'right' : 'center';
+      const lineMarginCss = pers.assinaturaAlinhamento === 'LEFT' ? '0 auto 6pt 0' : pers.assinaturaAlinhamento === 'RIGHT' ? '0 0 6pt auto' : '0 auto 6pt auto';
       return `
-        <div class="sig-block" style="margin-top: 36pt; text-align: center; text-indent: 0; page-break-inside: avoid;">
-          <div class="sig-line" style="width: 240pt; border-top: 1pt solid #000000; margin: 0 auto 6pt auto;"></div>
-          <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${sigNamePt}pt; color: #000000;">${sig}</div>
-          <div style="font-family: Arial, sans-serif; font-style: italic; font-size: ${sigCargoPt}pt; color: #333333;">${cargo}</div>
-          ${mat1 ? `<div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; color: #475569;">Matrícula nº ${mat1}</div>` : ''}
-          <div style="font-family: Arial, sans-serif; font-size: ${sigSecPt}pt; color: ${accentColor}; font-weight: bold;">${sec}</div>
-          <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; color: #666666;">Prefeitura Municipal de Rio Claro – RJ</div>
+        <div class="sig-block" style="margin-top: 36pt; text-align: ${alignCss}; text-indent: 0; page-break-inside: avoid;">
+          ${pers.assinaturaMostrarLinha ? `<div class="sig-line" style="width: 240pt; border-top: 1pt solid #000000; margin: ${lineMarginCss};"></div>` : ''}
+          <div style="font-family: ${sigFontWord}; font-weight: bold; font-size: ${sigNamePt}pt; color: #000000;">${sig}</div>
+          ${pers.assinaturaMostrarCargo ? `<div style="font-family: ${sigFontWord}; font-style: italic; font-size: ${sigCargoPt}pt; color: #333333;">${cargo}</div>` : ''}
+          ${pers.assinaturaMostrarMatricula && mat1 ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; color: #475569;">Matrícula nº ${mat1}</div>` : ''}
+          ${mostrarSetorNoBloco(sec) ? `<div style="font-family: ${sigFontWord}; font-size: ${sigSecPt}pt; color: #334155;">${setorAss}</div>` : ''}
+          ${pers.assinaturaMostrarSecretaria ? `<div style="font-family: ${sigFontWord}; font-size: ${sigSecPt}pt; color: ${accentColor}; font-weight: bold;">${sec}</div>` : ''}
+          ${pers.assinaturaMostrarPrefeitura ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; color: #666666;">Prefeitura Municipal de Rio Claro – RJ</div>` : ''}
           ${rodapeElabWord}
         </div>
       `;
@@ -6714,24 +7316,23 @@ export default function App() {
           <table border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; text-align: center;">
             <tr>
               <td width="50%" valign="top" style="width: 50%; text-align: center; padding: 6pt 12pt;">
-                <div style="border-top: 1pt solid #000000; width: 175pt; margin: 0 auto 6pt auto;"></div>
-                <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 0.5)}pt; color: #000000;">${sig1}</div>
-                <div style="font-family: Arial, sans-serif; font-size: ${sigCargoPt}pt; font-style: italic; color: #333333;">${cargo1}</div>
-                ${mat1 ? `<div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; color: #475569;">Matrícula nº ${mat1}</div>` : ''}
-                <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-weight: bold; color: ${accentColor};">${sec}</div>
+                ${pers.assinaturaMostrarLinha ? `<div style="border-top: 1pt solid #000000; width: 175pt; margin: 0 auto 6pt auto;"></div>` : ''}
+                <div style="font-family: ${sigFontWord}; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 0.5)}pt; color: #000000;">${sig1}</div>
+                ${pers.assinaturaMostrarCargo ? `<div style="font-family: ${sigFontWord}; font-size: ${sigCargoPt}pt; font-style: italic; color: #333333;">${cargo1}</div>` : ''}
+                ${pers.assinaturaMostrarMatricula && mat1 ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; color: #475569;">Matrícula nº ${mat1}</div>` : ''}
+                ${mostrarSetorNoBloco(sec) ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; color: #334155;">${setorAss}</div>` : ''}
+                ${pers.assinaturaMostrarSecretaria ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; font-weight: bold; color: ${accentColor};">${sec}</div>` : ''}
               </td>
               <td width="50%" valign="top" style="width: 50%; text-align: center; padding: 6pt 12pt;">
-                <div style="border-top: 1pt solid #000000; width: 175pt; margin: 0 auto 6pt auto;"></div>
-                <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 0.5)}pt; color: #000000;">${sig2}</div>
-                <div style="font-family: Arial, sans-serif; font-size: ${sigCargoPt}pt; font-style: italic; color: #333333;">${cargo2}</div>
-                ${mat2 ? `<div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; color: #475569;">Matrícula nº ${mat2}</div>` : ''}
-                <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-weight: bold; color: ${accentColor};">${sec2}</div>
+                ${pers.assinaturaMostrarLinha ? `<div style="border-top: 1pt solid #000000; width: 175pt; margin: 0 auto 6pt auto;"></div>` : ''}
+                <div style="font-family: ${sigFontWord}; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 0.5)}pt; color: #000000;">${sig2}</div>
+                ${pers.assinaturaMostrarCargo ? `<div style="font-family: ${sigFontWord}; font-size: ${sigCargoPt}pt; font-style: italic; color: #333333;">${cargo2}</div>` : ''}
+                ${pers.assinaturaMostrarMatricula && mat2 ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; color: #475569;">Matrícula nº ${mat2}</div>` : ''}
+                ${pers.assinaturaMostrarSecretaria ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; font-weight: bold; color: ${accentColor};">${sec2}</div>` : ''}
               </td>
             </tr>
           </table>
-          <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b; margin-top: 12pt; text-indent: 0;">
-            Prefeitura Municipal de Rio Claro – RJ
-          </p>
+          ${pers.assinaturaMostrarPrefeitura ? `<p style="text-align: center; font-family: ${sigFontWord}; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b; margin-top: 12pt; text-indent: 0;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
           ${rodapeElabWord}
         </div>
       `;
@@ -6740,25 +7341,23 @@ export default function App() {
     if (redatorModoAssinatura === 'COMISSAO_PAD' || redatorMembrosComissao.length === 3) {
       return `
         <div style="margin-top: 36pt; page-break-inside: avoid; mso-page-break-inside: avoid;">
-          <p style="text-align: center; font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: ${accentColor}; text-transform: uppercase; margin-bottom: 20pt; text-indent: 0;">
+          <p style="text-align: center; font-family: ${sigFontWord}; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: ${accentColor}; text-transform: uppercase; margin-bottom: 20pt; text-indent: 0;">
             COMISSÃO PROCESSANTE DE SINDICÂNCIA E PAD
           </p>
           <table border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; text-align: center;">
             <tr>
               ${redatorMembrosComissao.map(m => `
                 <td width="33%" valign="top" style="width: 33%; text-align: center; padding: 0 6pt;">
-                  <div style="border-top: 1pt solid #000000; width: 130pt; margin: 0 auto 6pt auto;"></div>
-                  <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: #000000;">${m.nome}</div>
-                  <div style="font-family: Arial, sans-serif; font-size: ${sigSecPt}pt; font-weight: bold; color: ${accentColor};">${m.funcao}</div>
-                  <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-style: italic; color: #475569;">${m.cargoEfetivo}</div>
-                  ${m.matricula?.trim() ? `<div style="font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b;">Matrícula nº ${m.matricula.trim()}</div>` : ''}
+                  ${pers.assinaturaMostrarLinha ? `<div style="border-top: 1pt solid #000000; width: 130pt; margin: 0 auto 6pt auto;"></div>` : ''}
+                  <div style="font-family: ${sigFontWord}; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: #000000;">${m.nome}</div>
+                  <div style="font-family: ${sigFontWord}; font-size: ${sigSecPt}pt; font-weight: bold; color: ${accentColor};">${m.funcao}</div>
+                  ${pers.assinaturaMostrarCargo ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; font-style: italic; color: #475569;">${m.cargoEfetivo}</div>` : ''}
+                  ${pers.assinaturaMostrarMatricula && m.matricula?.trim() ? `<div style="font-family: ${sigFontWord}; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b;">Matrícula nº ${m.matricula.trim()}</div>` : ''}
                 </td>
               `).join('')}
             </tr>
           </table>
-          <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b; margin-top: 14pt; text-indent: 0;">
-            Prefeitura Municipal de Rio Claro – RJ
-          </p>
+          ${pers.assinaturaMostrarPrefeitura ? `<p style="text-align: center; font-family: ${sigFontWord}; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b; margin-top: 14pt; text-indent: 0;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
           ${rodapeElabWord}
         </div>
       `;
@@ -6774,29 +7373,27 @@ export default function App() {
               <tr>
                 <td width="50%" valign="top" style="width: 50%; text-align: center; padding: 10pt 12pt;">
                   ${m1 ? `
-                    <div style="border-top: 1pt solid #000000; width: 150pt; margin: 0 auto 6pt auto;"></div>
-                    <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: #000000;">${m1.nome}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: ${sigSecPt}pt; font-weight: bold; color: ${accentColor};">${m1.funcao}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-style: italic; color: #475569;">${m1.cargoEfetivo}</div>
-                    ${m1.matricula?.trim() ? `<div style="font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b;">Matrícula nº ${m1.matricula.trim()}</div>` : ''}
+                    ${pers.assinaturaMostrarLinha ? `<div style="border-top: 1pt solid #000000; width: 150pt; margin: 0 auto 6pt auto;"></div>` : ''}
+                    <div style="font-family: ${sigFontWord}; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: #000000;">${m1.nome}</div>
+                    <div style="font-family: ${sigFontWord}; font-size: ${sigSecPt}pt; font-weight: bold; color: ${accentColor};">${m1.funcao}</div>
+                    ${pers.assinaturaMostrarCargo ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; font-style: italic; color: #475569;">${m1.cargoEfetivo}</div>` : ''}
+                    ${pers.assinaturaMostrarMatricula && m1.matricula?.trim() ? `<div style="font-family: ${sigFontWord}; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b;">Matrícula nº ${m1.matricula.trim()}</div>` : ''}
                   ` : ''}
                 </td>
                 <td width="50%" valign="top" style="width: 50%; text-align: center; padding: 10pt 12pt;">
                   ${m2 ? `
-                    <div style="border-top: 1pt solid #000000; width: 150pt; margin: 0 auto 6pt auto;"></div>
-                    <div style="font-family: Arial, sans-serif; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: #000000;">${m2.nome}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: ${sigSecPt}pt; font-weight: bold; color: ${accentColor};">${m2.funcao}</div>
-                    <div style="font-family: Arial, sans-serif; font-size: ${sigFootPt}pt; font-style: italic; color: #475569;">${m2.cargoEfetivo}</div>
-                    ${m2.matricula?.trim() ? `<div style="font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b;">Matrícula nº ${m2.matricula.trim()}</div>` : ''}
+                    ${pers.assinaturaMostrarLinha ? `<div style="border-top: 1pt solid #000000; width: 150pt; margin: 0 auto 6pt auto;"></div>` : ''}
+                    <div style="font-family: ${sigFontWord}; font-weight: bold; font-size: ${Math.max(8, sigNamePt - 1)}pt; color: #000000;">${m2.nome}</div>
+                    <div style="font-family: ${sigFontWord}; font-size: ${sigSecPt}pt; font-weight: bold; color: ${accentColor};">${m2.funcao}</div>
+                    ${pers.assinaturaMostrarCargo ? `<div style="font-family: ${sigFontWord}; font-size: ${sigFootPt}pt; font-style: italic; color: #475569;">${m2.cargoEfetivo}</div>` : ''}
+                    ${pers.assinaturaMostrarMatricula && m2.matricula?.trim() ? `<div style="font-family: ${sigFontWord}; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b;">Matrícula nº ${m2.matricula.trim()}</div>` : ''}
                   ` : ''}
                 </td>
               </tr>
             `;
           }).join('')}
         </table>
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b; margin-top: 10pt; text-indent: 0;">
-          Prefeitura Municipal de Rio Claro – RJ
-        </p>
+        ${pers.assinaturaMostrarPrefeitura ? `<p style="text-align: center; font-family: ${sigFontWord}; font-size: ${Math.max(7, sigFootPt - 0.5)}pt; color: #64748b; margin-top: 10pt; text-indent: 0;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
         ${rodapeElabWord}
       </div>
     `;
@@ -6805,7 +7402,10 @@ export default function App() {
   // Helper para renderizar assinaturas individuais, dupla/referendo ou Comissão em JSX (Prévia e Impressão Nativa)
   const renderAssinaturasJSX = (isPrint: boolean = false) => {
     const accentColor = activeDocumentStyle.corPrimaria || '#002b82';
+    const pers = redatorPersonalizacao;
+    const setorAss = (redatorSetorOrigem || '').trim();
     const mode: 'preview' | 'print' = isPrint ? 'print' : 'preview';
+    const sigFontCss = sectionFontToCss(redatorTipografia.fonteAssinatura);
     const sigBasePt = redatorTipografia.assinatura;
     const szNome = ptToScreenFontSize(sigBasePt, mode);
     const szCargo = ptToScreenFontSize(Math.max(7.5, sigBasePt - 1.5), mode);
@@ -6815,25 +7415,53 @@ export default function App() {
     const rodapeElabNode = rodapeElabTxt ? (
       <p
         className="text-left text-slate-400 font-sans mt-5 pt-2 border-t border-slate-100"
-        style={{ fontSize: isPrint ? '7.5pt' : '9px' }}
+        style={{ fontSize: isPrint ? '7.5pt' : '9px', fontFamily: sigFontCss }}
       >
         {rodapeElabTxt}
       </p>
     ) : null;
 
+    const mostrarSetorNoBloco = (secAlvo: string) =>
+      pers.assinaturaMostrarSetor &&
+      Boolean(setorAss) &&
+      (!pers.assinaturaMostrarSecretaria || setorAss.toLowerCase() !== (secAlvo || '').trim().toLowerCase());
+
     if (redatorModoAssinatura === 'INDIVIDUAL') {
       const mat1 = redatorMatricula.trim();
+      const boxAlignClass =
+        pers.assinaturaAlinhamento === 'LEFT'
+          ? 'text-left mr-auto'
+          : pers.assinaturaAlinhamento === 'RIGHT'
+            ? 'text-right ml-auto'
+            : 'text-center mx-auto';
+      const lineAlignClass =
+        pers.assinaturaAlinhamento === 'LEFT'
+          ? 'mr-auto'
+          : pers.assinaturaAlinhamento === 'RIGHT'
+            ? 'ml-auto'
+            : 'mx-auto';
       return (
-        <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
-          <div className="text-center max-w-sm mx-auto">
-            <div className="w-52 h-[1px] bg-slate-400 mx-auto mb-2"></div>
+        <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid', fontFamily: sigFontCss }}>
+          <div className={`max-w-sm ${boxAlignClass}`}>
+            {pers.assinaturaMostrarLinha && (
+              <div className={`w-52 h-[1px] bg-slate-400 mb-2 ${lineAlignClass}`}></div>
+            )}
             <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{redatorSignatario}</p>
-            <p className="text-slate-700 italic leading-tight mt-0.5" style={{ fontSize: szCargo }}>{redatorCargo}</p>
-            {mat1 && (
+            {pers.assinaturaMostrarCargo && (
+              <p className="text-slate-700 italic leading-tight mt-0.5" style={{ fontSize: szCargo }}>{redatorCargo}</p>
+            )}
+            {pers.assinaturaMostrarMatricula && mat1 && (
               <p className="text-slate-600 font-medium leading-tight mt-0.5" style={{ fontSize: szFoot }}>Matrícula nº {mat1}</p>
             )}
-            <p className="font-semibold leading-tight mt-0.5" style={{ color: accentColor, fontSize: szSec }}>{redatorSecretaria}</p>
-            <p className="text-slate-500 mt-0.5 leading-tight" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+            {mostrarSetorNoBloco(redatorSecretaria) && (
+              <p className="text-slate-700 font-medium leading-tight mt-0.5" style={{ fontSize: szSec }}>{setorAss}</p>
+            )}
+            {pers.assinaturaMostrarSecretaria && (
+              <p className="font-semibold leading-tight mt-0.5" style={{ color: accentColor, fontSize: szSec }}>{redatorSecretaria}</p>
+            )}
+            {pers.assinaturaMostrarPrefeitura && (
+              <p className="text-slate-500 mt-0.5 leading-tight" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+            )}
           </div>
           {rodapeElabNode}
         </div>
@@ -6844,28 +7472,41 @@ export default function App() {
       const mat1 = redatorMatricula.trim();
       const mat2 = redatorSegundaMatricula.trim();
       return (
-        <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+        <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid', fontFamily: sigFontCss }}>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-center">
             <div className="flex flex-col items-center">
-              <div className="w-48 h-[1px] bg-slate-400 mb-2"></div>
+              {pers.assinaturaMostrarLinha && <div className="w-48 h-[1px] bg-slate-400 mb-2"></div>}
               <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{redatorSignatario}</p>
-              <p className="text-slate-700 italic mt-0.5 leading-tight" style={{ fontSize: szCargo }}>{redatorCargo}</p>
-              {mat1 && (
+              {pers.assinaturaMostrarCargo && (
+                <p className="text-slate-700 italic mt-0.5 leading-tight" style={{ fontSize: szCargo }}>{redatorCargo}</p>
+              )}
+              {pers.assinaturaMostrarMatricula && mat1 && (
                 <p className="text-slate-600 font-medium mt-0.5 leading-tight" style={{ fontSize: szFoot }}>Matrícula nº {mat1}</p>
               )}
-              <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szSec }}>{redatorSecretaria}</p>
+              {mostrarSetorNoBloco(redatorSecretaria) && (
+                <p className="text-slate-700 font-medium mt-0.5 leading-tight" style={{ fontSize: szFoot }}>{setorAss}</p>
+              )}
+              {pers.assinaturaMostrarSecretaria && (
+                <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szSec }}>{redatorSecretaria}</p>
+              )}
             </div>
             <div className="flex flex-col items-center">
-              <div className="w-48 h-[1px] bg-slate-400 mb-2"></div>
+              {pers.assinaturaMostrarLinha && <div className="w-48 h-[1px] bg-slate-400 mb-2"></div>}
               <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{redatorSegundoSignatario}</p>
-              <p className="text-slate-700 italic mt-0.5 leading-tight" style={{ fontSize: szCargo }}>{redatorSegundoCargo}</p>
-              {mat2 && (
+              {pers.assinaturaMostrarCargo && (
+                <p className="text-slate-700 italic mt-0.5 leading-tight" style={{ fontSize: szCargo }}>{redatorSegundoCargo}</p>
+              )}
+              {pers.assinaturaMostrarMatricula && mat2 && (
                 <p className="text-slate-600 font-medium mt-0.5 leading-tight" style={{ fontSize: szFoot }}>Matrícula nº {mat2}</p>
               )}
-              <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szSec }}>{redatorSegundaSecretaria || redatorSecretaria}</p>
+              {pers.assinaturaMostrarSecretaria && (
+                <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szSec }}>{redatorSegundaSecretaria || redatorSecretaria}</p>
+              )}
             </div>
           </div>
-          <p className="text-center text-slate-500 mt-3" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+          {pers.assinaturaMostrarPrefeitura && (
+            <p className="text-center text-slate-500 mt-3" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+          )}
           {rodapeElabNode}
         </div>
       );
@@ -6873,7 +7514,7 @@ export default function App() {
 
     if (redatorModoAssinatura === 'COMISSAO_PAD' || redatorMembrosComissao.length === 3) {
       return (
-        <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 border-t border-slate-200 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+        <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 border-t border-slate-200 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid', fontFamily: sigFontCss }}>
           <div className="text-center mb-4">
             <span className="font-black tracking-wider uppercase" style={{ color: accentColor, fontSize: szCargo }}>
               COMISSÃO PROCESSANTE DE SINDICÂNCIA E PAD
@@ -6882,24 +7523,28 @@ export default function App() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-center">
             {redatorMembrosComissao.map((m, idx) => (
               <div key={m.id || idx} className="p-2.5 rounded-lg border border-slate-200/60 bg-slate-50/40 flex flex-col items-center">
-                <div className="w-36 h-[1px] bg-slate-400 mb-2"></div>
+                {pers.assinaturaMostrarLinha && <div className="w-36 h-[1px] bg-slate-400 mb-2"></div>}
                 <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{m.nome}</p>
                 <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szCargo }}>{m.funcao}</p>
-                <p className="text-slate-600 italic mt-0.5 leading-tight" style={{ fontSize: szSec }}>{m.cargoEfetivo}</p>
-                {m.matricula?.trim() && (
+                {pers.assinaturaMostrarCargo && (
+                  <p className="text-slate-600 italic mt-0.5 leading-tight" style={{ fontSize: szSec }}>{m.cargoEfetivo}</p>
+                )}
+                {pers.assinaturaMostrarMatricula && m.matricula?.trim() && (
                   <p className="text-slate-500 mt-0.5" style={{ fontSize: szFoot }}>Matrícula nº {m.matricula.trim()}</p>
                 )}
               </div>
             ))}
           </div>
-          <p className="text-center text-slate-500 mt-3" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+          {pers.assinaturaMostrarPrefeitura && (
+            <p className="text-center text-slate-500 mt-3" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+          )}
           {rodapeElabNode}
         </div>
       );
     }
 
     return (
-      <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 border-t border-slate-200 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+      <div id="assinatura-timbrado" className={`assinatura-timbrado avoid-break pt-6 border-t border-slate-200 font-sans ${isPrint ? 'mt-10' : 'mt-6'}`} style={{ breakInside: 'avoid', pageBreakInside: 'avoid', fontFamily: sigFontCss }}>
         <div className="text-center mb-3">
           <span className="font-black tracking-wider uppercase" style={{ color: accentColor, fontSize: szCargo }}>
             {redatorModoAssinatura === 'TAC_CAC' ? 'TERMO DE AJUSTAMENTO DE CONDUTA (CAC / TAC)' : 'ASSINATURAS DO EXPEDIENTE DISCIPLINAR'}
@@ -6908,17 +7553,21 @@ export default function App() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-center">
           {redatorMembrosComissao.map((m, idx) => (
             <div key={m.id || idx} className="p-2.5 rounded-lg border border-slate-200/60 bg-slate-50/40 flex flex-col items-center">
-              <div className="w-44 h-[1px] bg-slate-400 mb-2"></div>
+              {pers.assinaturaMostrarLinha && <div className="w-44 h-[1px] bg-slate-400 mb-2"></div>}
               <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: szNome }}>{m.nome}</p>
               <p className="font-semibold mt-0.5 leading-tight" style={{ color: accentColor, fontSize: szCargo }}>{m.funcao}</p>
-              <p className="text-slate-600 italic mt-0.5 leading-tight" style={{ fontSize: szSec }}>{m.cargoEfetivo}</p>
-              {m.matricula?.trim() && (
+              {pers.assinaturaMostrarCargo && (
+                <p className="text-slate-600 italic mt-0.5 leading-tight" style={{ fontSize: szSec }}>{m.cargoEfetivo}</p>
+              )}
+              {pers.assinaturaMostrarMatricula && m.matricula?.trim() && (
                 <p className="text-slate-500 mt-0.5" style={{ fontSize: szFoot }}>Matrícula nº {m.matricula.trim()}</p>
               )}
             </div>
           ))}
         </div>
-        <p className="text-center text-slate-500 mt-3" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+        {pers.assinaturaMostrarPrefeitura && (
+          <p className="text-center text-slate-500 mt-3" style={{ fontSize: szFoot }}>Prefeitura Municipal de Rio Claro – RJ</p>
+        )}
         {rodapeElabNode}
       </div>
     );
@@ -6955,21 +7604,26 @@ export default function App() {
     const corInst = activeDocumentStyle.corPrimaria || '#002b82';
     const lineHeightDocx = redatorEspacamentoLinhas || activeDocumentStyle.espacamentoLinhas || 1.5;
     const subtituloCabecalho = activeDocumentStyle.cabecalhoSubtituloCustom || sec;
-    const rodapeDoc = (activeDocumentStyle.rodapeTexto || '').trim();
+    const rodapeDoc = buildRodapeDocumentoLinha(redatorPersonalizacao, activeDocumentStyle.rodapeTexto);
 
     const cabBasePt = redatorTipografia.cabecalho;
     const metaPt = redatorTipografia.metadados;
     const vocPt = redatorTipografia.vocativo;
     const fechoPt = redatorTipografia.fecho;
 
+    const cabFontWord = sectionFontToCss(redatorTipografia.fonteCabecalho, 'word');
+    const metaFontWord = sectionFontToCss(redatorTipografia.fonteMetadados, 'word');
+    const vocFontWord = sectionFontToCss(redatorTipografia.fonteVocativo, 'word');
+    const fechoFontWord = sectionFontToCss(redatorTipografia.fonteFecho, 'word');
+
     const buildEmentaWordHtml = (textoEmenta: string, larguraDir: string) => {
       if (!textoEmenta) return '';
       const ementaPt = Math.max(8, metaPt - 1);
       if (activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA') {
-        return `<div style="margin: 0 0 18pt 0; padding: 8pt 12pt; background-color: #f8fafc; border-left: 3pt solid ${corInst}; border-top: 0.75pt solid #cbd5e1; border-right: 0.75pt solid #cbd5e1; border-bottom: 0.75pt solid #cbd5e1; text-align: justify; font-family: 'Times New Roman', serif; font-style: italic; font-size: ${ementaPt}pt; color: #1e293b; line-height: 1.35; mso-line-height-rule: exactly;">${textoEmenta}</div>`;
+        return `<div style="margin: 0 0 18pt 0; padding: 8pt 12pt; background-color: #f8fafc; border-left: 3pt solid ${corInst}; border-top: 0.75pt solid #cbd5e1; border-right: 0.75pt solid #cbd5e1; border-bottom: 0.75pt solid #cbd5e1; text-align: justify; font-family: ${metaFontWord}; font-style: italic; font-size: ${ementaPt}pt; color: #1e293b; line-height: 1.35; mso-line-height-rule: exactly;">${textoEmenta}</div>`;
       }
       if (activeDocumentStyle.ementaEstilo === 'SIMPLES') {
-        return `<p style="margin: 0 0 16pt 0; text-indent: 0; text-align: justify; font-family: 'Times New Roman', serif; font-style: italic; font-size: ${ementaPt}pt; color: #1e293b; line-height: 1.35; mso-line-height-rule: exactly;"><strong>Ementa:</strong> ${textoEmenta}</p>`;
+        return `<p style="margin: 0 0 16pt 0; text-indent: 0; text-align: justify; font-family: ${metaFontWord}; font-style: italic; font-size: ${ementaPt}pt; color: #1e293b; line-height: 1.35; mso-line-height-rule: exactly;"><strong>Ementa:</strong> ${textoEmenta}</p>`;
       }
       const leftPct = larguraDir === '58%' ? '42%' : '38%';
       const borderLeftCss = activeDocumentStyle.ementaEstilo === 'DIREITA_SEM_BORDA'
@@ -6979,7 +7633,7 @@ export default function App() {
         <table border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; margin-bottom: 18pt; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">
           <tr>
             <td width="${leftPct}" style="width: ${leftPct};"></td>
-            <td width="${larguraDir}" style="width: ${larguraDir}; text-align: justify; font-family: 'Times New Roman', serif; font-style: italic; font-size: ${ementaPt}pt; color: #1e293b; ${borderLeftCss} line-height: 1.35; mso-line-height-rule: exactly;">
+            <td width="${larguraDir}" style="width: ${larguraDir}; text-align: justify; font-family: ${metaFontWord}; font-style: italic; font-size: ${ementaPt}pt; color: #1e293b; ${borderLeftCss} line-height: 1.35; mso-line-height-rule: exactly;">
               ${textoEmenta}
             </td>
           </tr>
@@ -6990,72 +7644,75 @@ export default function App() {
     let headerAndBodyHtml = "";
     if (redatorTipo === 'DECRETO' || redatorTipo === 'PROJETO_LEI') {
       headerAndBodyHtml = `
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 16pt 0;">${numTexto}</p>
+        <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 16pt 0;">${numTexto}</p>
         ${buildEmentaWordHtml(ass, '58%')}
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 24pt; margin-bottom: 12pt; font-style: italic; font-size: ${fechoPt}pt;">Gabinete do Prefeito, ${dataFormatada}.</p>
+        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 24pt; margin-bottom: 12pt; font-style: italic; font-size: ${fechoPt}pt;">Gabinete do Prefeito, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'SOLENE') {
       headerAndBodyHtml = `
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 14pt 0;">${numTexto}</p>
+        <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 14pt 0;">${numTexto}</p>
         ${buildEmentaWordHtml(ass, '62%')}
         <div class="doc-body">${corpoHTML}</div>
-        ${fecho ? `<p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>` : ''}
-        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        ${fecho ? `<p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>` : ''}
+        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'JUDICIAL') {
       headerAndBodyHtml = `
-        <p style="text-align: right; font-family: Arial, sans-serif; font-size: ${Math.max(8, metaPt - 1.5)}pt; color: #475569; margin: 0 0 14pt 0;">${numTexto} • ${dataFormatada}</p>
+        <p style="text-align: right; font-family: ${metaFontWord}; font-size: ${Math.max(8, metaPt - 1.5)}pt; color: #475569; margin: 0 0 14pt 0;">${numTexto} • ${dataFormatada}</p>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
-        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'NOTIFICACAO') {
       headerAndBodyHtml = `
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${metaPt + 2}pt; font-weight: bold; color: #9f1239; margin: 0 0 14pt 0;">${numTexto}</p>
-        <div style="margin-bottom: 14pt; font-family: Arial, sans-serif; font-size: ${metaPt}pt; border: 1pt solid #e2e8f0; padding: 8pt 10pt; background-color: #f8fafc;">
-          <p style="margin: 0 0 4pt 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ (${sec})</p>
-          <p style="margin: 0 0 4pt 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>NOTIFICADO(A):</strong> ${dest}</p>
-          <p style="margin: 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>OBJETO:</strong> ${ass}</p>
+        <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: #9f1239; margin: 0 0 14pt 0;">${numTexto}</p>
+        <div style="margin-bottom: 14pt; font-family: ${metaFontWord}; font-size: ${metaPt}pt; border: 1pt solid #e2e8f0; padding: 8pt 10pt; background-color: #f8fafc;">
+          <p style="margin: 0 0 4pt 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ (${sec})</p>
+          <p style="margin: 0 0 4pt 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>NOTIFICADO(A):</strong> ${dest}</p>
+          <p style="margin: 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>OBJETO:</strong> ${ass}</p>
         </div>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
-        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'JURIDICO') {
       headerAndBodyHtml = `
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 4pt 0;">${numTexto}</p>
-        <p style="text-align: center; font-family: Arial, sans-serif; font-size: ${Math.max(8, metaPt - 1.5)}pt; color: #475569; margin: 0 0 14pt 0;">${docDef.subtitle}</p>
-        <div style="margin-bottom: 16pt; font-family: Arial, sans-serif; font-size: ${metaPt}pt; border-top: 1pt solid #cbd5e1; border-bottom: 1pt solid #cbd5e1; padding: 8pt 0;">
-          ${dest ? `<p style="margin: 0 0 3pt 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>Interessado / Destino:</strong> ${dest}</p>` : ''}
-          ${redatorReferenciaDoc ? `<p style="margin: 0 0 3pt 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>Processo / Referência:</strong> ${redatorReferenciaDoc}</p>` : ''}
-          <p style="margin: 0; text-indent: 0; font-size: ${metaPt}pt;"><strong>Assunto / Objeto:</strong> ${ass}</p>
+        <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 4pt 0;">${numTexto}</p>
+        <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${Math.max(8, metaPt - 1.5)}pt; color: #475569; margin: 0 0 14pt 0;">${docDef.subtitle}</p>
+        <div style="margin-bottom: 16pt; font-family: ${metaFontWord}; font-size: ${metaPt}pt; border-top: 1pt solid #cbd5e1; border-bottom: 1pt solid #cbd5e1; padding: 8pt 0;">
+          ${dest ? `<p style="margin: 0 0 3pt 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Interessado / Destino:</strong> ${dest}</p>` : ''}
+          ${redatorReferenciaDoc ? `<p style="margin: 0 0 3pt 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Processo / Referência:</strong> ${redatorReferenciaDoc}</p>` : ''}
+          <p style="margin: 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Assunto / Objeto:</strong> ${ass}</p>
         </div>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 10pt; font-size: ${fechoPt}pt;">${fecho}</p>
-        <p style="text-indent: 0; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else {
       headerAndBodyHtml = `
         <table border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; margin-bottom: 18pt; mso-table-lspace: 0pt; mso-table-rspace: 0pt;">
           <tr>
-            <td align="left" style="font-family: Arial, sans-serif; font-size: ${metaPt}pt; font-weight: bold; color: ${corInst}; padding: 0;">${numTexto}</td>
-            <td align="right" style="font-family: Arial, sans-serif; font-size: ${Math.max(8, metaPt - 1)}pt; color: #475569; text-align: right; padding: 0;">Rio Claro-RJ, ${dataFormatada}</td>
+            <td align="left" style="font-family: ${metaFontWord}; font-size: ${metaPt}pt; font-weight: bold; color: ${corInst}; padding: 0;">${numTexto}</td>
+            <td align="right" style="font-family: ${metaFontWord}; font-size: ${Math.max(8, metaPt - 1)}pt; color: #475569; text-align: right; padding: 0;">Rio Claro-RJ, ${dataFormatada}</td>
           </tr>
         </table>
         ${buildDestinatariosHtmlBlock(listaDestWord, `${metaPt}pt`, `${Math.max(7.5, metaPt - 1.5)}pt`, true)}
-        <div style="margin-bottom: 18pt; font-family: Arial, sans-serif; font-size: ${metaPt}pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 6pt; text-indent: 0;">
+        <div style="margin-bottom: 18pt; font-family: ${metaFontWord}; font-size: ${metaPt}pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 6pt; text-indent: 0;">
           <strong>Assunto: </strong> ${ass}
         </div>
-        ${redatorVocativo.trim() ? `<p style="text-indent: 0; font-family: Arial, sans-serif; font-weight: bold; font-size: ${vocPt}pt; margin-bottom: 14pt;">${escapeHtmlVocativo(redatorVocativo.trim())}</p>` : ''}
+        ${redatorVocativo.trim() ? `<p style="text-indent: 0; font-family: ${vocFontWord}; font-weight: bold; font-size: ${vocPt}pt; margin-bottom: 14pt;">${escapeHtmlVocativo(redatorVocativo.trim())}</p>` : ''}
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; margin-top: 20pt; margin-bottom: 28pt; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 28pt; font-size: ${fechoPt}pt;">${fecho}</p>
       `;
     }
 
-    const headerBorderCss = activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO'
-      ? `3pt double ${corInst}`
-      : `2pt solid ${corInst}`;
+    const persWord = redatorPersonalizacao;
+    const headerBorderCss = !persWord.mostrarBordaCabecalho
+      ? 'none'
+      : activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO'
+        ? `3pt double ${corInst}`
+        : `2pt solid ${corInst}`;
 
     const cabEstPt = Math.max(7, cabBasePt - 2.5);
     const cabPrefPt = cabBasePt + 0.5;
@@ -7063,34 +7720,68 @@ export default function App() {
     const cabSetorPt = Math.max(7, cabBasePt - 3);
     const cabEndPt = Math.max(6.5, cabBasePt - 3.5);
 
-    const wordHeaderTableHtml = (activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO')
+    const setorWord = (redatorSetorOrigem || '').trim();
+    const mostrarSetorWord =
+      persWord.posicaoSetorCabecalho !== 'OCULTO' &&
+      Boolean(setorWord) &&
+      (!persWord.mostrarSecretariaCabecalho || setorWord.toLowerCase() !== subtituloCabecalho.trim().toLowerCase());
+    const linhaEndContatoWord = buildCabecalhoEnderecoContatoLinha(persWord);
+
+    const isWordCenter =
+      activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' ||
+      activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO';
+
+    const buildWordHeaderLines = (align: 'center' | 'left') => {
+      const pBase = align === 'center'
+        ? `margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: ${cabFontWord};`
+        : `margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: ${cabFontWord};`;
+      const linhas: string[] = [];
+      if (persWord.mostrarEstado) {
+        linhas.push(`<p style="${pBase} font-size: ${cabEstPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">ESTADO DO RIO DE JANEIRO</p>`);
+      }
+      if (persWord.mostrarPrefeituraCabecalho) {
+        linhas.push(`<p style="${pBase} font-size: ${align === 'center' ? cabPrefPt : cabBasePt}pt; font-weight: 900; color: ${corInst}; text-transform: uppercase;">PREFEITURA MUNICIPAL DE RIO CLARO</p>`);
+      }
+      const pSetorAcima = mostrarSetorWord
+        ? `<p style="${pBase} font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${setorWord}</p>`
+        : '';
+      const pSetorAbaixo = mostrarSetorWord
+        ? `<p style="${pBase} font-size: ${cabSetorPt}pt; color: #475569;">${setorWord}</p>`
+        : '';
+      const pSec = persWord.mostrarSecretariaCabecalho
+        ? persWord.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && mostrarSetorWord
+          ? `<p style="${pBase} font-size: ${cabSetorPt}pt; font-weight: bold; color: #475569; text-transform: uppercase;">${subtituloCabecalho}</p>`
+          : `<p style="${pBase} font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${subtituloCabecalho}</p>`
+        : '';
+      if (persWord.posicaoSetorCabecalho === 'ACIMA_SECRETARIA') {
+        if (pSetorAcima) linhas.push(pSetorAcima);
+        if (pSec) linhas.push(pSec);
+      } else {
+        if (pSec) linhas.push(pSec);
+        if (pSetorAbaixo) linhas.push(pSetorAbaixo);
+      }
+      if (linhaEndContatoWord) {
+        linhas.push(`<p class="header-last-line" style="${pBase} margin-bottom: 6pt; mso-margin-bottom-alt: 6pt; font-size: ${cabEndPt}pt; color: #475569;">${linhaEndContatoWord}</p>`);
+      } else if (linhas.length > 0) {
+        linhas[linhas.length - 1] = linhas[linhas.length - 1].replace('<p ', '<p class="header-last-line" ');
+      }
+      return linhas.join('\n              ');
+    };
+
+    const wordHeaderTableHtml = isWordCenter
       ? `<table class="header-table" border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; border-bottom: ${headerBorderCss}; margin-top: 0pt; margin-bottom: 14pt; padding-bottom: 6pt; mso-margin-bottom-alt: 14pt;">
           <tr>
             <td align="center" style="text-align: center; vertical-align: top; padding: 0 0 6pt 0;">
-              <p style="margin: 0 0 4pt 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1;">
-                <img src="cid:brasao_rioclaro" width="54" height="64" alt="Brasão de Rio Claro" style="width: 40pt; height: 48pt; border: 0;" />
-              </p>
-              <p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabEstPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">ESTADO DO RIO DE JANEIRO</p>
-              <p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabPrefPt}pt; font-weight: 900; color: ${corInst}; text-transform: uppercase;">PREFEITURA MUNICIPAL DE RIO CLARO</p>
-              <p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${subtituloCabecalho}</p>
-              ${redatorSetorOrigem && redatorSetorOrigem !== subtituloCabecalho ? `<p style="margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabSetorPt}pt; color: #475569;">${redatorSetorOrigem}</p>` : ''}
-              <p class="header-last-line" style="margin: 0 0 6pt 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: Arial, sans-serif; font-size: ${cabEndPt}pt; color: #475569;">Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68</p>
+              ${persWord.mostrarBrasao ? `<p style="margin: 0 0 4pt 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1;"><img src="cid:brasao_rioclaro" width="54" height="64" alt="Brasão de Rio Claro" style="width: 40pt; height: 48pt; border: 0;" /></p>` : ''}
+              ${buildWordHeaderLines('center')}
             </td>
           </tr>
         </table>`
       : `<table class="header-table" border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; border-bottom: ${headerBorderCss}; margin-top: 0pt; margin-bottom: 12pt; padding-bottom: 0pt; mso-margin-bottom-alt: 12pt;">
           <tr>
-            <td width="80" valign="top" align="left" style="width: 60pt; text-align: left; vertical-align: top; padding: 0;">
-              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1;">
-                <img src="cid:brasao_rioclaro" width="60" height="72" alt="Brasão de Rio Claro" style="width: 45pt; height: 54pt; display: block; border: 0; position: absolute; left: 0.18cm; top: -0.21cm; margin-left: 0.18cm; margin-top: -0.21cm; mso-position-horizontal: absolute; mso-position-horizontal-relative: column; mso-position-vertical: absolute; mso-position-vertical-relative: paragraph;" />
-              </p>
-            </td>
+            ${persWord.mostrarBrasao ? `<td width="80" valign="top" align="left" style="width: 60pt; text-align: left; vertical-align: top; padding: 0;"><p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1;"><img src="cid:brasao_rioclaro" width="60" height="72" alt="Brasão de Rio Claro" style="width: 45pt; height: 54pt; display: block; border: 0; position: absolute; left: 0.18cm; top: -0.21cm; margin-left: 0.18cm; margin-top: -0.21cm; mso-position-horizontal: absolute; mso-position-horizontal-relative: column; mso-position-vertical: absolute; mso-position-vertical-relative: paragraph;" /></p></td>` : ''}
             <td valign="top" align="left" style="vertical-align: top; padding: 0; text-align: left;">
-              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: ${cabEstPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">ESTADO DO RIO DE JANEIRO</p>
-              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: ${cabBasePt}pt; font-weight: 900; color: ${corInst}; text-transform: uppercase;">PREFEITURA MUNICIPAL DE RIO CLARO</p>
-              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: ${cabEndPt}pt; color: #475569;">Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68</p>
-              <p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: Arial, sans-serif; font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${subtituloCabecalho}</p>
-              <p class="header-last-line" style="margin: 0 0 6pt 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 6pt; font-family: Arial, sans-serif; font-size: ${cabSetorPt}pt; color: #475569;">${redatorSetorOrigem || 'Departamento de Recursos Humanos'}</p>
+              ${buildWordHeaderLines('left')}
             </td>
           </tr>
         </table>`;
@@ -7187,7 +7878,7 @@ ${headerAndBodyHtml}
 
 ${renderAssinaturasHtmlWord()}
 
-${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75pt solid #cbd5e1; text-align: center; font-family: Arial, sans-serif; font-size: 7.5pt; color: #64748b;">${rodapeDoc}</div>` : ''}
+${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75pt solid #cbd5e1; text-align: center; font-family: ${cabFontWord}; font-size: 7.5pt; color: #64748b;">${rodapeDoc}</div>` : ''}
 
 </body>
 </html>`;
@@ -7243,22 +7934,50 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
   const handleBaixarTxtRedator = () => {
     const sec = (redatorSecretaria || 'Secretaria Municipal de Administração (SMA)').trim();
     const setor = (redatorSetorOrigem || '').trim();
+    const pers = redatorPersonalizacao;
     const numTexto = redatorNumero ? `Nº ${redatorNumero}` : 'MINUTA (SEM NUMERAÇÃO)';
 
     const blocoAssinatura = redatorModoAssinatura === 'INDIVIDUAL'
-      ? `${redatorSignatario || 'Servidor Responsável'}\n${redatorCargo || 'Cargo / Função Pública'}${redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : ''}\n${sec}`
+      ? [
+          redatorSignatario || 'Servidor Responsável',
+          pers.assinaturaMostrarCargo ? (redatorCargo || 'Cargo / Função Pública') : '',
+          pers.assinaturaMostrarMatricula && redatorMatricula.trim() ? `Matrícula nº ${redatorMatricula.trim()}` : '',
+          pers.assinaturaMostrarSetor && setor && (!pers.assinaturaMostrarSecretaria || setor.toLowerCase() !== sec.toLowerCase()) ? setor : '',
+          pers.assinaturaMostrarSecretaria ? sec : '',
+          pers.assinaturaMostrarPrefeitura ? 'Prefeitura Municipal de Rio Claro – RJ' : ''
+        ].filter(Boolean).join('\n')
       : redatorModoAssinatura === 'DUPLA_REFERENDO'
-      ? `${redatorSignatario || 'Autoridade Principal'}\n${redatorCargo || 'Prefeito Municipal'}${redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : ''}\n${sec}\n\n${redatorSegundoSignatario || '[Nome do(a) Secretário(a) / Procurador-Geral]'}\n${redatorSegundoCargo || 'Secretário(a) Municipal / Referendo'}${redatorSegundaMatricula.trim() ? `\nMatrícula nº ${redatorSegundaMatricula.trim()}` : ''}\n${redatorSegundaSecretaria || sec}`
+      ? [
+          [
+            redatorSignatario || 'Autoridade Principal',
+            pers.assinaturaMostrarCargo ? (redatorCargo || 'Prefeito Municipal') : '',
+            pers.assinaturaMostrarMatricula && redatorMatricula.trim() ? `Matrícula nº ${redatorMatricula.trim()}` : '',
+            pers.assinaturaMostrarSecretaria ? sec : ''
+          ].filter(Boolean).join('\n'),
+          [
+            redatorSegundoSignatario || '[Nome do(a) Secretário(a) / Procurador-Geral]',
+            pers.assinaturaMostrarCargo ? (redatorSegundoCargo || 'Secretário(a) Municipal / Referendo') : '',
+            pers.assinaturaMostrarMatricula && redatorSegundaMatricula.trim() ? `Matrícula nº ${redatorSegundaMatricula.trim()}` : '',
+            pers.assinaturaMostrarSecretaria ? (redatorSegundaSecretaria || sec) : ''
+          ].filter(Boolean).join('\n')
+        ].join('\n\n')
       : redatorMembrosComissao
           .filter(m => m.nome.trim() || m.funcao.trim())
-          .map(m => `${m.nome || '___________________________'}\n${m.funcao}${m.cargoEfetivo ? ` • ${m.cargoEfetivo}` : ''}${m.matricula?.trim() ? ` (Matrícula nº ${m.matricula.trim()})` : ''}`)
+          .map(m => `${m.nome || '___________________________'}\n${m.funcao}${pers.assinaturaMostrarCargo && m.cargoEfetivo ? ` • ${m.cargoEfetivo}` : ''}${pers.assinaturaMostrarMatricula && m.matricula?.trim() ? ` (Matrícula nº ${m.matricula.trim()})` : ''}`)
           .join('\n\n');
 
+    const subCabTxt = (activeDocumentStyle.cabecalhoSubtituloCustom || sec).toUpperCase();
+    const showSetorTxt = pers.posicaoSetorCabecalho !== 'OCULTO' && setor && (!pers.mostrarSecretariaCabecalho || setor.toUpperCase() !== subCabTxt);
+    const cabEndTxt = buildCabecalhoEnderecoContatoLinha(pers);
+    const rodapeTxt = buildRodapeDocumentoLinha(pers, activeDocumentStyle.rodapeTexto);
+
     const cabecalhoInst = [
-      'ESTADO DO RIO DE JANEIRO',
-      'PREFEITURA MUNICIPAL DE RIO CLARO',
-      (activeDocumentStyle.cabecalhoSubtituloCustom || sec).toUpperCase(),
-      setor && setor !== sec ? setor : ''
+      pers.mostrarEstado ? 'ESTADO DO RIO DE JANEIRO' : '',
+      pers.mostrarPrefeituraCabecalho ? 'PREFEITURA MUNICIPAL DE RIO CLARO' : '',
+      pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && showSetorTxt ? setor.toUpperCase() : '',
+      pers.mostrarSecretariaCabecalho ? subCabTxt : '',
+      pers.posicaoSetorCabecalho === 'ABAIXO_SECRETARIA' && showSetorTxt ? setor : '',
+      cabEndTxt
     ].filter(Boolean).join('\n');
 
     const linhas: string[] = [
@@ -7279,7 +7998,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       redatorFecho || '',
       '',
       blocoAssinatura,
-      activeDocumentStyle.rodapeTexto ? `\n---\n${activeDocumentStyle.rodapeTexto}` : ''
+      rodapeTxt ? `\n---\n${rodapeTxt}` : ''
     ].filter((item, idx, arr) => !(item === '' && arr[idx - 1] === ''));
 
     const conteudoTxt = linhas.join('\n');
@@ -7354,13 +8073,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     const corInst = activeDocumentStyle.corPrimaria || '#002b82';
     const lineHeightDoc = String(redatorEspacamentoLinhas || activeDocumentStyle.espacamentoLinhas || 1.5);
     const subtituloCabecalho = activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria;
-    const rodapeDoc = (activeDocumentStyle.rodapeTexto || '').trim();
+    const rodapeDoc = buildRodapeDocumentoLinha(redatorPersonalizacao, activeDocumentStyle.rodapeTexto);
 
     const cabBase = redatorTipografia.cabecalho;
     const metaBase = redatorTipografia.metadados;
     const vocBase = redatorTipografia.vocativo;
     const fechoBase = redatorTipografia.fecho;
     const assBase = redatorTipografia.assinatura;
+
+    const cabFontCss = sectionFontToCss(redatorTipografia.fonteCabecalho);
+    const metaFontCss = sectionFontToCss(redatorTipografia.fonteMetadados);
+    const vocFontCss = sectionFontToCss(redatorTipografia.fonteVocativo);
+    const fechoFontCss = sectionFontToCss(redatorTipografia.fonteFecho);
+    const assFontCss = sectionFontToCss(redatorTipografia.fonteAssinatura);
 
     const pxCabEst = ptToScreenFontSize(Math.max(7, cabBase - 2), 'print');
     const pxCabPref = ptToScreenFontSize(cabBase + 1.5, 'print');
@@ -7405,7 +8130,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             : `<div style="margin-left: auto; width: 60%; text-align: justify; font-style: italic; font-size: ${pxMetaSub}; color: #1e293b; line-height: 1.4; margin-bottom: 20px; ${activeDocumentStyle.ementaEstilo === 'DIREITA_SEM_BORDA' ? '' : `padding-left: 12px; border-left: 2px solid ${corInst};`}">${redatorAssunto}</div>`
         : '';
       conteudoMeio = `
-        <div style="margin-bottom: 24px; font-family: Arial, sans-serif;">
+        <div style="margin-bottom: 24px; font-family: ${metaFontCss};">
           <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 16px;">
             <strong style="color: ${corInst}; font-size: ${pxMetaTitulo}; font-weight: 900; text-transform: uppercase;">
               ${numTexto}
@@ -7417,14 +8142,14 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       `;
     } else if (printDocDef.layout === 'JUDICIAL') {
       conteudoMeio = `
-        <div style="margin-bottom: 18px; font-family: Arial, sans-serif; display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px;">
+        <div style="margin-bottom: 18px; font-family: ${metaFontCss}; display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px;">
           <span style="color: #475569; font-size: ${pxMetaSub}; font-weight: 700; text-transform: uppercase;">${numTexto}</span>
           <span style="font-size: ${pxMetaSub}; color: #334155; font-weight: 600;">${redatorData}</span>
         </div>
       `;
     } else if (printDocDef.layout === 'NOTIFICACAO') {
       conteudoMeio = `
-        <div style="margin-bottom: 20px; font-family: Arial, sans-serif;">
+        <div style="margin-bottom: 20px; font-family: ${metaFontCss};">
           <div style="text-align: center; margin-bottom: 14px; padding-bottom: 8px; border-bottom: 2px solid #be123c;">
             <strong style="color: #9f1239; font-size: ${pxMetaTitulo}; font-weight: 900; text-transform: uppercase;">${numTexto}</strong>
             <div style="font-size: ${pxMetaSub}; color: #64748b; margin-top: 2px;">${printDocDef.subtitle} • ${redatorData}</div>
@@ -7439,7 +8164,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       `;
     } else if (printDocDef.layout === 'JURIDICO') {
       conteudoMeio = `
-        <div style="margin-bottom: 20px; font-family: Arial, sans-serif;">
+        <div style="margin-bottom: 20px; font-family: ${metaFontCss};">
           <div style="text-align: center; margin-bottom: 14px; padding-bottom: 8px; border-bottom: 1.5px solid ${corInst};">
             <strong style="color: ${corInst}; font-size: ${pxMetaTitulo}; font-weight: 900; text-transform: uppercase;">${numTexto}</strong>
             <div style="font-size: ${pxMetaSub}; color: #475569; margin-top: 2px;">${printDocDef.subtitle} • ${redatorData}</div>
@@ -7453,7 +8178,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       `;
     } else {
       conteudoMeio = `
-        <div style="margin-bottom: 24px; font-family: Arial, sans-serif;">
+        <div style="margin-bottom: 24px; font-family: ${metaFontCss};">
           <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 18px;">
             <div>
               <strong style="color: ${corInst}; font-size: ${pxMetaTitulo}; font-weight: 900;">
@@ -7475,133 +8200,138 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             <span style="font-weight: 600; color: #0f172a; font-size: ${pxMeta};">${redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
           </div>
 
-          ${redatorVocativo.trim() ? `<div style="margin-bottom: 14px; font-weight: 600; font-size: ${pxVocativo}; color: #1e293b;">${escapeHtmlVocativo(redatorVocativo.trim())}</div>` : ''}
+          ${redatorVocativo.trim() ? `<div style="margin-bottom: 14px; font-family: ${vocFontCss}; font-weight: 600; font-size: ${pxVocativo}; color: #1e293b;">${escapeHtmlVocativo(redatorVocativo.trim())}</div>` : ''}
         </div>
       `;
     }
 
     let assinaturasCapturaHtml = '';
+    const persCap = redatorPersonalizacao;
+    const setorCap = (redatorSetorOrigem || '').trim();
     const matPdf1 = redatorMatricula.trim();
     const matPdf2 = redatorSegundaMatricula.trim();
+    const showSetorAssCap = (secAlvo: string) =>
+      persCap.assinaturaMostrarSetor &&
+      Boolean(setorCap) &&
+      (!persCap.assinaturaMostrarSecretaria || setorCap.toLowerCase() !== (secAlvo || '').trim().toLowerCase());
+
     if (redatorModoAssinatura === 'INDIVIDUAL') {
+      const capAlign = persCap.assinaturaAlinhamento === 'LEFT' ? 'left' : persCap.assinaturaAlinhamento === 'RIGHT' ? 'right' : 'center';
+      const capBoxMargin = persCap.assinaturaAlinhamento === 'LEFT' ? 'margin-left: 0; margin-right: auto;' : persCap.assinaturaAlinhamento === 'RIGHT' ? 'margin-left: auto; margin-right: 0;' : 'margin-left: auto; margin-right: auto;';
+      const capLineMargin = persCap.assinaturaAlinhamento === 'LEFT' ? '0 auto 10px 0' : persCap.assinaturaAlinhamento === 'RIGHT' ? '0 0 10px auto' : '0 auto 10px auto';
       assinaturasCapturaHtml = `
-        <div id="assinatura-timbrado" style="text-align: center; margin-top: 36px; padding-top: 20px; max-width: 420px; margin-left: auto; margin-right: auto; font-family: Arial, sans-serif; break-inside: avoid; page-break-inside: avoid;">
-          <div style="width: 240px; height: 1px; background-color: #94a3b8; margin: 0 auto 10px auto;"></div>
+        <div id="assinatura-timbrado" style="text-align: ${capAlign}; margin-top: 36px; padding-top: 20px; max-width: 420px; ${capBoxMargin} font-family: ${assFontCss}; break-inside: avoid; page-break-inside: avoid;">
+          ${persCap.assinaturaMostrarLinha ? `<div style="width: 240px; height: 1px; background-color: #94a3b8; margin: ${capLineMargin};"></div>` : ''}
           <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${redatorSignatario}</p>
-          <p style="font-size: ${pxAssCargo}; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorCargo}</p>
-          ${matPdf1 ? `<p style="font-size: ${pxAssFoot}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Matrícula nº ${matPdf1}</p>` : ''}
-          <p style="font-size: ${pxAssSec}; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSecretaria}</p>
-          <p style="font-size: ${pxAssFoot}; color: #64748b; margin: 2px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>
+          ${persCap.assinaturaMostrarCargo ? `<p style="font-size: ${pxAssCargo}; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorCargo}</p>` : ''}
+          ${persCap.assinaturaMostrarMatricula && matPdf1 ? `<p style="font-size: ${pxAssFoot}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Matrícula nº ${matPdf1}</p>` : ''}
+          ${showSetorAssCap(redatorSecretaria) ? `<p style="font-size: ${pxAssSec}; color: #334155; font-weight: 500; margin: 2px 0 0 0;">${setorCap}</p>` : ''}
+          ${persCap.assinaturaMostrarSecretaria ? `<p style="font-size: ${pxAssSec}; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSecretaria}</p>` : ''}
+          ${persCap.assinaturaMostrarPrefeitura ? `<p style="font-size: ${pxAssFoot}; color: #64748b; margin: 2px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
         </div>
       `;
     } else if (redatorModoAssinatura === 'DUPLA_REFERENDO') {
       assinaturasCapturaHtml = `
-        <div id="assinatura-timbrado" style="margin-top: 38px; padding-top: 20px; font-family: Arial, sans-serif; break-inside: avoid; page-break-inside: avoid;">
+        <div id="assinatura-timbrado" style="margin-top: 38px; padding-top: 20px; font-family: ${assFontCss}; break-inside: avoid; page-break-inside: avoid;">
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 28px; text-align: center;">
             <div style="padding: 0 8px;">
-              <div style="width: 210px; height: 1px; background-color: #64748b; margin: 0 auto 8px auto;"></div>
+              ${persCap.assinaturaMostrarLinha ? `<div style="width: 210px; height: 1px; background-color: #64748b; margin: 0 auto 8px auto;"></div>` : ''}
               <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${redatorSignatario}</p>
-              <p style="font-size: ${pxAssCargo}; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorCargo}</p>
-              ${matPdf1 ? `<p style="font-size: ${pxAssFoot}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Matrícula nº ${matPdf1}</p>` : ''}
-              <p style="font-size: ${pxAssSec}; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSecretaria}</p>
+              ${persCap.assinaturaMostrarCargo ? `<p style="font-size: ${pxAssCargo}; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorCargo}</p>` : ''}
+              ${persCap.assinaturaMostrarMatricula && matPdf1 ? `<p style="font-size: ${pxAssFoot}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Matrícula nº ${matPdf1}</p>` : ''}
+              ${showSetorAssCap(redatorSecretaria) ? `<p style="font-size: ${pxAssFoot}; color: #334155; font-weight: 500; margin: 2px 0 0 0;">${setorCap}</p>` : ''}
+              ${persCap.assinaturaMostrarSecretaria ? `<p style="font-size: ${pxAssSec}; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSecretaria}</p>` : ''}
             </div>
             <div style="padding: 0 8px;">
-              <div style="width: 210px; height: 1px; background-color: #64748b; margin: 0 auto 8px auto;"></div>
+              ${persCap.assinaturaMostrarLinha ? `<div style="width: 210px; height: 1px; background-color: #64748b; margin: 0 auto 8px auto;"></div>` : ''}
               <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${redatorSegundoSignatario || '[Nome do(a) Secretário(a) / Procurador-Geral]'}</p>
-              <p style="font-size: ${pxAssCargo}; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorSegundoCargo || 'Secretário(a) Municipal / Referendo'}</p>
-              ${matPdf2 ? `<p style="font-size: ${pxAssFoot}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Matrícula nº ${matPdf2}</p>` : ''}
-              <p style="font-size: ${pxAssSec}; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSegundaSecretaria || redatorSecretaria}</p>
+              ${persCap.assinaturaMostrarCargo ? `<p style="font-size: ${pxAssCargo}; color: #334155; font-style: italic; margin: 2px 0 0 0;">${redatorSegundoCargo || 'Secretário(a) Municipal / Referendo'}</p>` : ''}
+              ${persCap.assinaturaMostrarMatricula && matPdf2 ? `<p style="font-size: ${pxAssFoot}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Matrícula nº ${matPdf2}</p>` : ''}
+              ${persCap.assinaturaMostrarSecretaria ? `<p style="font-size: ${pxAssSec}; color: ${corInst}; font-weight: 600; margin: 2px 0 0 0;">${redatorSegundaSecretaria || redatorSecretaria}</p>` : ''}
             </div>
           </div>
-          <p style="text-align: center; font-size: ${pxAssFoot}; color: #64748b; margin-top: 14px;">Prefeitura Municipal de Rio Claro – RJ</p>
+          ${persCap.assinaturaMostrarPrefeitura ? `<p style="text-align: center; font-size: ${pxAssFoot}; color: #64748b; margin-top: 14px;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
         </div>
       `;
     } else if (redatorModoAssinatura === 'COMISSAO_PAD' || redatorMembrosComissao.length === 3) {
       assinaturasCapturaHtml = `
-        <div id="assinatura-timbrado" style="margin-top: 36px; padding-top: 20px; border-top: 1px solid #cbd5e1; font-family: Arial, sans-serif; break-inside: avoid; page-break-inside: avoid;">
+        <div id="assinatura-timbrado" style="margin-top: 36px; padding-top: 20px; border-top: 1px solid #cbd5e1; font-family: ${assFontCss}; break-inside: avoid; page-break-inside: avoid;">
           <p style="text-align: center; font-size: ${pxAssCargo}; font-weight: 900; color: ${corInst}; text-transform: uppercase; margin-bottom: 24px; letter-spacing: 0.5px;">COMISSÃO PROCESSANTE DE SINDICÂNCIA E PAD</p>
           <div style="display: flex; justify-content: space-around; text-align: center; gap: 16px;">
             ${redatorMembrosComissao.map(m => `
               <div style="flex: 1; padding: 0 8px;">
-                <div style="width: 140px; height: 1px; background-color: #94a3b8; margin: 0 auto 8px auto;"></div>
+                ${persCap.assinaturaMostrarLinha ? `<div style="width: 140px; height: 1px; background-color: #94a3b8; margin: 0 auto 8px auto;"></div>` : ''}
                 <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${m.nome}</p>
                 <p style="font-size: ${pxAssCargo}; color: ${corInst}; font-weight: bold; margin: 2px 0 0 0;">${m.funcao}</p>
-                <p style="font-size: ${pxAssSec}; color: #475569; font-style: italic; margin: 2px 0 0 0;">${m.cargoEfetivo}</p>
-                ${m.matricula?.trim() ? `<p style="font-size: ${pxAssFoot}; color: #64748b; margin: 2px 0 0 0;">Matrícula nº ${m.matricula.trim()}</p>` : ''}
+                ${persCap.assinaturaMostrarCargo ? `<p style="font-size: ${pxAssSec}; color: #475569; font-style: italic; margin: 2px 0 0 0;">${m.cargoEfetivo}</p>` : ''}
+                ${persCap.assinaturaMostrarMatricula && m.matricula?.trim() ? `<p style="font-size: ${pxAssFoot}; color: #64748b; margin: 2px 0 0 0;">Matrícula nº ${m.matricula.trim()}</p>` : ''}
               </div>
             `).join('')}
           </div>
-          <p style="text-align: center; font-size: ${pxAssFoot}; color: #64748b; margin-top: 16px;">Prefeitura Municipal de Rio Claro – RJ</p>
+          ${persCap.assinaturaMostrarPrefeitura ? `<p style="text-align: center; font-size: ${pxAssFoot}; color: #64748b; margin-top: 16px;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
         </div>
       `;
     } else {
       assinaturasCapturaHtml = `
-        <div id="assinatura-timbrado" style="margin-top: 36px; padding-top: 20px; border-top: 1px solid #cbd5e1; font-family: Arial, sans-serif; break-inside: avoid; page-break-inside: avoid;">
+        <div id="assinatura-timbrado" style="margin-top: 36px; padding-top: 20px; border-top: 1px solid #cbd5e1; font-family: ${assFontCss}; break-inside: avoid; page-break-inside: avoid;">
           <p style="text-align: center; font-size: ${pxAssCargo}; font-weight: 900; color: ${corInst}; text-transform: uppercase; margin-bottom: 24px;">${redatorModoAssinatura === 'TAC_CAC' ? 'TERMO DE AJUSTAMENTO DE CONDUTA (CAC / TAC)' : 'ASSINATURAS DO EXPEDIENTE'}</p>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px 24px; text-align: center;">
             ${redatorMembrosComissao.map(m => `
               <div style="padding: 0 10px;">
-                <div style="width: 160px; height: 1px; background-color: #94a3b8; margin: 0 auto 8px auto;"></div>
+                ${persCap.assinaturaMostrarLinha ? `<div style="width: 160px; height: 1px; background-color: #94a3b8; margin: 0 auto 8px auto;"></div>` : ''}
                 <p style="font-size: ${pxAssNome}; font-weight: bold; color: #0f172a; margin: 0;">${m.nome}</p>
                 <p style="font-size: ${pxAssCargo}; color: ${corInst}; font-weight: bold; margin: 2px 0 0 0;">${m.funcao}</p>
-                <p style="font-size: ${pxAssSec}; color: #475569; font-style: italic; margin: 2px 0 0 0;">${m.cargoEfetivo}</p>
-                ${m.matricula?.trim() ? `<p style="font-size: ${pxAssFoot}; color: #64748b; margin: 2px 0 0 0;">Matrícula nº ${m.matricula.trim()}</p>` : ''}
+                ${persCap.assinaturaMostrarCargo ? `<p style="font-size: ${pxAssSec}; color: #475569; font-style: italic; margin: 2px 0 0 0;">${m.cargoEfetivo}</p>` : ''}
+                ${persCap.assinaturaMostrarMatricula && m.matricula?.trim() ? `<p style="font-size: ${pxAssFoot}; color: #64748b; margin: 2px 0 0 0;">Matrícula nº ${m.matricula.trim()}</p>` : ''}
               </div>
             `).join('')}
           </div>
-          <p style="text-align: center; font-size: ${pxAssFoot}; color: #64748b; margin-top: 16px;">Prefeitura Municipal de Rio Claro – RJ</p>
+          ${persCap.assinaturaMostrarPrefeitura ? `<p style="text-align: center; font-size: ${pxAssFoot}; color: #64748b; margin-top: 16px;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
         </div>
       `;
     }
 
-    const borderBottomCabecalho = activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO'
-      ? `4px double ${corInst}`
-      : `2px solid ${corInst}`;
+    const borderBottomCabecalho = !persCap.mostrarBordaCabecalho
+      ? 'none'
+      : activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO'
+        ? `4px double ${corInst}`
+        : `2px solid ${corInst}`;
+
+    const showSetorCap =
+      persCap.posicaoSetorCabecalho !== 'OCULTO' &&
+      Boolean(setorCap) &&
+      (!persCap.mostrarSecretariaCabecalho || setorCap.toLowerCase() !== subtituloCabecalho.trim().toLowerCase());
+    const linhaEndContatoCap = buildCabecalhoEnderecoContatoLinha(persCap);
+
+    const setorCapAcimaHtml = showSetorCap
+      ? `<div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${setorCap}</div>`
+      : '';
+    const setorCapAbaixoHtml = showSetorCap
+      ? `<div style="font-size: ${pxCabSetor}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 2px;">${setorCap}</div>`
+      : '';
+    const secCapHtml = persCap.mostrarSecretariaCabecalho
+      ? persCap.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && showSetorCap
+        ? `<div style="font-size: ${pxCabSetor}; font-weight: 600; color: #475569; text-transform: uppercase; line-height: 1.2; margin-top: 2px;">${subtituloCabecalho}</div>`
+        : `<div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${subtituloCabecalho}</div>`
+      : '';
+
+    const cabecalhoTextosCapHtml = `
+      <div style="font-family: ${cabFontCss}; color: ${corInst};">
+        ${persCap.mostrarEstado ? `<div style="font-size: ${pxCabEst}; font-weight: bold; text-transform: uppercase; letter-spacing: 0.6px; line-height: 1.2;">ESTADO DO RIO DE JANEIRO</div>` : ''}
+        ${persCap.mostrarPrefeituraCabecalho ? `<div style="font-size: ${pxCabPref}; font-weight: 900; text-transform: uppercase; letter-spacing: 0px; line-height: 1.2; margin-top: 2px;">PREFEITURA MUNICIPAL DE RIO CLARO</div>` : ''}
+        ${persCap.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' ? `${setorCapAcimaHtml}${secCapHtml}` : `${secCapHtml}${setorCapAbaixoHtml}`}
+        ${linhaEndContatoCap ? `<div style="font-size: ${pxCabEnd}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 3px;">${linhaEndContatoCap}</div>` : ''}
+      </div>
+    `;
 
     const cabecalhoCapturaHtml = (activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO')
       ? `<div id="cabecalho-timbrado" style="display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding-bottom: 14px; border-bottom: ${borderBottomCabecalho}; margin-bottom: 24px; break-inside: avoid; page-break-inside: avoid;">
-          <img
-            src="${BRASAO_RIO_CLARO}"
-            alt="Brasão Oficial da Prefeitura Municipal de Rio Claro RJ"
-            width="68"
-            height="79"
-            style="width: 68px; height: 79px; object-fit: contain; display: block;"
-          />
-          <div style="font-family: Arial, sans-serif; color: ${corInst};">
-            <div style="font-size: ${pxCabEst}; font-weight: bold; text-transform: uppercase; letter-spacing: 0.7px; line-height: 1.2;">ESTADO DO RIO DE JANEIRO</div>
-            <div style="font-size: ${pxCabPref}; font-weight: 900; text-transform: uppercase; letter-spacing: 0.2px; line-height: 1.2; margin-top: 2px;">PREFEITURA MUNICIPAL DE RIO CLARO</div>
-            <div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${subtituloCabecalho}</div>
-            ${redatorSetorOrigem && redatorSetorOrigem !== subtituloCabecalho ? `<div style="font-size: ${pxCabSetor}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 2px;">${redatorSetorOrigem}</div>` : ''}
-            <div style="font-size: ${pxCabEnd}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 3px;">Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68</div>
-          </div>
+          ${persCap.mostrarBrasao ? `<img src="${BRASAO_RIO_CLARO}" alt="Brasão Oficial da Prefeitura Municipal de Rio Claro RJ" width="68" height="79" style="width: 68px; height: 79px; object-fit: contain; display: block;" />` : ''}
+          ${cabecalhoTextosCapHtml}
         </div>`
       : `<div id="cabecalho-timbrado" style="display: flex; align-items: center; gap: 18px; padding-bottom: 16px; border-bottom: ${borderBottomCabecalho}; margin-bottom: 24px; break-inside: avoid; page-break-inside: avoid;">
-          <img
-            src="${BRASAO_RIO_CLARO}"
-            alt="Brasão Oficial da Prefeitura Municipal de Rio Claro RJ"
-            width="83"
-            height="96"
-            style="width: 83px; height: 96px; min-width: 83px; min-height: 96px; max-width: 83px; max-height: 96px; aspect-ratio: 86 / 100; object-fit: contain; flex-shrink: 0; display: block;"
-          />
-          <div style="font-family: Arial, sans-serif; color: ${corInst};">
-            <div style="font-size: ${pxCabEst}; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.2;">
-              ESTADO DO RIO DE JANEIRO
-            </div>
-            <div style="font-size: ${pxCabPref}; font-weight: 900; text-transform: uppercase; letter-spacing: -0.2px; line-height: 1.2; margin-top: 2px;">
-              PREFEITURA MUNICIPAL DE RIO CLARO
-            </div>
-            <div style="font-size: ${pxCabEnd}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 3px;">
-              Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
-            </div>
-            <div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">
-              ${subtituloCabecalho}
-            </div>
-            ${redatorSetorOrigem && redatorSetorOrigem !== subtituloCabecalho ? `
-              <div style="font-size: ${pxCabSetor}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 2px;">
-                ${redatorSetorOrigem}
-              </div>
-            ` : ''}
-          </div>
+          ${persCap.mostrarBrasao ? `<img src="${BRASAO_RIO_CLARO}" alt="Brasão Oficial da Prefeitura Municipal de Rio Claro RJ" width="83" height="96" style="width: 83px; height: 96px; min-width: 83px; min-height: 96px; max-width: 83px; max-height: 96px; aspect-ratio: 86 / 100; object-fit: contain; flex-shrink: 0; display: block;" />` : ''}
+          ${cabecalhoTextosCapHtml}
         </div>`;
 
     container.innerHTML = `
@@ -7609,19 +8339,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
       ${conteudoMeio}
 
-      <div class="sgep-rich-doc" style="font-family: ${redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif'}; font-size: ${pxCorpo}; line-height: ${lineHeightDoc}; text-align: ${redatorAlinhamento}; margin-bottom: 28px; padding-left: 0;">
+      <div class="sgep-rich-doc" style="font-family: ${sectionFontToCss(redatorFonte)}; font-size: ${pxCorpo}; line-height: ${lineHeightDoc}; text-align: ${redatorAlinhamento}; margin-bottom: 28px; padding-left: 0;">
         ${corpoHTML}
       </div>
 
-      <div style="margin-bottom: 36px; font-family: Arial, sans-serif; font-size: ${pxFecho}; color: #1e293b;">
+      <div style="margin-bottom: 36px; font-family: ${fechoFontCss}; font-size: ${pxFecho}; color: #1e293b;">
         <p style="font-weight: 500;">${redatorFecho}</p>
       </div>
 
       ${assinaturasCapturaHtml}
 
-      ${getRodapeElaboracaoTexto() ? `<div style="margin-top: 18px; padding-top: 6px; border-top: 1px solid #e2e8f0; text-align: left; font-family: Arial, sans-serif; font-size: 9px; color: #64748b;">${getRodapeElaboracaoTexto()}</div>` : ''}
+      ${getRodapeElaboracaoTexto() ? `<div style="margin-top: 18px; padding-top: 6px; border-top: 1px solid #e2e8f0; text-align: left; font-family: ${assFontCss}; font-size: 9px; color: #64748b;">${getRodapeElaboracaoTexto()}</div>` : ''}
 
-      ${rodapeDoc ? `<div style="margin-top: 22px; padding-top: 8px; border-top: 1px solid #cbd5e1; text-align: center; font-family: Arial, sans-serif; font-size: 9px; color: #64748b;">${rodapeDoc}</div>` : ''}
+      ${rodapeDoc ? `<div style="margin-top: 22px; padding-top: 8px; border-top: 1px solid #cbd5e1; text-align: center; font-family: ${cabFontCss}; font-size: 9px; color: #64748b;">${rodapeDoc}</div>` : ''}
     `;
 
     return container;
@@ -9442,16 +10172,118 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     );
   }
 
-  // Renderizador unificado da prévia documental (utilizado tanto no modo fixo quanto no modo flutuante)
-  const renderPreviaDocumento = (isFloating: boolean = false) => {
+  // Estatísticas editoriais ao vivo e Conferência Pré-Emissão do Redator Oficial
+  const redatorTextoLimpoContagem = stripParagraphDirectives(redatorTexto || '').trim();
+  const redatorWordCount = redatorTextoLimpoContagem
+    ? redatorTextoLimpoContagem.split(/\s+/).filter(Boolean).length
+    : 0;
+  const redatorEstimatedPages = Math.max(1, Math.ceil(redatorTextoLimpoContagem.length / 2600));
+  const redatorPendingPlaceholders = (redatorTextoLimpoContagem.match(/\[[^\]]{2,80}\]/g) || []).length;
+
+  const redatorReadinessItems: RedatorReadinessItem[] = [
+    {
+      id: 'dest',
+      label: listaDestinatariosAtivos.length > 1
+        ? `${listaDestinatariosAtivos.length} destinatários`
+        : redatorDestinatario.trim()
+          ? 'Destinatário'
+          : 'Sem destinatário',
+      ok: listaDestinatariosAtivos.length > 0 || Boolean(redatorDestinatario.trim()),
+      targetBlock: 'identificacao',
+      detail: 'Verificar órgão ou setor destinatário do documento',
+    },
+    {
+      id: 'assunto',
+      label: redatorAssunto.trim() ? 'Assunto' : 'Sem assunto',
+      ok: Boolean(redatorAssunto.trim()),
+      targetBlock: 'identificacao',
+      detail: 'Verificar assunto ou ementa do documento',
+    },
+    {
+      id: 'texto',
+      label: redatorTextoLimpoContagem.length >= 20 ? 'Texto' : 'Texto curto',
+      ok: redatorTextoLimpoContagem.length >= 20,
+      warning: redatorTextoLimpoContagem.length > 0 && redatorTextoLimpoContagem.length < 20,
+      targetBlock: 'redacao',
+      detail: 'Corpo do texto oficial',
+    },
+    ...(redatorPendingPlaceholders > 0
+      ? [
+          {
+            id: 'campos',
+            label: `${redatorPendingPlaceholders} [campo(s)]`,
+            ok: false,
+            warning: true,
+            targetBlock: 'redacao' as RedatorBlockId,
+            detail: 'Existem marcadores entre colchetes [...] aguardando preenchimento no texto',
+          },
+        ]
+      : []),
+    {
+      id: 'assinatura',
+      label: redatorSignatario.trim() ? 'Assinatura' : 'Sem signatário',
+      ok:
+        redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO'
+          ? Boolean(redatorSignatario.trim())
+          : redatorMembrosComissao.some(m => Boolean(m.nome.trim())),
+      targetBlock: 'assinatura',
+      detail: 'Verificar nome e cargo do signatário',
+    },
+  ];
+  const redatorPendingChecksCount = redatorReadinessItems.filter(i => !i.ok).length;
+
+  const handleIniciarNovoDocumentoLimpo = () => {
+    if (redatorTexto.trim().length > 25 || redatorAssunto.trim().length > 3) {
+      handleSaveRedatorSnapshot('Backup antes de Novo');
+    }
+    setEditingSavedDoc(null);
+    setRedatorNumero('');
+    setRedatorLoteEmitido([]);
+    setRedatorAssunto('');
+    applyDestinatarioString('');
+    setRedatorModoMultiDestinatario('CONJUNTO');
+    setRedatorReferenciaDoc('');
+    setRedatorProcessoSei('');
+    setRedatorTexto('');
+    setRedatorModeloVinculado(null);
+    setRedatorAvisosRevisao(null);
+    handleJumpToRedatorBlock('identificacao');
+    showToast('Novo documento iniciado. Um ponto de restauração automático foi salvo em Versões.');
+  };
+
+  // Renderizador unificado da prévia documental (utilizado tanto no modo fixo, no modo flutuante livre e no modo Folha Real A4/Ofício/Carta/A5)
+  const renderPreviaDocumento = (
+    isFloating: boolean = false,
+    paperSpec?: { widthPx: number; heightPx: number }
+  ) => {
+    const isRealPaper = Boolean(paperSpec);
+    const renderMode: 'preview' | 'print' = isRealPaper ? 'print' : 'preview';
+
     return (
       <>
         {redatorTipo === 'EMAIL' ? (
           /* Visualização de Mensagem de E-mail Institucional */
-          <div className={`bg-white text-slate-900 p-5 sm:p-6 border border-slate-300 shadow-md flex flex-col justify-between font-sans text-xs leading-relaxed select-all ${isFloating ? 'w-full flex-1 min-h-full rounded-lg' : 'rounded-xl flex-1 max-h-[580px] overflow-y-auto'}`}>
+          <div
+            className={`bg-white text-slate-900 border border-slate-300 flex flex-col justify-between font-sans text-xs leading-relaxed select-all ${
+              isRealPaper
+                ? 'shadow-lg rounded-[2px] p-10'
+                : isFloating
+                ? 'w-full flex-1 min-h-full rounded-lg p-5 sm:p-6 shadow-md'
+                : 'rounded-xl flex-1 max-h-[580px] overflow-y-auto p-5 sm:p-6 shadow-md'
+            }`}
+            style={
+              paperSpec
+                ? {
+                    width: `${paperSpec.widthPx}px`,
+                    minHeight: `${paperSpec.heightPx}px`,
+                    boxSizing: 'border-box',
+                  }
+                : undefined
+            }
+          >
             <div>
               {/* Header do E-mail com Brasão */}
-              <div className="flex items-center gap-3 pb-3 border-b border-slate-200 mb-3 bg-slate-50 -m-5 sm:-m-6 p-4 rounded-t-xl">
+              <div className={`flex items-center gap-3 pb-3 border-b border-slate-200 mb-3 bg-slate-50 p-4 ${isRealPaper ? 'rounded-lg' : '-m-5 sm:-m-6 rounded-t-xl'}`}>
                 <img
                   src={BRASAO_RIO_CLARO}
                   onError={e => { (e.target as HTMLImageElement).src = BRASAO_RIO_CLARO; }}
@@ -9483,7 +10315,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               </div>
 
               {/* Metadados do E-mail */}
-              <div className="bg-slate-50/80 rounded-lg p-3 border border-slate-200/80 mb-4 space-y-1.5 text-[11px]">
+              <div className="bg-slate-50/80 rounded-lg p-3 border border-slate-200/80 mb-4 space-y-1.5 text-[11px]" style={{ fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                 <div className="flex items-baseline">
                   <span className="font-bold text-slate-500 w-16">De:</span>
                   <span className="font-medium text-slate-800">
@@ -9518,7 +10350,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   onClick={focusVocativoEditor}
                   title="Clique para editar ou trocar o chamamento inicial"
                   className="mb-3 font-semibold text-slate-800 cursor-pointer hover:bg-blue-50 hover:text-blue-800 rounded px-1 -mx-1 py-0.5 transition-colors inline-block"
-                  style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'preview') }}
+                  style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo) }}
                 >
                   {redatorVocativo}
                 </div>
@@ -9528,140 +10360,75 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               <div
                 className="sgep-rich-doc mb-6 font-sans text-slate-800"
                 style={{
-                  fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                  fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                  fontFamily: sectionFontToCss(redatorFonte),
+                  fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), renderMode),
                   lineHeight: redatorEspacamentoLinhas,
                   textAlign: redatorAlinhamento
                 }}
                 dangerouslySetInnerHTML={{
-                  __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                  __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                 }}
               />
 
               {/* Fecho */}
-              <div className="mb-4 text-slate-800 font-medium" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
+              <div className="mb-4 text-slate-800 font-medium" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                 {redatorFecho}
               </div>
             </div>
 
             {/* Assinatura de E-mail */}
-            <div className="pt-3 border-t border-slate-200 mt-4 text-slate-700 font-sans space-y-0.5">
-              <div className="font-bold text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.assinatura, 'preview') }}>{redatorSignatario}</div>
-              <div className="text-slate-600 italic" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.assinatura - 1.5), 'preview') }}>{redatorCargo}</div>
+            <div className="pt-3 border-t border-slate-200 mt-4 text-slate-700 font-sans space-y-0.5" style={{ fontFamily: sectionFontToCss(redatorTipografia.fonteAssinatura) }}>
+              <div className="font-bold text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.assinatura, renderMode) }}>{redatorSignatario}</div>
+              <div className="text-slate-600 italic" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.assinatura - 1.5), renderMode) }}>{redatorCargo}</div>
               {redatorMatricula.trim() && (
-                <div className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 2.5), 'preview') }}>Matrícula nº {redatorMatricula.trim()}</div>
+                <div className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 2.5), renderMode) }}>Matrícula nº {redatorMatricula.trim()}</div>
               )}
-              <div className="text-[#002b82] font-semibold" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.assinatura - 2), 'preview') }}>{redatorSecretaria}</div>
-              <div className="text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 2.5), 'preview') }}>Prefeitura Municipal de Rio Claro – RJ</div>
-              <div className="text-slate-400" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 3), 'preview') }}>Praça Raul de Oliveira Rodrigues, s/nº • (24) 3332-1234 • rioclaro.rj.gov.br</div>
+              <div className="text-[#002b82] font-semibold" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.assinatura - 2), renderMode) }}>{redatorSecretaria}</div>
+              <div className="text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 2.5), renderMode) }}>Prefeitura Municipal de Rio Claro – RJ</div>
+              <div className="text-slate-400" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 3), renderMode) }}>Praça Raul de Oliveira Rodrigues, s/nº • (24) 3332-1234 • rioclaro.rj.gov.br</div>
             </div>
           </div>
         ) : (
-          /* Folha A4 Simulação (Memorando / Ofício / Despacho / Circular / Portaria / Decreto / Atos / Termos) */
-          <div 
-            className={`bg-white text-slate-900 border border-slate-300 shadow-md flex flex-col justify-between font-serif text-[11px] leading-relaxed select-all ${isFloating ? 'w-full flex-1 min-h-full rounded-lg' : 'rounded-xl flex-1 max-h-[580px] overflow-y-auto'}`}
-            style={{
-              paddingTop: `${Math.max(1.0, redatorMargemSuperior * 0.7)}rem`,
-              paddingRight: `${Math.max(0.8, redatorMargemDireita * 0.7)}rem`,
-              paddingBottom: `${Math.max(1.0, redatorMargemInferior * 0.7)}rem`,
-              paddingLeft: `${Math.max(0.8, redatorMargemEsquerda * 0.7)}rem`
-            }}
+          /* Folha A4 / Papel Real Simulação (Memorando / Ofício / Despacho / Circular / Portaria / Decreto / Atos / Termos) */
+          <div
+            className={`bg-white text-slate-900 border border-slate-300 flex flex-col justify-between font-serif leading-relaxed select-all ${
+              isRealPaper
+                ? 'shadow-lg rounded-[2px] text-[12pt]'
+                : isFloating
+                ? 'w-full flex-1 min-h-full rounded-lg text-[11px] shadow-md'
+                : 'rounded-xl flex-1 max-h-[580px] overflow-y-auto text-[11px] shadow-md'
+            }`}
+            style={
+              paperSpec
+                ? {
+                    width: `${paperSpec.widthPx}px`,
+                    minHeight: `${paperSpec.heightPx}px`,
+                    boxSizing: 'border-box',
+                    paddingTop: `${Math.round(redatorMargemSuperior * 37.8)}px`,
+                    paddingRight: `${Math.round(redatorMargemDireita * 37.8)}px`,
+                    paddingBottom: `${Math.round(redatorMargemInferior * 37.8)}px`,
+                    paddingLeft: `${Math.round(redatorMargemEsquerda * 37.8)}px`,
+                  }
+                : {
+                    paddingTop: `${Math.max(1.0, redatorMargemSuperior * 0.7)}rem`,
+                    paddingRight: `${Math.max(0.8, redatorMargemDireita * 0.7)}rem`,
+                    paddingBottom: `${Math.max(1.0, redatorMargemInferior * 0.7)}rem`,
+                    paddingLeft: `${Math.max(0.8, redatorMargemEsquerda * 0.7)}rem`,
+                  }
+            }
           >
             <div>
-              {/* Timbre Municipal Oficial de Rio Claro RJ (adaptável ao Perfil Visual do Setor e Fontes por Seção) */}
-              {activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO' ? (
-                <div
-                  className="flex flex-col items-center text-center gap-1.5 pb-3.5 mb-4"
-                  style={{
-                    borderBottom: activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO'
-                      ? `4px double ${activeDocumentStyle.corPrimaria}`
-                      : `2px solid ${activeDocumentStyle.corPrimaria}`
-                  }}
-                >
-                  <img
-                    src={BRASAO_RIO_CLARO}
-                    onError={e => { (e.target as HTMLImageElement).src = BRASAO_RIO_CLARO; }}
-                    alt="Brasão Oficial de Rio Claro RJ"
-                    width={52}
-                    height={60}
-                    style={{ width: '52px', height: '60px', objectFit: 'contain', display: 'block' }}
-                    className="brasao-oficial-img object-contain shrink-0"
-                  />
-                  <div className="font-sans" style={{ color: activeDocumentStyle.corPrimaria }}>
-                    <div className="font-extrabold tracking-wider uppercase leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 1.5), 'preview') }}>
-                      ESTADO DO RIO DE JANEIRO
-                    </div>
-                    <div className="font-black tracking-tight uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(redatorTipografia.cabecalho + 1, 'preview') }}>
-                      PREFEITURA MUNICIPAL DE RIO CLARO
-                    </div>
-                    <div className="font-bold uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.cabecalho - 1), 'preview') }}>
-                      {activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria}
-                    </div>
-                    {redatorSetorOrigem && redatorSetorOrigem !== (activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria) && (
-                      <div className="text-slate-600 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 2.5), 'preview') }}>
-                        {redatorSetorOrigem}
-                      </div>
-                    )}
-                    <div className="text-slate-500 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(6.5, redatorTipografia.cabecalho - 3), 'preview') }}>
-                      Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  className="flex items-center gap-3.5 pb-4 mb-4"
-                  style={{ borderBottom: `2px solid ${activeDocumentStyle.corPrimaria}` }}
-                >
-                  <img
-                    src={BRASAO_RIO_CLARO}
-                    onError={e => { (e.target as HTMLImageElement).src = BRASAO_RIO_CLARO; }}
-                    alt="Brasão Oficial de Rio Claro RJ"
-                    width={60}
-                    height={70}
-                    style={{
-                      width: '60px',
-                      height: '70px',
-                      minWidth: '60px',
-                      minHeight: '70px',
-                      maxWidth: '60px',
-                      maxHeight: '70px',
-                      aspectRatio: '86 / 100',
-                      objectFit: 'contain',
-                      flexShrink: 0,
-                      display: 'block'
-                    }}
-                    className="brasao-oficial-img object-contain shrink-0"
-                  />
-                  <div className="font-sans" style={{ color: activeDocumentStyle.corPrimaria }}>
-                    <div className="font-extrabold tracking-wide uppercase leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 1), 'preview') }}>
-                      ESTADO DO RIO DE JANEIRO
-                    </div>
-                    <div className="font-black tracking-tight uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(redatorTipografia.cabecalho + 1.5, 'preview') }}>
-                      PREFEITURA MUNICIPAL DE RIO CLARO
-                    </div>
-                    <div className="text-slate-600 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(6.5, redatorTipografia.cabecalho - 2.5), 'preview') }}>
-                      Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
-                    </div>
-                    <div className="font-bold uppercase leading-tight mt-0.5" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.cabecalho - 1), 'preview') }}>
-                      {activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria}
-                    </div>
-                    {redatorSetorOrigem && redatorSetorOrigem !== (activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria) && (
-                      <div className="text-slate-600 font-medium leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 2.5), 'preview') }}>
-                        {redatorSetorOrigem}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
+              {/* Timbre Municipal Oficial de Rio Claro RJ (adaptável à Personalização do Usuário e Fontes por Seção) */}
+              {renderCabecalhoTimbradoJSX(renderMode)}
 
               {/* Layouts Institucionais por Gênero Documental (Solene, Jurídico PGM, Judicial, Notificação, Correspondência) */}
               {getDocumentTypeDefinition(redatorTipo).layout === 'SOLENE' ? (
                 <div>
-                  <div className="text-center mb-4 pb-2 border-b border-slate-200">
-                    <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'preview') }}>
+                  <div className="text-center mb-4 pb-2 border-b border-slate-200" style={{ fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                    <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, renderMode) }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
-                    <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>
+                    <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode) }}>
                       {redatorTipo === 'DECRETO' || redatorTipo === 'PROJETO_LEI'
                         ? getDocumentTypeDefinition(redatorTipo).subtitle
                         : (redatorTipo === 'TERMO' || redatorTipo === 'CONTRATO'
@@ -9682,7 +10449,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               : 'ml-auto w-7/12 text-justify italic text-slate-800 leading-snug mb-5 pl-3 border-l-2'
                       }
                       style={{
-                        fontSize: ptToScreenFontSize(Math.max(8, redatorTipografia.metadados - 1.5), 'preview'),
+                        fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados),
+                        fontSize: ptToScreenFontSize(Math.max(8, redatorTipografia.metadados - 1.5), renderMode),
                         borderLeftColor: activeDocumentStyle.ementaEstilo === 'DIREITA_BORDA' || activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA'
                           ? activeDocumentStyle.corPrimaria
                           : undefined
@@ -9696,53 +10464,53 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      fontFamily: sectionFontToCss(redatorFonte),
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), renderMode),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
 
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     {redatorFecho && <p className="font-semibold">{redatorFecho}</p>}
-                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'preview') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JUDICIAL' ? (
                 <div>
-                  <div className="flex justify-between items-baseline mb-3 pb-1.5 border-b border-slate-200 font-sans text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>
+                  <div className="flex justify-between items-baseline mb-3 pb-1.5 border-b border-slate-200 font-sans text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <span className="font-bold uppercase text-rose-900">{getDocumentoPrefixo(redatorTipo, redatorNumero)}</span>
                     <span>{redatorData}</span>
                   </div>
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      fontFamily: sectionFontToCss(redatorFonte),
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), renderMode),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     <p className="font-semibold">{redatorFecho || 'Termos em que, pede e espera deferimento.'}</p>
-                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'preview') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'NOTIFICACAO' ? (
                 <div>
-                  <div className="text-center mb-3 pb-2 border-b-2 border-rose-700/40">
-                    <h3 className="font-black text-rose-900 tracking-wider uppercase" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'preview') }}>
+                  <div className="text-center mb-3 pb-2 border-b-2 border-rose-700/40" style={{ fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                    <h3 className="font-black text-rose-900 tracking-wider uppercase" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, renderMode) }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
-                    <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
+                    <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode) }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-4 p-2.5 bg-slate-50 border border-slate-200 rounded font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
+                  <div className="mb-4 p-2.5 bg-slate-50 border border-slate-200 rounded font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
                     <p><strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}</p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
@@ -9751,29 +10519,29 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      fontFamily: sectionFontToCss(redatorFonte),
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), renderMode),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     <p className="font-medium">{redatorFecho}</p>
-                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'preview') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JURIDICO' ? (
                 <div>
-                  <div className="text-center mb-3 pb-2 border-b border-slate-300">
-                    <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'preview') }}>
+                  <div className="text-center mb-3 pb-2 border-b border-slate-300" style={{ fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                    <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, renderMode) }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
-                    <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
+                    <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode) }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-4 pb-2 border-b border-slate-200 font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
+                  <div className="mb-4 pb-2 border-b border-slate-200 font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     {destinatarioCombinadoTexto && <p><strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}</p>}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
@@ -9781,39 +10549,39 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      fontFamily: sectionFontToCss(redatorFonte),
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), renderMode),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     <p className="font-medium">{redatorFecho}</p>
-                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'preview') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
+                    <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : (
                 <div>
                   {/* Número e Data */}
-                  <div className="flex justify-between items-baseline mb-4 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
-                    <strong className="font-black" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 0.5, 'preview') }}>
+                  <div className="flex justify-between items-baseline mb-4 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                    <strong className="font-black" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 0.5, renderMode) }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </strong>
-                    <span className="text-slate-700 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>{redatorData}</span>
+                    <span className="text-slate-700 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode) }}>{redatorData}</span>
                   </div>
 
                   {/* Destinatário(s) */}
-                  {renderDestinatariosA4React(listaDestinatariosAtivos, redatorTipografia.metadados, 'preview')}
+                  {renderDestinatariosA4React(listaDestinatariosAtivos, redatorTipografia.metadados, renderMode)}
 
                   {/* Assunto */}
-                  <div className="mb-4 font-sans pb-1.5 border-b border-slate-200" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
+                  <div className="mb-4 font-sans pb-1.5 border-b border-slate-200" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <span className="font-bold text-slate-900">Assunto: </span>
                     <span className="font-semibold text-slate-800">{redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
                     {redatorReferenciaDoc && (
-                      <p className="text-slate-500 italic mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>Ref.: {redatorReferenciaDoc}</p>
+                      <p className="text-slate-500 italic mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode) }}>Ref.: {redatorReferenciaDoc}</p>
                     )}
                   </div>
 
@@ -9823,7 +10591,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       onClick={focusVocativoEditor}
                       title="Clique para editar ou trocar o chamamento inicial"
                       className="mb-2 font-sans font-semibold text-slate-800 cursor-pointer hover:bg-blue-50 hover:text-blue-800 rounded px-1 -mx-1 py-0.5 transition-colors inline-block"
-                      style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'preview') }}
+                      style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo) }}
                     >
                       {redatorVocativo}
                     </div>
@@ -9833,18 +10601,18 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : 'Georgia, "Times New Roman", serif',
-                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'preview'),
+                      fontFamily: sectionFontToCss(redatorFonte),
+                      fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), renderMode),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'preview', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
 
                   {/* Fecho Oficial */}
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'preview') }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     <p>{redatorFecho}</p>
                   </div>
                 </div>
@@ -9853,12 +10621,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
             {/* Assinatura Oficial Individual, Dupla/Referendo ou da Comissão */}
             <div>
-              {renderAssinaturasJSX(false)}
-              {activeDocumentStyle.rodapeTexto && (
-                <div className="mt-5 pt-2 border-t border-slate-200 text-center font-sans text-[9px] text-slate-500">
-                  {activeDocumentStyle.rodapeTexto}
-                </div>
-              )}
+              {renderAssinaturasJSX(isRealPaper)}
+              {(() => {
+                const rodapePreview = buildRodapeDocumentoLinha(redatorPersonalizacao, activeDocumentStyle.rodapeTexto);
+                return rodapePreview ? (
+                  <div
+                    className="mt-5 pt-2 border-t border-slate-200 text-center font-sans text-slate-500"
+                    style={{
+                      fontSize: isRealPaper ? '8pt' : '9px',
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteCabecalho)
+                    }}
+                  >
+                    {rodapePreview}
+                  </div>
+                ) : null;
+              })()}
             </div>
           </div>
         )}
@@ -11681,7 +12458,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   ? 'Duplo clique para restaurar o tamanho da janela'
                   : 'Arraste para mover a janela ou arraste qualquer borda/canto para redimensionar (duplo clique para restaurar/expandir)'
               }
-              className={`sgep-themed-subtle p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 flex-shrink-0 select-none ${
+              className={`sgep-themed-subtle px-4 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 flex-shrink-0 select-none ${
                 isRedatorFullscreen
                   ? ''
                   : isDraggingRedatorModal
@@ -11689,47 +12466,42 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   : 'cursor-grab touch-none'
               }`}
             >
-              <div className="flex items-center space-x-3 min-w-0">
-                <div className="sgep-btn-primary w-10 h-10 rounded-xl flex items-center justify-center shadow-sm shrink-0">
-                  <FilePen className="w-5 h-5" />
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="sgep-btn-primary w-9 h-9 rounded-lg flex items-center justify-center shrink-0">
+                  <FilePen className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-bold text-sm sm:text-base text-slate-800 dark:text-slate-100 truncate">
-                      Redator Oficial de Memorando e Ofício
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h3 className="font-semibold text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 truncate">
+                      Redator Oficial
                     </h3>
-                    <span className="sgep-accent-soft px-2 py-0.5 rounded text-[10px] font-bold border">
-                      Numeração Sequencial Automática
-                    </span>
-                    {redatorDraftSavedAt && !redatorNumero && (
-                      <span
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800"
-                        title="Seu texto é salvo automaticamente no navegador para evitar perdas acidentais"
-                      >
-                        <Clock className="w-3 h-3" />
-                        <span>Rascunho salvo às {redatorDraftSavedAt}</span>
+                    {redatorNumero && (
+                      <span className="font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
+                        {redatorTipo} Nº {redatorNumero}
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                    Prefeitura Municipal de Rio Claro – RJ • Padrão Manual de Redação Oficial
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
+                    {getDocumentTypeDefinition(redatorTipo).label}
+                    {redatorModoSei ? ' · Modo SEI-RJ' : ''}
+                    {redatorDraftSavedAt && !redatorNumero ? ` · Rascunho salvo às ${redatorDraftSavedAt}` : ' · Padrão Rio Claro – RJ'}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center space-x-2 shrink-0 ml-auto flex-wrap gap-y-1.5">
+              <div className="flex items-center gap-1.5 shrink-0 ml-auto flex-wrap">
                 {/* Alternador Modo Simples vs. Modo Avançado */}
                 <div
                   id="btn-redator-modo"
-                  className="inline-flex items-center bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-300/70 dark:border-slate-700 text-[11px] font-semibold"
+                  className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-medium"
                   title="Alterne entre Modo Simples (campos essenciais) e Modo Avançado (régua, margens, IA, importação e comissões)"
                 >
                   <button
                     type="button"
                     onClick={() => toggleRedatorModoAvancado(false)}
-                    className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                       !redatorModoAvancado
-                        ? 'sgep-btn-primary shadow-2xs font-bold'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-2xs font-semibold'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
@@ -11738,9 +12510,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <button
                     type="button"
                     onClick={() => toggleRedatorModoAvancado(true)}
-                    className={`px-2.5 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
                       redatorModoAvancado
-                        ? 'sgep-btn-primary shadow-2xs font-bold'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-2xs font-semibold'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
@@ -11752,11 +12524,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 <button
                   type="button"
                   onClick={() => setIsLerResponderOpen(true)}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0"
                   title="Ler documento recebido (despacho, memorando, ofício ou decisão judicial) com Escudo LGPD e gerar resposta"
                 >
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span className="hidden xl:inline">Ler &amp; Responder (LGPD)</span>
+                  <span className="hidden xl:inline">Ler &amp; Responder</span>
                   <span className="xl:hidden">Responder IA</span>
                 </button>
 
@@ -11765,26 +12537,26 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   data-tip="previaflutuante"
                   type="button"
                   onClick={toggleFloatingPreview}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all border cursor-pointer ${
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors border cursor-pointer whitespace-nowrap shrink-0 ${
                     isFloatingPreview
-                      ? 'bg-blue-100 dark:bg-blue-950/80 border-blue-400 text-blue-800 dark:text-blue-200 shadow-2xs'
-                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      ? 'bg-blue-50 dark:bg-blue-950/70 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-200 font-semibold'
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                   }`}
                   title={isFloatingPreview ? 'Acoplar prévia de volta ao lado do editor' : 'Destacar visualização flutuante para acompanhar a digitação'}
                 >
-                  <Eye className="w-3.5 h-3.5 text-blue-600" />
-                  <span>{isFloatingPreview ? '📌 Prévia Flutuante (Ativa)' : 'Prévia Flutuante'}</span>
+                  <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span className="hidden md:inline">{isFloatingPreview ? 'Acoplar Prévia' : 'Flutuante'}</span>
                 </button>
 
                 {!isCompactViewport && !isRedatorFullscreen && (redatorModalSize || redatorModalPos) && (
                   <button
                     type="button"
                     onClick={resetRedatorResponsiveLayout}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 hover:bg-amber-100 cursor-pointer"
+                    className="px-2 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1 transition-colors border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0"
                     title="Voltar ao tamanho automático responsivo ajustado à sua tela"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span className="hidden md:inline">Ajustar à Tela</span>
+                    <span className="hidden lg:inline">Ajustar</span>
                   </button>
                 )}
 
@@ -11793,18 +12565,18 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     id="btn-redator-fullscreen"
                     type="button"
                     onClick={() => setIsRedatorFullscreen(prev => !prev)}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all border cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors border cursor-pointer whitespace-nowrap shrink-0 ${
                       isRedatorFullscreen
-                        ? 'bg-emerald-100 dark:bg-emerald-950/80 border-emerald-400 text-emerald-800 dark:text-emerald-200 shadow-2xs'
-                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        ? 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-900 font-semibold'
+                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                     }`}
                     title={isRedatorFullscreen ? 'Restaurar tamanho normal da janela' : 'Expandir Redator Oficial para tela toda'}
                     aria-label={isRedatorFullscreen ? 'Restaurar tamanho normal do Redator' : 'Expandir Redator para tela toda'}
                   >
                     {isRedatorFullscreen ? (
-                      <Minimize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <Minimize2 className="w-3.5 h-3.5" />
                     ) : (
-                      <Maximize2 className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
+                      <Maximize2 className="w-3.5 h-3.5" />
                     )}
                     <span className="hidden sm:inline">{isRedatorFullscreen ? 'Restaurar' : 'Tela Toda'}</span>
                   </button>
@@ -11813,20 +12585,146 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 <button
                   type="button"
                   onClick={() => setIsRedatorModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   title="Fechar Redator Oficial"
                   aria-label="Fechar Redator Oficial"
                 >
-                  ✕
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Sub-header: Navegação por Blocos Temáticos + Modo de Visualização + Versões */}
+            <div className="px-4 sm:px-5 py-2 bg-slate-50/90 dark:bg-slate-900/95 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+              <nav aria-label="Blocos temáticos do documento" className="flex items-center gap-1 overflow-x-auto max-w-full py-0.5">
+                {([
+                  {
+                    id: 'identificacao' as RedatorBlockId,
+                    num: '01',
+                    label: 'Identificação e Destino',
+                    ok: Boolean(redatorAssunto.trim() && (listaDestinatariosAtivos.length > 0 || redatorDestinatario.trim())),
+                  },
+                  {
+                    id: 'redacao' as RedatorBlockId,
+                    num: '02',
+                    label: 'Redação Oficial',
+                    ok: redatorTextoLimpoContagem.length >= 20 && redatorPendingPlaceholders === 0,
+                  },
+                  {
+                    id: 'assinatura' as RedatorBlockId,
+                    num: '03',
+                    label: 'Assinatura e Fecho',
+                    ok:
+                      redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO'
+                        ? Boolean(redatorSignatario.trim())
+                        : redatorMembrosComissao.some(m => Boolean(m.nome.trim())),
+                  },
+                  {
+                    id: 'estilo' as RedatorBlockId,
+                    num: '04',
+                    label: 'Timbrado, Estilo e SEI',
+                    ok: true,
+                  },
+                ]).map(tab => {
+                  const isActiveTab = redatorActiveBlock === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => handleJumpToRedatorBlock(tab.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        isActiveTab
+                          ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span className={`text-[10px] font-mono tabular-nums ${isActiveTab ? 'opacity-80' : 'text-slate-400'}`}>
+                        {tab.num}
+                      </span>
+                      <span>{tab.label}</span>
+                      {tab.id !== 'estilo' && (
+                        tab.ok ? (
+                          <Check className={`w-3 h-3 shrink-0 ${isActiveTab ? 'text-emerald-400 dark:text-emerald-600' : 'text-emerald-600 dark:text-emerald-400'}`} />
+                        ) : (
+                          <AlertCircle className={`w-3 h-3 shrink-0 ${isActiveTab ? 'text-amber-300 dark:text-amber-600' : 'text-amber-500'}`} />
+                        )
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                <div
+                  className="inline-flex items-center bg-slate-200/70 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-medium"
+                  title="Ver todos os blocos em sequência ou focar em um bloco temático por vez"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleRedatorLayoutMode('ALL')}
+                    className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      redatorLayoutMode === 'ALL'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-2xs font-semibold'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Ver Tudo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleRedatorLayoutMode('FOCUS')}
+                    className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      redatorLayoutMode === 'FOCUS'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-2xs font-semibold'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Por Etapa
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsRedatorSnapshotsOpen(prev => !prev)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                    isRedatorSnapshotsOpen
+                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                  title="Salvar ou restaurar versões anteriores durante esta sessão de edição"
+                >
+                  <History className="w-3 h-3" />
+                  <span>Versões{redatorSnapshots.length > 0 ? ` (${redatorSnapshots.length})` : ''}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleIniciarNovoDocumentoLimpo}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  title="Iniciar um documento limpo (salva automaticamente um ponto de restauração antes de limpar)"
+                >
+                  <FilePlus2 className="w-3 h-3" />
+                  <span className="hidden sm:inline">Novo</span>
                 </button>
               </div>
             </div>
 
             {/* Body: Split View (Editor Form & Timbrado Preview) */}
-            <div className="flex-1 overflow-y-auto overscroll-contain grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 p-3.5 sm:p-6 pb-safe">
+            <div className="flex-1 overflow-y-auto overscroll-contain grid grid-cols-1 lg:grid-cols-12 gap-5 p-3.5 sm:p-5 bg-slate-50/70 dark:bg-slate-950/40 pb-safe">
               
               {/* Form Controls (Col 7 ou Col 12 quando flutuante) */}
-              <div className={`${isFloatingPreview ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-4`}>
+              <div className={`${isFloatingPreview ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-3.5`}>
+
+                {/* Gaveta de Histórico de Versões da Sessão (Pontos de Restauração) */}
+                {isRedatorSnapshotsOpen && (
+                  <RedatorSnapshotsDrawer
+                    snapshots={redatorSnapshots}
+                    onSaveSnapshot={() => handleSaveRedatorSnapshot()}
+                    onRestoreSnapshot={handleRestoreRedatorSnapshot}
+                    onDeleteSnapshot={handleDeleteRedatorSnapshot}
+                    onClose={() => setIsRedatorSnapshotsOpen(false)}
+                  />
+                )}
 
                 {/* Banner de Modo de Edição de Documento Salvo (Exclusivo Criador — Auditoria Obrigatória) */}
                 {editingSavedDoc && redatorNumero && isUsuarioCriadorDocumento(currentUser, editingSavedDoc) && (
@@ -11938,22 +12836,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 )}
 
                 {isFloatingPreview && (
-                  <div className="p-2.5 px-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-xl flex items-center justify-between text-xs animate-in fade-in">
-                    <div className="flex items-center gap-2 text-blue-900 dark:text-blue-200 min-w-0">
-                      <span className="flex h-2.5 w-2.5 relative shrink-0">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-600"></span>
-                      </span>
-                      <span className="truncate text-xs">
-                        <strong>Modo de Visualização Flutuante Ativo:</strong> A prévia do documento acompanha sua digitação em tempo real no canto inferior da tela.
+                  <div className="px-3.5 py-2.5 bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-900/70 rounded-xl flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2 text-slate-700 dark:text-slate-200 min-w-0">
+                      <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span className="truncate">
+                        <strong className="text-slate-900 dark:text-slate-100">Prévia Flutuante ativa:</strong> acompanha sua digitação no canto da tela.
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={toggleFloatingPreview}
-                      className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-xs whitespace-nowrap active:scale-95 transition-all shrink-0 ml-3 cursor-pointer"
+                      className="px-2.5 py-1 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 ml-3 cursor-pointer"
                     >
-                      Acoplar na Tela (Lado a Lado)
+                      Acoplar na Tela
                     </button>
                   </div>
                 )}
@@ -12067,128 +12962,25 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 )}
 
-                {/* Seletor 1-Clique "Elaborando para:" (Assessoria / Secretárias do Prefeito e das Secretarias) */}
-                {currentUser && (
-                  <div className="p-3 bg-gradient-to-r from-indigo-50/80 via-slate-50 to-amber-50/70 dark:from-indigo-950/30 dark:via-slate-900 dark:to-amber-950/20 border border-indigo-200/80 dark:border-indigo-900/60 rounded-xl space-y-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <Briefcase className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                        <span className="font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider text-[11px]">
-                          Elaborando para:
-                        </span>
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 hidden sm:inline">
-                          (Selecione em 1 clique se estiver redigindo para um chefe assinar)
-                        </span>
-                      </div>
-
-                      <select
-                        value={redatorAutoridadeDelegadaId === 'PROPRIO' ? '' : redatorAutoridadeDelegadaId}
-                        onChange={e => {
-                          if (!e.target.value) {
-                            handleSelecionarAutoridadeRedator('PROPRIO');
-                          } else {
-                            handleSelecionarAutoridadeRedator(e.target.value);
-                          }
-                        }}
-                        className="px-2.5 py-1 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-slate-700 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-[230px] cursor-pointer"
-                        title="Escolher qualquer chefia ou autoridade para redigir em nome dela"
-                      >
-                        <option value="">+ Escolher outra autoridade / chefe...</option>
-                        {autoridadesDelegacaoCatalogo.map(aut => (
-                          <option key={aut.id} value={aut.id}>
-                            {aut.vinculada ? '★ ' : ''}{aut.nome} — {aut.cargo}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Chips 1-Clique: Eu Mesmo + Autoridades Vinculadas (+ Prefeito sempre acessível se vinculado) */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleSelecionarAutoridadeRedator('PROPRIO')}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
-                          !redatorEmNomeDe
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        Eu mesmo ({currentUser.nome.split(' ')[0]})
-                      </button>
-
-                      {autoridadesDelegacaoCatalogo
-                        .filter(a => a.vinculada || a.id === DELEGACAO_PREFEITO_ID)
-                        .slice(0, 6)
-                        .map(aut => {
-                          const isSelected = redatorEmNomeDe && redatorAutoridadeDelegadaId === aut.id;
-                          return (
-                            <button
-                              key={aut.id}
-                              type="button"
-                              onClick={() => handleSelecionarAutoridadeRedator(aut.id)}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1 ${
-                                isSelected
-                                  ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-xs'
-                                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-amber-200/80 dark:border-amber-800/70 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                              }`}
-                              title={`Redigir em nome de ${aut.nome} (${aut.cargo}) — ${aut.secretaria}`}
-                            >
-                              <Briefcase className="w-3 h-3 opacity-80" />
-                              <span className="truncate max-w-[180px]">
-                                {aut.id === DELEGACAO_PREFEITO_ID ? 'Prefeito Municipal' : aut.nome.split(' ').slice(0, 2).join(' ')}
-                              </span>
-                            </button>
-                          );
-                        })}
-                    </div>
-
-                    {/* Detalhamento Elaborador x Signatário + Rodapé de Gabinete + Nota para Chefia */}
-                    {redatorEmNomeDe && (
-                      <div className="pt-2 border-t border-indigo-200/70 dark:border-indigo-900/60 space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300">
-                            <span>
-                              <b className="text-indigo-700 dark:text-indigo-300">Elaborador:</b>{' '}
-                              {currentUser.nome} (Mat. {currentUser.matricula})
-                            </span>
-                            <span className="text-slate-400">→</span>
-                            <span>
-                              <b className="text-amber-800 dark:text-amber-300">Signatário:</b>{' '}
-                              {redatorSignatario || 'Chefia'}
-                              {redatorCargo ? ` (${redatorCargo})` : ''}
-                            </span>
-                          </div>
-
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                            <input
-                              type="checkbox"
-                              checked={redatorExibirRodapeElaborador}
-                              onChange={e => setRedatorExibirRodapeElaborador(e.target.checked)}
-                              className="rounded text-indigo-600 focus:ring-indigo-500 w-3.5 h-3.5"
-                            />
-                            <span>Rodapé discreto ({formatIniciaisElaborador(currentUser.nome, currentUser.matricula)})</span>
-                          </label>
-                        </div>
-
-                        {(!redatorNumero || isMinutaPendenteOuDevolvida(editingSavedDoc)) && (
-                          <div className="flex items-center gap-2">
-                            <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <input
-                              type="text"
-                              value={redatorNotaAssessoria}
-                              onChange={e => setRedatorNotaAssessoria(e.target.value)}
-                              placeholder="Nota opcional para a chefia ao enviar minuta p/ conferência (ex.: Urgente, prazo vence sexta)..."
-                              className="flex-1 px-2.5 py-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Tipo de Documento & Numeração Automática Header Card */}
-                <div className="p-4 bg-gradient-to-br from-slate-50 to-emerald-50/40 dark:from-slate-800/60 dark:to-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/60 rounded-xl space-y-3">
+                {/* =========================================================
+                    BLOCO TEMÁTICO 01 — IDENTIFICAÇÃO, DESTINO E NUMERAÇÃO
+                   ========================================================= */}
+                <div className={redatorLayoutMode === 'FOCUS' && redatorActiveBlock !== 'identificacao' ? 'hidden' : ''}>
+                  <RedatorSectionBlock
+                    id="redator-sec-identificacao"
+                    stepNumber="01"
+                    title="Identificação, Destino e Numeração"
+                    summary={`${getDocumentTypeDefinition(redatorTipo).shortLabel}${redatorNumero ? ` Nº ${redatorNumero}` : ''} · ${destinatarioCombinadoTexto || 'Sem destinatário'} · ${redatorAssunto || 'Sem assunto'}`}
+                    isOpen={redatorLayoutMode === 'FOCUS' ? true : redatorOpenBlocks.identificacao}
+                    onToggle={() => toggleRedatorBlock('identificacao')}
+                    status={
+                      redatorAssunto.trim() && (listaDestinatariosAtivos.length > 0 || redatorDestinatario.trim())
+                        ? 'complete'
+                        : 'attention'
+                    }
+                  >
+                {/* Tipo de Documento & Numeração Automática */}
+                <div className="space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <div className="flex-1 min-w-0 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -12446,206 +13238,6 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     )}
                   </div>
 
-                  {/* Barra de Perfil Visual & Timbrado por Setor (Clonador de PDF/DOCX + Perfis Oficiais) */}
-                  {redatorTipo !== 'EMAIL' && (
-                    <div className="pt-2.5 border-t border-emerald-200/70 dark:border-emerald-900/50 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 flex-1 min-w-[230px]">
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-white shadow-xs shrink-0"
-                            style={{ backgroundColor: activeDocumentStyle.corPrimaria }}
-                            title={`Cor institucional ativa: ${activeDocumentStyle.corPrimaria}`}
-                          />
-                          <Palette className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                          <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                            Estilo do Setor:
-                          </span>
-                          <select
-                            value={activeDocumentStyle.id}
-                            onChange={e => {
-                              const found = allDocumentStyles.find(s => s.id === e.target.value);
-                              if (found) aplicarPerfilEstiloDocumental(found);
-                            }}
-                            className="flex-1 min-w-[170px] px-2.5 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-[11px] font-semibold text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-500"
-                          >
-                            <optgroup label="Perfis Oficiais por Setor">
-                              {allDocumentStyles.filter(s => s.origem === 'NATIVO').map(st => (
-                                <option key={st.id} value={st.id}>{st.nome}</option>
-                              ))}
-                            </optgroup>
-                            {customDocumentStyles.length > 0 && (
-                              <optgroup label="Estilos Clonados / Personalizados">
-                                {customDocumentStyles.map(st => (
-                                  <option key={st.id} value={st.id}>★ {st.nome}</option>
-                                ))}
-                              </optgroup>
-                            )}
-                          </select>
-                          {activeDocumentStyle.origem !== 'NATIVO' && (
-                            <button
-                              type="button"
-                              onClick={() => handleExcluirEstiloCustom(activeDocumentStyle.id)}
-                              className="p-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-md cursor-pointer"
-                              title="Excluir este estilo personalizado"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={abrirEditorEstiloAtual}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer transition-all ${
-                              isEstiloEditorOpen
-                                ? 'bg-indigo-600 text-white border-indigo-600'
-                                : 'bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/60'
-                            }`}
-                            title="Ajustar cabeçalho, cor, ementa e rodapé ou salvar como estilo reutilizável do setor"
-                          >
-                            <Sliders className="w-3 h-3" />
-                            <span>{isEstiloEditorOpen ? 'Fechar Ajustes' : 'Personalizar'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setIsImportCatalogModalOpen(true)}
-                            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60 flex items-center gap-1 cursor-pointer transition-all"
-                            title="Suba um PDF, DOCX ou ODT de qualquer setor para clonar automaticamente o layout, fonte, margens e cabeçalho"
-                          >
-                            <Upload className="w-3 h-3" />
-                            <span>Clonar de PDF/DOCX</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {isEstiloEditorOpen && (
-                        <div className="p-3 bg-white dark:bg-slate-900/90 border border-indigo-200 dark:border-indigo-800 rounded-xl space-y-2.5 shadow-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-bold text-indigo-900 dark:text-indigo-200">
-                              Personalizar e Salvar Estilo Visual para o Setor
-                            </span>
-                            <span className="text-[10px] text-slate-500">
-                              Herda fonte ({redatorFonte} {redatorTamanhoFonte}) e margens atuais
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <div>
-                              <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                Nome do Perfil de Estilo:
-                              </label>
-                              <input
-                                type="text"
-                                value={estiloEditNome}
-                                onChange={e => setEstiloEditNome(e.target.value)}
-                                placeholder="Ex: Gabinete — Decreto Oficial"
-                                className="w-full px-2.5 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                Layout do Timbrado:
-                              </label>
-                              <select
-                                value={estiloEditCabecalho}
-                                onChange={e => setEstiloEditCabecalho(e.target.value as CabecalhoLayoutEstilo)}
-                                className="w-full px-2.5 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
-                              >
-                                <option value="LATERAL">Brasão à Esquerda (Padrão)</option>
-                                <option value="CENTRALIZADO">Brasão Centralizado</option>
-                                <option value="SOLENE_DUPLO">Solene Centralizado (Borda Dupla)</option>
-                              </select>
-                            </div>
-                            <div>
-                              <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                Estilo da Ementa (Atos Solenes):
-                              </label>
-                              <select
-                                value={estiloEditEmenta}
-                                onChange={e => setEstiloEditEmenta(e.target.value as EmentaEstiloVisual)}
-                                className="w-full px-2.5 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
-                              >
-                                <option value="DIREITA_BORDA">Recuada à Direita c/ Borda</option>
-                                <option value="DIREITA_SEM_BORDA">Recuada à Direita (Sem Borda)</option>
-                                <option value="CAIXA_SOMBREADA">Caixa Institucional Sombreada</option>
-                                <option value="SIMPLES">Ementa Corrida Simples</option>
-                              </select>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                            <div className="sm:col-span-3">
-                              <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                Cor Institucional:
-                              </label>
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="color"
-                                  value={estiloEditCor}
-                                  onChange={e => setEstiloEditCor(e.target.value)}
-                                  className="w-7 h-7 p-0.5 bg-white border border-slate-300 rounded cursor-pointer shrink-0"
-                                />
-                                {['#002b82', '#1e293b', '#312e81', '#0f766e', '#065f46', '#7f1d1d'].map(hex => (
-                                  <button
-                                    key={hex}
-                                    type="button"
-                                    onClick={() => setEstiloEditCor(hex)}
-                                    className={`w-5 h-5 rounded-full border cursor-pointer ${estiloEditCor === hex ? 'ring-2 ring-offset-1 ring-indigo-500 border-white' : 'border-slate-300'}`}
-                                    style={{ backgroundColor: hex }}
-                                    title={hex}
-                                  />
-                                ))}
-                              </div>
-                            </div>
-                            <div className="sm:col-span-4">
-                              <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                Subtítulo / Órgão no Timbrado (opcional):
-                              </label>
-                              <input
-                                type="text"
-                                value={estiloEditSubtitulo}
-                                onChange={e => setEstiloEditSubtitulo(e.target.value)}
-                                placeholder="Ex: GABINETE DO PREFEITO"
-                                className="w-full px-2.5 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
-                              />
-                            </div>
-                            <div className="sm:col-span-5">
-                              <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                Rodapé Institucional (endereço, telefone, e-mail):
-                              </label>
-                              <input
-                                type="text"
-                                value={estiloEditRodape}
-                                onChange={e => setEstiloEditRodape(e.target.value)}
-                                placeholder="Av. João Batista Portugal, nº 230 • Rio Claro – RJ"
-                                className="w-full px-2.5 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="flex justify-end gap-2 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => setIsEstiloEditorOpen(false)}
-                              className="px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-                            >
-                              Cancelar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleSalvarEstiloPersonalizadoAtual}
-                              className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-xs cursor-pointer"
-                            >
-                              <Save className="w-3 h-3" />
-                              <span>Salvar Estilo p/ o Setor</span>
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
                   {/* Aviso de Implantação quando a pasta/tipo ainda não possui numeração em 2026 */}
                   {redatorTipo !== 'EMAIL' && !redatorNumero && redatorProximoNumeroInfo.maiorAtual === 0 && (
                     <div className="pt-2.5 border-t border-amber-200/80 dark:border-amber-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200">
@@ -12715,13 +13307,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                 {/* Campo de Com Cópia (Cc) para E-MAIL */}
                 {redatorTipo === 'EMAIL' && (
-                  <div className="p-3 bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-900/40 rounded-xl space-y-1.5 animate-in fade-in">
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold text-purple-900 dark:text-purple-300 flex items-center gap-1.5">
-                        <AtSign className="w-3.5 h-3.5 text-purple-600" />
-                        <span>Com Cópia (Cc - Opcional):</span>
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                        <AtSign className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Com Cópia (Cc — Opcional):</span>
                       </label>
-                      <span className="text-[10px] text-purple-700 dark:text-purple-400 font-medium">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         Separe múltiplos e-mails por vírgula
                       </span>
                     </div>
@@ -12730,132 +13322,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       value={redatorEmailCc}
                       onChange={e => setRedatorEmailCc(e.target.value)}
                       placeholder="Ex: gabinete@rioclaro.rj.gov.br, administracao@rioclaro.rj.gov.br"
-                      className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-purple-300 dark:border-purple-800 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 shadow-2xs"
+                      className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
                 )}
 
-                {/* Integração SEI-RJ: Modo Minuta Pré-SEI + Campo Nº Processo SEI-RJ */}
-                {redatorTipo !== 'EMAIL' && (() => {
-                  const seiMap = getSeiDocumentMapping(redatorTipo);
-                  const seiValido = isValidProcessoSei(redatorProcessoSei);
-                  return (
-                    <div
-                      className={`p-3 rounded-xl border transition-colors space-y-2.5 ${
-                        redatorModoSei
-                          ? 'bg-indigo-50/90 dark:bg-indigo-950/35 border-indigo-300 dark:border-indigo-700/80'
-                          : 'bg-slate-50/80 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/70'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                          <input
-                            id="chk-redator-modo-sei"
-                            type="checkbox"
-                            checked={redatorModoSei}
-                            onChange={e => toggleRedatorModoSei(e.target.checked)}
-                            className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                          />
-                          <span className="text-xs font-extrabold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
-                            <Globe className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                            <span>Modo SEI-RJ (Minuta p/ SEI — Rio Claro)</span>
-                          </span>
-                        </label>
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                              seiApiStatus?.apiConfigurada
-                                ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
-                                : 'bg-indigo-100/80 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
-                            }`}
-                          >
-                            {seiApiStatus?.apiConfigurada ? 'Fase 2 · API SEI Conectada' : 'Fase 1 · HTML Limpo SEI-RJ'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={handleCopiarParaSei}
-                            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-2xs cursor-pointer transition-colors"
-                            title="Copia HTML limpo pronto para Ctrl+V no Editor Interno do SEI-RJ"
-                          >
-                            <Copy className="w-3 h-3" />
-                            <span>Copiar p/ SEI-RJ</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {(redatorModoSei || !!redatorProcessoSei || redatorModoAvancado) && (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
-                          <div>
-                            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
-                              <span>Nº Processo SEI-RJ (Opcional):</span>
-                              {redatorProcessoSei.trim() && (
-                                <span
-                                  className={`text-[10px] font-bold ${
-                                    seiValido
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-amber-600 dark:text-amber-400'
-                                  }`}
-                                >
-                                  {seiValido ? '✓ Padrão SEI-RJ válido' : 'Formato: SEI-000000/000000/2026'}
-                                </span>
-                              )}
-                            </label>
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={redatorProcessoSei}
-                                onChange={e => setRedatorProcessoSei(e.target.value.toUpperCase())}
-                                onBlur={e => {
-                                  if (e.target.value.trim()) {
-                                    setRedatorProcessoSei(formatProcessoSeiInput(e.target.value));
-                                  }
-                                }}
-                                placeholder="SEI-150001/000123/2026"
-                                className={`flex-1 px-3 py-1.5 bg-white dark:bg-slate-800 border rounded-lg text-xs font-mono focus:outline-none focus:ring-2 ${
-                                  redatorProcessoSei.trim() && seiValido
-                                    ? 'border-emerald-400 dark:border-emerald-700 focus:ring-emerald-500'
-                                    : 'border-indigo-200 dark:border-indigo-800 focus:ring-indigo-500'
-                                }`}
-                              />
-                              {redatorProcessoSei.trim() && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(redatorProcessoSei.trim());
-                                    showToast(`Processo ${redatorProcessoSei.trim()} copiado!`);
-                                  }}
-                                  className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs cursor-pointer"
-                                  title="Copiar número do processo SEI-RJ"
-                                >
-                                  <Copy className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="p-2 rounded-lg bg-white/80 dark:bg-slate-900/60 border border-indigo-200/70 dark:border-indigo-800/60 text-[11px] leading-snug">
-                            <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
-                              <span className="font-bold text-indigo-900 dark:text-indigo-200">
-                                Série SEI-RJ: {seiMap.serieSei}
-                              </span>
-                              <span
-                                className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase ${
-                                  seiMap.modoRecomendado === 'INTERNO'
-                                    ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
-                                }`}
-                              >
-                                {seiMap.modoRecomendado === 'INTERNO' ? 'Documento Interno' : 'Documento Externo (PDF)'}
-                              </span>
-                            </div>
-                            <p className="text-slate-600 dark:text-slate-400">{seiMap.orientacao}</p>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
                 {/* Referência a Documento Anterior do Livro de Numeração (Visível no Modo Avançado ou quando já preenchido) */}
                 {redatorTipo !== 'EMAIL' && (redatorModoAvancado || !!redatorReferenciaDoc) && (
                   <div>
@@ -13446,19 +13918,44 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     )}
                   </div>
                 </div>
+                </div>
+                  </RedatorSectionBlock>
+                </div>
 
+                {/* =========================================================
+                    BLOCO TEMÁTICO 02 — REDAÇÃO OFICIAL (TEXTO E FERRAMENTAS)
+                   ========================================================= */}
+                <div className={redatorLayoutMode === 'FOCUS' && redatorActiveBlock !== 'redacao' ? 'hidden' : ''}>
+                  <RedatorSectionBlock
+                    id="redator-sec-redacao"
+                    stepNumber="02"
+                    title="Redação Oficial"
+                    summary={`${redatorWordCount} palavras · ${redatorTexto.length} caracteres · ~${redatorEstimatedPages} pág.${redatorPendingPlaceholders > 0 ? ` · ${redatorPendingPlaceholders} campo(s) pendente(s)` : ''}`}
+                    isOpen={redatorLayoutMode === 'FOCUS' ? true : redatorOpenBlocks.redacao}
+                    onToggle={() => toggleRedatorBlock('redacao')}
+                    status={
+                      redatorTextoLimpoContagem.length >= 20 && redatorPendingPlaceholders === 0
+                        ? 'complete'
+                        : 'attention'
+                    }
+                    headerRight={
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums hidden sm:inline">
+                        {redatorWordCount} palavras · ~{redatorEstimatedPages} pág.
+                      </span>
+                    }
+                  >
                 {/* Chamamento Inicial (Vocativo) — Visível para Memorando, Ofício, Despacho, Circular, E-mail e demais documentos padrão */}
                 {isTipoComVocativo(redatorTipo) && (
-                  <div className="space-y-1.5 bg-slate-50/90 dark:bg-slate-800/40 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80">
+                  <div className="space-y-1.5 pb-3 border-b border-slate-100 dark:border-slate-800">
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <label
                         htmlFor="input-redator-vocativo"
-                        className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5"
+                        className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5"
                       >
-                        <UserCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                        <span>Chamamento Inicial (Vocativo):</span>
+                        <UserCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                        <span>Chamamento Inicial (Vocativo)</span>
                       </label>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                      <span className="text-[11px] text-slate-400">
                         Escolha uma opção oficial, personalize ou oculte
                       </span>
                     </div>
@@ -13483,7 +13980,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               setRedatorVocativo(val);
                             }
                           }}
-                          className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-blue-500 shadow-2xs"
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-blue-500"
                         >
                           {VOCATIVO_PRESET_GROUPS.map(group => (
                             <optgroup key={group.grupo} label={group.grupo}>
@@ -13512,7 +14009,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           value={redatorVocativo}
                           onChange={e => setRedatorVocativo(e.target.value)}
                           placeholder="Ou digite um chamamento personalizado (vazio = ocultar)"
-                          className="w-full pl-3 pr-8 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 shadow-2xs"
+                          className="w-full pl-3 pr-8 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500"
                         />
                         {redatorVocativo.trim() && (
                           <button
@@ -13529,41 +14026,61 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 )}
 
-                {/* Editor do Texto / Corpo com Assistente de IA Gemini */}
-                <div className="space-y-2">
+                {/* Editor do Texto / Corpo com Assistente de IA, Cláusulas Oficiais e Versões */}
+                <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                        <FilePen className="w-3.5 h-3.5 text-blue-600" />
-                        <span>Texto do Documento (Redação Oficial):</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <label className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 mr-1">
+                        <span>Corpo do Texto</span>
                         <HelpTooltip
                           tone="blue"
                           title="Editor Visual em Tempo Real"
-                          content="Digite normalmente e use os botões da barra (Negrito, Itálico, Listas) vendo a formatação na hora — sem códigos. Seu rascunho é salvo automaticamente enquanto você escreve."
+                          content="Digite normalmente e use os botões da barra (Negrito, Itálico, Listas, Fontes por Item) vendo a formatação na hora. Seu rascunho é salvo automaticamente."
                         />
                       </label>
+
                       <div className="inline-flex items-center gap-1">
                         <button
                           id="btn-redator-ia"
                           data-tip="ia"
                           type="button"
                           onClick={() => setIsAiHelperOpen(prev => !prev)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold transition-all shadow-xs cursor-pointer ${
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                             isAiHelperOpen
-                              ? 'bg-purple-600 text-white ring-2 ring-purple-400'
-                              : 'bg-linear-to-r from-purple-600 to-indigo-600 text-white hover:opacity-90 active:scale-95'
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60'
                           }`}
                           title="Abrir o Assistente de Inteligência Artificial gratuito (com proteção LGPD)"
                         >
-                          <Sparkles className="w-3 h-3 text-amber-300 animate-pulse" />
-                          <span>✨ Redigir com IA</span>
+                          <Sparkles className="w-3 h-3" />
+                          <span>Redigir com IA</span>
                         </button>
-                        <HelpTooltip
-                          tone="violet"
-                          title="Assistente de IA Gratuito & LGPD"
-                          content="100% gratuito para os servidores. Usa motor híbrido (NVIDIA NIM + Gemini + contingência local) e mascara CPFs e e-mails automaticamente antes de qualquer envio externo."
-                        />
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setIsRedatorSnippetsOpen(prev => !prev)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                          isRedatorSnippetsOpen
+                            ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
+                        title="Inserir cláusulas, aberturas, prazos e fundamentações oficiais com 1 clique"
+                      >
+                        <BookMarked className="w-3 h-3" />
+                        <span>Cláusulas Rápidas</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSaveRedatorSnapshot()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                        title="Salvar um ponto de restauração rápido desta versão do documento"
+                      >
+                        <History className="w-3 h-3" />
+                        <span className="hidden sm:inline">Salvar Versão</span>
+                      </button>
+
                       <input
                         ref={redatorFileInputRef}
                         type="file"
@@ -13576,21 +14093,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           type="button"
                           disabled={isUploadingSingleFile}
                           onClick={() => redatorFileInputRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-800 transition-all shadow-xs active:scale-95 cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                           title="Importar documento PDF, ODT, DOCX, DOC, RTF, CSV, TXT ou foto (OCR) para padronizar no Timbrado Oficial"
                         >
                           <Upload className="w-3 h-3" />
-                          <span>{isUploadingSingleFile ? 'Reconhecendo...' : 'Importar PDF / ODT / DOC / RTF / CSV'}</span>
+                          <span>{isUploadingSingleFile ? 'Reconhecendo...' : 'Importar Arquivo'}</span>
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={() => toggleRedatorModoAvancado(true)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-slate-600 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer whitespace-nowrap"
                           title="Mostrar régua, margens, importação de arquivo, referência anterior e comissões"
                         >
                           <Sliders className="w-3 h-3" />
-                          <span>+ Opções Avançadas</span>
+                          <span>+ Avançado</span>
                         </button>
                       )}
                     </div>
@@ -13603,30 +14120,30 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             type="button"
                             disabled={isGeneratingAiText}
                             onClick={() => handleGerarTextoComIA('APRIMORAR')}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 rounded-md hover:bg-purple-100 transition-all active:scale-95 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
                             title="Aprimorar gramática, fluidez e estilo formal"
                           >
-                            <Wand2 className="w-2.5 h-2.5" />
+                            <Wand2 className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
                             <span>Aprimorar</span>
                           </button>
                           <button
                             type="button"
                             disabled={isGeneratingAiText}
                             onClick={() => handleGerarTextoComIA('FORMALIZAR')}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-md hover:bg-indigo-100 transition-all active:scale-95 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
                             title="Adequar ao padrão formal da Prefeitura de Rio Claro - RJ"
                           >
-                            <Landmark className="w-2.5 h-2.5" />
+                            <Landmark className="w-3 h-3 text-slate-600 dark:text-slate-300" />
                             <span>Formalizar</span>
                           </button>
                           <button
                             type="button"
                             disabled={isGeneratingAiText}
                             onClick={() => handleGerarTextoComIA('RESUMIR')}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-200 transition-all active:scale-95 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
                             title="Resumir mantendo a essência administrativa"
                           >
-                            <FileCheck2 className="w-2.5 h-2.5" />
+                            <FileCheck2 className="w-3 h-3 text-slate-600 dark:text-slate-300" />
                             <span>Resumir</span>
                           </button>
                         </>
@@ -13641,17 +14158,27 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             setTextoAnteriorRedator('');
                             showToast('Texto revertido para a versão anterior!');
                           }}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-md hover:bg-amber-100 transition-all"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-md hover:bg-amber-100 transition-colors cursor-pointer"
                           title="Restaurar o texto antes da última intervenção da IA"
                         >
-                          <RotateCcw className="w-2.5 h-2.5" />
+                          <RotateCcw className="w-3 h-3" />
                           <span>Desfazer IA</span>
                         </button>
                       )}
 
-                      <span className="text-[10px] text-slate-400 font-mono ml-1">{redatorTexto.length} caracteres</span>
+                      <span className="text-[11px] text-slate-400 font-mono tabular-nums ml-1">
+                        {redatorWordCount} pal. · {redatorTexto.length} car.
+                      </span>
                     </div>
                   </div>
+
+                  {/* Gaveta de Cláusulas e Frases Oficiais (Inserção em 1 Clique) */}
+                  {isRedatorSnippetsOpen && (
+                    <RedatorSnippetsDrawer
+                      onInsert={handleInsertOfficialSnippet}
+                      onClose={() => setIsRedatorSnippetsOpen(false)}
+                    />
+                  )}
 
                   {/* Painel Expansível de Assistência por IA (Gemini) */}
                   {isAiHelperOpen && (
@@ -14554,8 +15081,74 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           ))}
                         </div>
                       </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-emerald-200/80 dark:border-emerald-900/60">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">Editar Tabela Atual:</span>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const ok = redatorRichEditorRef.current?.addTableRow();
+                              if (ok) showToast('Nova linha adicionada à tabela.');
+                              else showToast('Clique primeiro em uma célula da tabela no Modo Visual.', 'error');
+                            }}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200 cursor-pointer"
+                          >
+                            + Linha
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const ok = redatorRichEditorRef.current?.deleteTableRow();
+                              if (ok) showToast('Linha removida da tabela.');
+                              else showToast('Clique primeiro em uma célula da linha que deseja excluir.', 'error');
+                            }}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold text-rose-700 dark:text-rose-300 cursor-pointer"
+                          >
+                            − Excluir Linha
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const ok = redatorRichEditorRef.current?.addTableColumn();
+                              if (ok) showToast('Nova coluna adicionada à tabela.');
+                              else showToast('Clique em uma célula da tabela (limite de 8 colunas).', 'error');
+                            }}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200 cursor-pointer"
+                          >
+                            + Coluna
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const ok = redatorRichEditorRef.current?.deleteTableColumn();
+                              if (ok) showToast('Coluna removida da tabela.');
+                              else showToast('Clique primeiro em uma célula da coluna que deseja excluir.', 'error');
+                            }}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold text-rose-700 dark:text-rose-300 cursor-pointer"
+                          >
+                            − Excluir Coluna
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const ok = redatorRichEditorRef.current?.deleteActiveTable();
+                              if (ok) showToast('Tabela excluída do documento.');
+                              else showToast('Clique primeiro dentro da tabela que deseja excluir.', 'error');
+                            }}
+                            className="px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold text-rose-700 dark:text-rose-300 cursor-pointer"
+                          >
+                            Excluir Tabela
+                          </button>
+                        </div>
+                      </div>
+
                       <p className="text-[10px] text-emerald-800/80 dark:text-emerald-300/80">
-                        Dica: no Modo Visual, clique em qualquer célula para editar diretamente e pressione <strong>Tab</strong> na última célula para criar uma nova linha automaticamente.
+                        Dica: no Modo Visual, clique em qualquer célula da tabela para exibir automaticamente a barra rápida de <strong>+ Linha / Excluir Linha / + Coluna / Excluir Coluna / Excluir Tabela</strong>, ou pressione <strong>Tab</strong> na última célula para criar uma nova linha.
                       </p>
                     </div>
                   )}
@@ -14624,22 +15217,48 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </div>
                   )}
 
-                  {/* PAINEL DE FONTES POR ITEM DO DOCUMENTO (Cabeçalho, Metadados, Vocativo, Corpo, Fecho e Assinatura) */}
-                  {redatorModoAvancado && isPainelFontesSecoesAberto && (
+                  {/* PAINEL DE FONTES E TAMANHOS POR ITEM DO DOCUMENTO (Cabeçalho, Metadados, Vocativo, Corpo, Fecho e Assinatura) */}
+                  {redatorModoAvancado && isPainelFontesSecoesAberto && (() => {
+                    const todasFontesIguais =
+                      redatorFonte === (redatorTipografia.fonteCabecalho || 'Arial') &&
+                      redatorFonte === (redatorTipografia.fonteMetadados || 'Arial') &&
+                      redatorFonte === (redatorTipografia.fonteVocativo || 'Arial') &&
+                      redatorFonte === (redatorTipografia.fonteFecho || 'Arial') &&
+                      redatorFonte === (redatorTipografia.fonteAssinatura || 'Arial');
+                    return (
                     <div className="bg-indigo-50/75 dark:bg-indigo-950/35 border-x border-b border-indigo-200 dark:border-indigo-900/60 p-3 space-y-2.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 flex-wrap">
                           <Type className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                           <span className="font-bold text-slate-800 dark:text-slate-200">
-                            Tamanhos de Fonte por Item do Documento:
+                            Fontes e Tamanhos por Item do Documento:
                           </span>
+                          <div className="inline-flex items-center gap-1 bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 rounded-md px-1.5 py-0.5 shadow-2xs">
+                            <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 whitespace-nowrap">
+                              Fonte p/ Todos:
+                            </span>
+                            <select
+                              value={todasFontesIguais ? redatorFonte : ''}
+                              onChange={e => {
+                                const val = e.target.value as DocumentSectionFont;
+                                if (val) aplicarFonteFamiliaTodoDocumento(val);
+                              }}
+                              className="bg-transparent text-[11px] font-bold text-slate-800 dark:text-slate-100 focus:outline-hidden cursor-pointer pr-1"
+                              title="Escolhe uma única fonte e aplica a todos os 6 itens do documento de uma vez"
+                            >
+                              {!todasFontesIguais && <option value="">Mista (por item)</option>}
+                              {DOCUMENT_FONT_OPTIONS.map(f => (
+                                <option key={f} value={f}>{f}</option>
+                              ))}
+                            </select>
+                          </div>
                           <button
                             type="button"
                             onClick={() => aplicarTamanhoFonteTodoDocumento(parsePtNumber(redatorTamanhoFonte))}
                             className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold shadow-xs transition-colors cursor-pointer"
                             title="Aplica o tamanho base selecionado a todos os itens do documento de uma só vez"
                           >
-                            Aplicar {redatorTamanhoFonte} a Todos os Itens
+                            Aplicar {redatorTamanhoFonte} a Todos
                           </button>
                         </div>
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -14647,7 +15266,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             type="button"
                             onClick={restaurarTipografiaPadrao}
                             className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold cursor-pointer"
-                            title="Restaurar tamanhos oficiais padrão PMRC"
+                            title="Restaurar fontes e tamanhos oficiais padrão PMRC"
                           >
                             Oficial PMRC ★
                           </button>
@@ -14688,12 +15307,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                         {([
-                          { key: 'cabecalho', label: 'Cabeçalho (Timbre)', value: redatorTipografia.cabecalho },
-                          { key: 'metadados', label: 'Dados / Assunto', value: redatorTipografia.metadados },
-                          { key: 'vocativo', label: 'Vocativo', value: redatorTipografia.vocativo },
-                          { key: 'corpo', label: 'Corpo do Texto', value: parsePtNumber(redatorTamanhoFonte) },
-                          { key: 'fecho', label: 'Fecho Oficial', value: redatorTipografia.fecho },
-                          { key: 'assinatura', label: 'Assinatura', value: redatorTipografia.assinatura },
+                          { key: 'cabecalho', fontKey: 'fonteCabecalho', label: 'Cabeçalho (Timbre)', value: redatorTipografia.cabecalho, font: redatorTipografia.fonteCabecalho || 'Arial' },
+                          { key: 'metadados', fontKey: 'fonteMetadados', label: 'Dados / Assunto', value: redatorTipografia.metadados, font: redatorTipografia.fonteMetadados || 'Arial' },
+                          { key: 'vocativo', fontKey: 'fonteVocativo', label: 'Vocativo', value: redatorTipografia.vocativo, font: redatorTipografia.fonteVocativo || 'Arial' },
+                          { key: 'corpo', fontKey: null, label: 'Corpo do Texto', value: parsePtNumber(redatorTamanhoFonte), font: redatorFonte },
+                          { key: 'fecho', fontKey: 'fonteFecho', label: 'Fecho Oficial', value: redatorTipografia.fecho, font: redatorTipografia.fonteFecho || 'Arial' },
+                          { key: 'assinatura', fontKey: 'fonteAssinatura', label: 'Assinatura', value: redatorTipografia.assinatura, font: redatorTipografia.fonteAssinatura || 'Arial' },
                         ] as const).map(item => {
                           const isCorpo = item.key === 'corpo';
                           const minPt = isCorpo ? 9 : 8;
@@ -14706,14 +15325,34 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               handleAtualizarTipografia({ [item.key]: clamped } as Partial<DocumentTypographySizes>);
                             }
                           };
+                          const setFont = (nextFont: DocumentSectionFont) => {
+                            if (isCorpo) {
+                              setRedatorFonte(nextFont);
+                            } else if (item.fontKey) {
+                              handleAtualizarTipografia({ [item.fontKey]: nextFont } as Partial<DocumentTypographySizes>);
+                            }
+                          };
                           return (
                             <div
                               key={item.key}
-                              className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 flex flex-col gap-1"
+                              className="bg-white dark:bg-slate-900 p-2 rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 flex flex-col gap-1.5"
                             >
                               <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 truncate" title={item.label}>
                                 {item.label}
                               </span>
+                              <select
+                                value={item.font}
+                                onChange={e => setFont(e.target.value as DocumentSectionFont)}
+                                style={{ fontFamily: sectionFontToCss(item.font) }}
+                                className="w-full px-1.5 py-0.5 rounded bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-100 focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                                title={`Fonte de ${item.label}`}
+                              >
+                                {DOCUMENT_FONT_OPTIONS.map(f => (
+                                  <option key={f} value={f} style={{ fontFamily: sectionFontToCss(f) }}>
+                                    {f === 'Times New Roman' ? 'Times New Roman' : f}
+                                  </option>
+                                ))}
+                              </select>
                               <div className="flex items-center justify-between gap-1">
                                 <button
                                   type="button"
@@ -14749,7 +15388,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         })}
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {/* PAINEL DE PERSONALIZAÇÃO INDIVIDUAL DO PARÁGRAFO ATUAL (Recuos, Tabulações, Alinhamento, Entrelinhas) */}
                   {redatorModoAvancado && isPainelParagrafoAberto && (
@@ -15744,15 +16384,156 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     )}
                   </div>
                 </div>
+                  </RedatorSectionBlock>
+                </div>
+
+                {/* =========================================================
+                    BLOCO TEMÁTICO 03 — ASSESSORIA, FECHO E ASSINATURA
+                   ========================================================= */}
+                <div className={redatorLayoutMode === 'FOCUS' && redatorActiveBlock !== 'assinatura' ? 'hidden' : ''}>
+                  <RedatorSectionBlock
+                    id="redator-sec-assinatura"
+                    stepNumber="03"
+                    title="Assessoria, Fecho e Assinatura"
+                    summary={`${redatorSignatario || 'Sem signatário'}${redatorEmNomeDe ? ' · Em nome da chefia' : ''} · ${redatorModoAssinatura === 'INDIVIDUAL' ? 'Individual' : redatorModoAssinatura === 'DUPLA_REFERENDO' ? 'Dupla / Referendo' : 'Comissão / Colegiada'}`}
+                    isOpen={redatorLayoutMode === 'FOCUS' ? true : redatorOpenBlocks.assinatura}
+                    onToggle={() => toggleRedatorBlock('assinatura')}
+                    status={
+                      (redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO'
+                        ? Boolean(redatorSignatario.trim())
+                        : redatorMembrosComissao.some(m => Boolean(m.nome.trim())))
+                        ? 'complete'
+                        : 'attention'
+                    }
+                  >
+                {/* Seletor 1-Clique "Elaborando para:" (Assessoria / Secretárias do Prefeito e das Secretarias) */}
+                {currentUser && (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Briefcase className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                        <span className="font-semibold text-slate-800 dark:text-slate-100">
+                          Elaborando para:
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:inline">
+                          {redatorEmNomeDe ? `Em nome de ${redatorSignatario || 'chefia'}` : 'Assinatura própria (ou escolha uma chefia em 1 clique)'}
+                        </span>
+                      </div>
+
+                      <select
+                        value={redatorAutoridadeDelegadaId === 'PROPRIO' ? '' : redatorAutoridadeDelegadaId}
+                        onChange={e => {
+                          if (!e.target.value) {
+                            handleSelecionarAutoridadeRedator('PROPRIO');
+                          } else {
+                            handleSelecionarAutoridadeRedator(e.target.value);
+                          }
+                        }}
+                        className="px-2.5 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 max-w-[230px] cursor-pointer"
+                        title="Escolher qualquer chefia ou autoridade para redigir em nome dela"
+                      >
+                        <option value="">+ Escolher outra autoridade / chefe...</option>
+                        {autoridadesDelegacaoCatalogo.map(aut => (
+                          <option key={aut.id} value={aut.id}>
+                            {aut.vinculada ? '★ ' : ''}{aut.nome} — {aut.cargo}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Chips 1-Clique: Eu Mesmo + Autoridades Vinculadas */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelecionarAutoridadeRedator('PROPRIO')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                          !redatorEmNomeDe
+                            ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        Eu mesmo ({currentUser.nome.split(' ')[0]})
+                      </button>
+
+                      {autoridadesDelegacaoCatalogo
+                        .filter(a => a.vinculada || a.id === DELEGACAO_PREFEITO_ID)
+                        .slice(0, 6)
+                        .map(aut => {
+                          const isSelected = redatorEmNomeDe && redatorAutoridadeDelegadaId === aut.id;
+                          return (
+                            <button
+                              key={aut.id}
+                              type="button"
+                              onClick={() => handleSelecionarAutoridadeRedator(aut.id)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                                isSelected
+                                  ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-amber-50 dark:hover:bg-amber-950/30'
+                              }`}
+                              title={`Redigir em nome de ${aut.nome} (${aut.cargo}) — ${aut.secretaria}`}
+                            >
+                              <Briefcase className="w-3 h-3 opacity-75" />
+                              <span className="truncate max-w-[180px]">
+                                {aut.id === DELEGACAO_PREFEITO_ID ? 'Prefeito Municipal' : aut.nome.split(' ').slice(0, 2).join(' ')}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+
+                    {/* Detalhamento Elaborador x Signatário + Rodapé de Gabinete + Nota para Chefia */}
+                    {redatorEmNomeDe && (
+                      <div className="p-2.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/60 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300">
+                            <span>
+                              <strong className="text-slate-900 dark:text-slate-100">Elaborador:</strong>{' '}
+                              {currentUser.nome} (Mat. {currentUser.matricula})
+                            </span>
+                            <span className="text-slate-400">→</span>
+                            <span>
+                              <strong className="text-amber-800 dark:text-amber-300">Signatário:</strong>{' '}
+                              {redatorSignatario || 'Chefia'}
+                              {redatorCargo ? ` (${redatorCargo})` : ''}
+                            </span>
+                          </div>
+
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                            <input
+                              type="checkbox"
+                              checked={redatorExibirRodapeElaborador}
+                              onChange={e => setRedatorExibirRodapeElaborador(e.target.checked)}
+                              className="rounded text-blue-600 focus:ring-blue-500 w-3.5 h-3.5"
+                            />
+                            <span>Rodapé discreto ({formatIniciaisElaborador(currentUser.nome, currentUser.matricula)})</span>
+                          </label>
+                        </div>
+
+                        {(!redatorNumero || isMinutaPendenteOuDevolvida(editingSavedDoc)) && (
+                          <div className="flex items-center gap-2">
+                            <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <input
+                              type="text"
+                              value={redatorNotaAssessoria}
+                              onChange={e => setRedatorNotaAssessoria(e.target.value)}
+                              placeholder="Nota opcional para a chefia ao enviar minuta p/ conferência (ex.: Urgente, prazo vence sexta)..."
+                              className="flex-1 px-2.5 py-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* FECHO & ESTRUTURA DE ASSINATURAS (INDIVIDUAL OU COMISSÕES DE PAD / SINDICÂNCIA / TAC) */}
-                <div data-tip="assinaturas" className="space-y-3.5 p-3.5 bg-purple-50/40 dark:bg-purple-950/25 border border-purple-200/80 dark:border-purple-900/60 rounded-xl">
+                <div data-tip="assinaturas" className="space-y-3.5 pt-3.5 border-t border-slate-100 dark:border-slate-800">
                   {/* Seletor de Modo de Assinatura: Individual vs Colegiada */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-purple-200/60 dark:border-purple-900/40 pb-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
                     <div className="flex items-center gap-1.5">
-                      <Users className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                        {redatorModoAvancado ? 'Estrutura de Assinaturas:' : 'Assinatura & Órgão Emissor:'}
+                      <Users className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        {redatorModoAvancado ? 'Estrutura de Assinaturas' : 'Assinatura & Órgão Emissor'}
                       </span>
                       <HelpTooltip
                         tone="violet"
@@ -16459,6 +17240,649 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </div>
                   )}
                 </div>
+                  </RedatorSectionBlock>
+                </div>
+
+                {/* =========================================================
+                    BLOCO TEMÁTICO 04 — TIMBRADO, APARÊNCIA E INTEGRAÇÃO SEI-RJ
+                   ========================================================= */}
+                {redatorTipo !== 'EMAIL' && (
+                  <div className={redatorLayoutMode === 'FOCUS' && redatorActiveBlock !== 'estilo' ? 'hidden' : ''}>
+                    <RedatorSectionBlock
+                      id="redator-sec-estilo"
+                      stepNumber="04"
+                      title="Timbrado, Aparência e Integração SEI-RJ"
+                      summary={`${baseActiveDocumentStyle.nome} · ${redatorFonte} ${redatorTamanhoFonte} · Endereço: ${
+                        redatorPersonalizacao.localEndereco === 'CABECALHO'
+                          ? 'Cabeçalho'
+                          : redatorPersonalizacao.localEndereco === 'RODAPE'
+                            ? 'Rodapé'
+                            : redatorPersonalizacao.localEndereco === 'AMBOS'
+                              ? 'Cabeçalho e Rodapé'
+                              : 'Oculto'
+                      } · ${redatorModoSei ? 'SEI-RJ Ativo' : 'SEI-RJ Opcional'}`}
+                      isOpen={redatorLayoutMode === 'FOCUS' ? true : (redatorOpenBlocks.estilo || isEstiloEditorOpen)}
+                      onToggle={() => toggleRedatorBlock('estilo')}
+                      status="neutral"
+                    >
+                      {/* Parte A: Perfil Visual, Timbrado & Personalização Individual por Usuário */}
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-1 min-w-[230px]">
+                            <span
+                              className="w-3.5 h-3.5 rounded-full border border-slate-300 dark:border-slate-600 shrink-0"
+                              style={{ backgroundColor: activeDocumentStyle.corPrimaria }}
+                              title={`Cor institucional ativa: ${activeDocumentStyle.corPrimaria}`}
+                            />
+                            <Palette className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                              Modelo Visual:
+                            </span>
+                            <select
+                              value={baseActiveDocumentStyle.id}
+                              onChange={e => {
+                                const found = allDocumentStyles.find(s => s.id === e.target.value);
+                                if (found) aplicarPerfilEstiloDocumental(found);
+                              }}
+                              className="flex-1 min-w-[170px] px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-blue-500"
+                            >
+                              {userDocumentStyles.length > 0 && (
+                                <optgroup label={`★ Meus Modelos (${currentUser?.nome?.split(' ')[0] || 'Seu Usuário'})`}>
+                                  {userDocumentStyles.map(st => (
+                                    <option key={st.id} value={st.id}>👤 {st.nome}</option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              <optgroup label="Perfis Oficiais por Setor">
+                                {allDocumentStyles.filter(s => s.origem === 'NATIVO').map(st => (
+                                  <option key={st.id} value={st.id}>{st.nome}</option>
+                                ))}
+                              </optgroup>
+                              {customDocumentStyles.length > 0 && (
+                                <optgroup label="Estilos do Setor / Clonados">
+                                  {customDocumentStyles.map(st => (
+                                    <option key={st.id} value={st.id}>★ {st.nome}</option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </select>
+                            {baseActiveDocumentStyle.origem !== 'NATIVO' && (
+                              <button
+                                type="button"
+                                onClick={() => handleExcluirEstiloCustom(baseActiveDocumentStyle.id)}
+                                className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-md cursor-pointer"
+                                title={baseActiveDocumentStyle.escopo === 'USUARIO' ? 'Excluir este modelo pessoal' : 'Excluir este estilo personalizado'}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={abrirEditorEstiloAtual}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                                isEstiloEditorOpen
+                                  ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                              }`}
+                              title="Personalizar cabeçalho, posição do setor, endereço da secretaria, rodapé e campos da assinatura — com salvamento individual por servidor"
+                            >
+                              <Sliders className="w-3 h-3" />
+                              <span>{isEstiloEditorOpen ? 'Fechar Personalização' : 'Personalizar Timbrado & Assinatura'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setIsImportCatalogModalOpen(true)}
+                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                              title="Suba um PDF, DOCX ou ODT de qualquer setor para clonar automaticamente o layout, fonte, margens e cabeçalho"
+                            >
+                              <Upload className="w-3 h-3" />
+                              <span>Clonar PDF/DOCX</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {isEstiloEditorOpen && (
+                          <div className="p-3.5 bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/80 rounded-xl space-y-3.5">
+                            {/* Topo do Painel */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700/80">
+                              <div className="flex items-center gap-2">
+                                <Sliders className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+                                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                  Personalização Completa do Documento (Prévia em Tempo Real)
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {currentUser?.nome?.split(' ')[0] || 'Servidor'}{currentUser?.matricula ? ` · Mat. ${currentUser.matricula}` : ''} · {redatorFonte} {redatorTamanhoFonte}
+                              </span>
+                            </div>
+
+                            {/* SEÇÃO 1: CABEÇALHO, SETOR E ELEMENTOS VISÍVEIS */}
+                            <div className="space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                                  <Building2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                                  1. Cabeçalho, Posição do Setor e Elementos Visíveis
+                                </span>
+                                <span className="text-[10px] text-slate-500">Clique para exibir ou ocultar</span>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                    Layout do Timbrado:
+                                  </label>
+                                  <select
+                                    value={estiloEditCabecalho}
+                                    onChange={e => setEstiloEditCabecalho(e.target.value as CabecalhoLayoutEstilo)}
+                                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                                  >
+                                    <option value="LATERAL">Brasão à Esquerda (Padrão)</option>
+                                    <option value="CENTRALIZADO">Brasão Centralizado</option>
+                                    <option value="SOLENE_DUPLO">Solene Centralizado (Borda Dupla)</option>
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                    Posição do Setor no Cabeçalho:
+                                  </label>
+                                  <select
+                                    value={redatorPersonalizacao.posicaoSetorCabecalho}
+                                    onChange={e => updateRedatorPersonalizacao({ posicaoSetorCabecalho: e.target.value as PosicaoSetorCabecalho })}
+                                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium"
+                                  >
+                                    <option value="ABAIXO_SECRETARIA">Abaixo da Secretaria (Padrão)</option>
+                                    <option value="ACIMA_SECRETARIA">Acima da Secretaria (Destaque)</option>
+                                    <option value="OCULTO">Ocultar Setor no Cabeçalho</option>
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                    Estilo da Ementa (Atos Solenes):
+                                  </label>
+                                  <select
+                                    value={estiloEditEmenta}
+                                    onChange={e => setEstiloEditEmenta(e.target.value as EmentaEstiloVisual)}
+                                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                                  >
+                                    <option value="DIREITA_BORDA">Recuada à Direita c/ Borda</option>
+                                    <option value="DIREITA_SEM_BORDA">Recuada à Direita (Sem Borda)</option>
+                                    <option value="CAIXA_SOMBREADA">Caixa Institucional Sombreada</option>
+                                    <option value="SIMPLES">Ementa Corrida Simples</option>
+                                  </select>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                                <div className="sm:col-span-5">
+                                  <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                    Cor Institucional:
+                                  </label>
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="color"
+                                      value={estiloEditCor}
+                                      onChange={e => setEstiloEditCor(e.target.value)}
+                                      className="w-7 h-7 p-0.5 bg-white border border-slate-300 rounded cursor-pointer shrink-0"
+                                    />
+                                    {['#002b82', '#1e293b', '#312e81', '#0f766e', '#065f46', '#7f1d1d'].map(hex => (
+                                      <button
+                                        key={hex}
+                                        type="button"
+                                        onClick={() => setEstiloEditCor(hex)}
+                                        className={`w-5 h-5 rounded-full border cursor-pointer ${estiloEditCor === hex ? 'ring-2 ring-offset-1 ring-blue-500 border-white' : 'border-slate-300'}`}
+                                        style={{ backgroundColor: hex }}
+                                        title={hex}
+                                      />
+                                    ))}
+                                  </div>
+                                </div>
+                                <div className="sm:col-span-7">
+                                  <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                    Subtítulo / Órgão no Timbrado (opcional — substitui o nome da Secretaria):
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={estiloEditSubtitulo}
+                                    onChange={e => setEstiloEditSubtitulo(e.target.value)}
+                                    placeholder="Deixe vazio para usar a Secretaria atual ou digite ex: GABINETE DO PREFEITO"
+                                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                {(
+                                  [
+                                    { key: 'mostrarBrasao', label: 'Brasão Oficial', tip: 'Desative ao imprimir em papel pré-timbrado da gráfica' },
+                                    { key: 'mostrarEstado', label: 'Estado do RJ', tip: 'Exibir linha "ESTADO DO RIO DE JANEIRO"' },
+                                    { key: 'mostrarPrefeituraCabecalho', label: 'Prefeitura no Cabeçalho', tip: 'Exibir linha "PREFEITURA MUNICIPAL DE RIO CLARO"' },
+                                    { key: 'mostrarSecretariaCabecalho', label: 'Secretaria / Órgão', tip: 'Exibir nome da Secretaria ou Órgão no cabeçalho' },
+                                    { key: 'mostrarBordaCabecalho', label: 'Linha Divisória', tip: 'Exibir linha horizontal abaixo do cabeçalho' },
+                                    { key: 'mostrarPrefeituraDestinatario', label: 'Prefeitura no Destinatário', tip: 'Desative em Ofícios para órgãos externos (MP, Câmara, empresas)' },
+                                  ] as const
+                                ).map(opt => {
+                                  const ativo = redatorPersonalizacao[opt.key];
+                                  return (
+                                    <button
+                                      key={opt.key}
+                                      type="button"
+                                      title={opt.tip}
+                                      onClick={() => updateRedatorPersonalizacao({ [opt.key]: !ativo })}
+                                      className={`px-2 py-1 rounded-md text-[11px] font-medium border flex items-center gap-1 cursor-pointer transition-colors ${
+                                        ativo
+                                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                                          : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700 line-through hover:border-slate-400'
+                                      }`}
+                                    >
+                                      {ativo && <Check className="w-3 h-3 shrink-0" />}
+                                      <span>{opt.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* SEÇÃO 2: ENDEREÇO DA SECRETARIA, CNPJ, CONTATO E RODAPÉ */}
+                            <div className="pt-3 border-t border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                                  <MapPin className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                                  2. Endereço da Secretaria, CNPJ, Contato e Rodapé
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <span className="text-[10px] font-medium text-slate-500 mr-1">Exibir endereço:</span>
+                                  {(
+                                    [
+                                      { val: 'CABECALHO', label: 'Cabeçalho' },
+                                      { val: 'RODAPE', label: 'Rodapé' },
+                                      { val: 'AMBOS', label: 'Ambos' },
+                                      { val: 'OCULTO', label: 'Ocultar' },
+                                    ] as Array<{ val: LocalEnderecoDocumento; label: string }>
+                                  ).map(item => (
+                                    <button
+                                      key={item.val}
+                                      type="button"
+                                      onClick={() => updateRedatorPersonalizacao({ localEndereco: item.val })}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border cursor-pointer transition-colors ${
+                                        redatorPersonalizacao.localEndereco === item.val
+                                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {item.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              {redatorPersonalizacao.localEndereco !== 'OCULTO' && (
+                                <div className="space-y-1.5">
+                                  <div className="flex flex-wrap items-center gap-3">
+                                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                                      <input
+                                        type="checkbox"
+                                        checked={redatorPersonalizacao.usarEnderecoCustom}
+                                        onChange={e => updateRedatorPersonalizacao({ usarEnderecoCustom: e.target.checked })}
+                                        className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500"
+                                      />
+                                      <span>Usar endereço próprio desta Secretaria / Setor</span>
+                                    </label>
+
+                                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                                      <input
+                                        type="checkbox"
+                                        checked={redatorPersonalizacao.mostrarCnpj}
+                                        onChange={e => updateRedatorPersonalizacao({ mostrarCnpj: e.target.checked })}
+                                        className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500"
+                                      />
+                                      <span>Exibir CNPJ (29.051.216/0001-68)</span>
+                                    </label>
+                                  </div>
+
+                                  {redatorPersonalizacao.usarEnderecoCustom ? (
+                                    <input
+                                      type="text"
+                                      value={redatorPersonalizacao.enderecoCustom}
+                                      onChange={e => updateRedatorPersonalizacao({ enderecoCustom: e.target.value })}
+                                      placeholder={`Ex: Rua da Secretaria, nº 120, Centro — Rio Claro/RJ • CEP 27460-000 (padrão sede: ${ENDERECO_SEDE_PMRC})`}
+                                      className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-blue-500"
+                                    />
+                                  ) : (
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      Usando endereço da Sede da Prefeitura: <strong>{ENDERECO_SEDE_PMRC}</strong>
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end pt-1">
+                                <div className="sm:col-span-5">
+                                  <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                    Contato Institucional (Telefone / E-mail — opcional):
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={redatorPersonalizacao.contatoInstitucional}
+                                    onChange={e => updateRedatorPersonalizacao({ contatoInstitucional: e.target.value })}
+                                    placeholder="Ex: Tel.: (24) 3332-1292 • saude@rioclaro.rj.gov.br"
+                                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                                  />
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                    Posição do Contato:
+                                  </label>
+                                  <select
+                                    value={redatorPersonalizacao.localContato}
+                                    onChange={e => updateRedatorPersonalizacao({ localContato: e.target.value as LocalEnderecoDocumento })}
+                                    className="w-full px-2 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                                  >
+                                    <option value="RODAPE">No Rodapé</option>
+                                    <option value="CABECALHO">No Cabeçalho</option>
+                                    <option value="AMBOS">Em Ambos</option>
+                                    <option value="OCULTO">Ocultar Contato</option>
+                                  </select>
+                                </div>
+                                <div className="sm:col-span-4">
+                                  <div className="flex items-center justify-between mb-0.5">
+                                    <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                      Texto extra do Rodapé:
+                                    </label>
+                                    <label className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={redatorPersonalizacao.mostrarRodape}
+                                        onChange={e => updateRedatorPersonalizacao({ mostrarRodape: e.target.checked })}
+                                        className="w-3 h-3 rounded text-blue-600"
+                                      />
+                                      <span>Exibir Rodapé</span>
+                                    </label>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={estiloEditRodape}
+                                    onChange={e => setEstiloEditRodape(e.target.value)}
+                                    disabled={!redatorPersonalizacao.mostrarRodape}
+                                    placeholder="Ex: Horário de atendimento: 8h às 17h"
+                                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs disabled:opacity-50"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* SEÇÃO 3: CAMPOS E ALINHAMENTO DA ASSINATURA */}
+                            <div className="pt-3 border-t border-slate-200 dark:border-slate-700/80 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                                  <FilePen className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                                  3. Campos Exibidos e Alinhamento da Assinatura
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <span className="text-[10px] font-medium text-slate-500 mr-1">Alinhamento:</span>
+                                  {(
+                                    [
+                                      { val: 'LEFT', label: 'Esquerda', Icon: AlignLeft },
+                                      { val: 'CENTER', label: 'Centro', Icon: AlignCenter },
+                                      { val: 'RIGHT', label: 'Direita', Icon: AlignRight },
+                                    ] as Array<{ val: AlinhamentoAssinaturaDoc; label: string; Icon: React.ComponentType<{ className?: string }> }>
+                                  ).map(({ val, label, Icon }) => (
+                                    <button
+                                      key={val}
+                                      type="button"
+                                      onClick={() => updateRedatorPersonalizacao({ assinaturaAlinhamento: val })}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border flex items-center gap-1 cursor-pointer transition-colors ${
+                                        redatorPersonalizacao.assinaturaAlinhamento === val
+                                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      <Icon className="w-2.5 h-2.5" />
+                                      <span>{label}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5">
+                                {(
+                                  [
+                                    { key: 'assinaturaMostrarLinha', label: 'Linha de Assinatura' },
+                                    { key: 'assinaturaMostrarCargo', label: 'Cargo / Função' },
+                                    { key: 'assinaturaMostrarMatricula', label: 'Matrícula nº' },
+                                    { key: 'assinaturaMostrarSetor', label: 'Setor / Departamento' },
+                                    { key: 'assinaturaMostrarSecretaria', label: 'Secretaria / Órgão' },
+                                    { key: 'assinaturaMostrarPrefeitura', label: 'Prefeitura Municipal' },
+                                  ] as const
+                                ).map(opt => {
+                                  const ativo = redatorPersonalizacao[opt.key];
+                                  return (
+                                    <button
+                                      key={opt.key}
+                                      type="button"
+                                      onClick={() => updateRedatorPersonalizacao({ [opt.key]: !ativo })}
+                                      className={`px-2 py-1 rounded-md text-[11px] font-medium border flex items-center gap-1 cursor-pointer transition-colors ${
+                                        ativo
+                                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                                          : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700 line-through hover:border-slate-400'
+                                      }`}
+                                    >
+                                      {ativo && <Check className="w-3 h-3 shrink-0" />}
+                                      <span>{opt.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* SEÇÃO 4: SALVAMENTO INDIVIDUAL POR USUÁRIO OU COMPARTILHADO DO SETOR */}
+                            <div className="pt-3 border-t border-slate-200 dark:border-slate-700/80 space-y-2">
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                                <div className="sm:col-span-5">
+                                  <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                    Nome do Modelo (para salvar na sua lista ou do setor):
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={estiloEditNome}
+                                    onChange={e => setEstiloEditNome(e.target.value)}
+                                    placeholder="Ex: Meu Timbrado Saúde (Endereço Anexo)"
+                                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                                  />
+                                </div>
+                                <div className="sm:col-span-7 flex flex-wrap justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={handleRestaurarPadraoPersonalizacao}
+                                    className="px-2.5 py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg flex items-center gap-1 cursor-pointer"
+                                    title="Restaurar cabeçalho, endereço e assinatura para o padrão oficial da Prefeitura"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Padrão PMRC</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleSalvarMeuPadraoUsuario}
+                                    className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                                    title="Salva esta configuração como padrão automático exclusivo do seu usuário (carrega sozinho ao logar)"
+                                  >
+                                    <Star className="w-3 h-3" />
+                                    <span>Salvar Meu Padrão</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleSalvarModeloPessoalUsuario}
+                                    className="px-2.5 py-1.5 bg-slate-900 dark:bg-slate-100 hover:opacity-90 text-white dark:text-slate-900 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                                    title="Salva este modelo com nome na lista exclusiva do seu usuário"
+                                  >
+                                    <Save className="w-3 h-3" />
+                                    <span>Salvar Modelo Pessoal</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleSalvarEstiloPersonalizadoAtual}
+                                    className="px-2.5 py-1.5 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                                    title="Disponibiliza este estilo para todos os servidores deste computador/setor"
+                                  >
+                                    <Building2 className="w-3 h-3" />
+                                    <span>Salvar p/ Setor</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Parte B: Integração SEI-RJ (Modo Minuta Pré-SEI + Nº Processo SEI-RJ) */}
+                      {(() => {
+                        const seiMap = getSeiDocumentMapping(redatorTipo);
+                        const seiValido = isValidProcessoSei(redatorProcessoSei);
+                        return (
+                          <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                                <input
+                                  id="chk-redator-modo-sei"
+                                  type="checkbox"
+                                  checked={redatorModoSei}
+                                  onChange={e => toggleRedatorModoSei(e.target.checked)}
+                                  className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                />
+                                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                                  <Globe className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                                  <span>Modo SEI-RJ (Minuta p/ SEI — Rio Claro)</span>
+                                </span>
+                              </label>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {seiApiStatus?.apiConfigurada ? 'Fase 2 · API SEI Conectada' : 'Fase 1 · HTML Limpo SEI-RJ'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={handleCopiarParaSei}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-opacity"
+                                  title="Copia HTML limpo pronto para Ctrl+V no Editor Interno do SEI-RJ"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copiar p/ SEI-RJ</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                              <div>
+                                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
+                                  <span>Nº Processo SEI-RJ (Opcional):</span>
+                                  {redatorProcessoSei.trim() && (
+                                    <span
+                                      className={`text-[10px] font-semibold ${
+                                        seiValido
+                                          ? 'text-emerald-600 dark:text-emerald-400'
+                                          : 'text-amber-600 dark:text-amber-400'
+                                      }`}
+                                    >
+                                      {seiValido ? '✓ Padrão SEI-RJ válido' : 'Formato: SEI-000000/000000/2026'}
+                                    </span>
+                                  )}
+                                </label>
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={redatorProcessoSei}
+                                    onChange={e => setRedatorProcessoSei(e.target.value.toUpperCase())}
+                                    onBlur={e => {
+                                      if (e.target.value.trim()) {
+                                        setRedatorProcessoSei(formatProcessoSeiInput(e.target.value));
+                                      }
+                                    }}
+                                    placeholder="SEI-150001/000123/2026"
+                                    className={`flex-1 px-3 py-1.5 bg-white dark:bg-slate-800 border rounded-lg text-xs font-mono focus:outline-none focus:ring-2 ${
+                                      redatorProcessoSei.trim() && seiValido
+                                        ? 'border-emerald-400 dark:border-emerald-700 focus:ring-emerald-500'
+                                        : 'border-slate-300 dark:border-slate-700 focus:ring-blue-500'
+                                    }`}
+                                  />
+                                  {redatorProcessoSei.trim() && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(redatorProcessoSei.trim());
+                                        showToast(`Processo ${redatorProcessoSei.trim()} copiado!`);
+                                      }}
+                                      className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs cursor-pointer"
+                                      title="Copiar número do processo SEI-RJ"
+                                    >
+                                      <Copy className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 text-[11px] leading-snug">
+                                <div className="flex items-center justify-between gap-2 mb-0.5">
+                                  <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                    Série SEI-RJ: {seiMap.serieSei}
+                                  </span>
+                                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                    {seiMap.modoRecomendado === 'INTERNO' ? 'Documento Interno' : 'Documento Externo (PDF)'}
+                                  </span>
+                                </div>
+                                <p className="text-slate-600 dark:text-slate-400">{seiMap.orientacao}</p>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </RedatorSectionBlock>
+                  </div>
+                )}
+
+                {/* Navegação Passo a Passo (quando em Modo "Por Etapa") */}
+                {redatorLayoutMode === 'FOCUS' && (() => {
+                  const orderedBlocks: RedatorBlockId[] =
+                    redatorTipo === 'EMAIL'
+                      ? ['identificacao', 'redacao', 'assinatura']
+                      : ['identificacao', 'redacao', 'assinatura', 'estilo'];
+                  const blockLabels: Record<RedatorBlockId, string> = {
+                    identificacao: '01. Identificação',
+                    redacao: '02. Redação Oficial',
+                    assinatura: '03. Assinatura e Fecho',
+                    estilo: '04. Timbrado e SEI',
+                  };
+                  const idxAtual = Math.max(0, orderedBlocks.indexOf(redatorActiveBlock));
+                  const prevBlock = idxAtual > 0 ? orderedBlocks[idxAtual - 1] : null;
+                  const nextBlock = idxAtual < orderedBlocks.length - 1 ? orderedBlocks[idxAtual + 1] : null;
+                  return (
+                    <div className="flex items-center justify-between pt-1">
+                      {prevBlock ? (
+                        <button
+                          type="button"
+                          onClick={() => handleJumpToRedatorBlock(prevBlock)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          <span>Anterior: {blockLabels[prevBlock]}</span>
+                        </button>
+                      ) : <span />}
+                      {nextBlock && (
+                        <button
+                          type="button"
+                          onClick={() => handleJumpToRedatorBlock(nextBlock)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>Próximo: {blockLabels[nextBlock]}</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Datalists nativos para auto-completar ultra-rápido */}
                 <datalist id="react-datalist-destinatarios">
@@ -16516,167 +17940,105 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
               {/* Column 2: Prévia Timbrada em Tempo Real (Col 5) - Fixa ao Rolar */}
               {!isFloatingPreview && (
-                <div className="lg:col-span-5 flex flex-col space-y-3 lg:sticky lg:top-0 lg:self-start lg:max-h-[calc(95vh-130px)]">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold uppercase text-slate-500 dark:text-slate-400 tracking-wider flex items-center gap-1.5">
-                      <Eye className="w-3.5 h-3.5 text-blue-500" />
-                      <span>Visualização Timbrada (Padrão Rio Claro – RJ)</span>
-                    </h4>
-                    <div className="flex items-center gap-1.5">
+                <div className="lg:col-span-5 flex flex-col space-y-2.5 lg:sticky lg:top-0 lg:self-start lg:max-h-[calc(95vh-165px)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                        <Eye className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                        <span className="truncate">Prévia do Documento</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                        A4 · ~{redatorEstimatedPages} pág. · {redatorFonte} {redatorTamanhoFonte}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Controle de Zoom da Prévia A4 */}
+                      <div className="inline-flex items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-0.5 text-[11px] font-medium tabular-nums">
+                        {([85, 100, 115] as const).map(z => (
+                          <button
+                            key={z}
+                            type="button"
+                            onClick={() => setRedatorPreviewZoom(z)}
+                            className={`px-1.5 py-0.5 rounded-md transition-colors cursor-pointer ${
+                              redatorPreviewZoom === z
+                                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                            title={`Zoom da prévia em ${z}%`}
+                          >
+                            {z}%
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setIsRedatorLetterheadOpen(true)}
+                        className="p-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
+                        title="Abrir tela de visualização completa e impressão"
+                        aria-label="Visualizar e imprimir"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                      </button>
+
                       <button
                         type="button"
                         onClick={toggleFloatingPreview}
-                        className="px-2.5 py-1 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900 text-blue-700 dark:text-blue-300 border border-blue-300 dark:border-blue-800 rounded-md text-[11px] font-semibold flex items-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer"
+                        className="px-2 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         title="Tornar a visualização flutuante para acompanhar a tela durante a digitação"
                       >
                         <ExternalLink className="w-3 h-3" />
-                        <span>Tornar Flutuante</span>
+                        <span>Flutuante</span>
                       </button>
                     </div>
                   </div>
 
-                  {renderPreviaDocumento(false)}
+                  {/* Conferência Pré-Emissão (Checklist em Tempo Real) */}
+                  <RedatorReadinessStrip
+                    items={redatorReadinessItems}
+                    onJumpToBlock={handleJumpToRedatorBlock}
+                  />
+
+                  <div
+                    className="flex-1 min-h-0 flex flex-col overflow-auto"
+                    style={redatorPreviewZoom !== 100 ? { zoom: redatorPreviewZoom / 100 } : undefined}
+                  >
+                    {renderPreviaDocumento(false)}
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Footer Actions */}
-            <div className="sgep-themed-subtle p-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
-              <span className="text-xs text-slate-500 hidden md:inline">
-                A numeração é controlada pelo LockService do Apps Script para evitar duplicidade entre secretarias.
-              </span>
-
-              <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+            {/* Footer Actions — Agrupado e Limpo */}
+            <div className="sgep-themed-subtle px-4 sm:px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 flex-shrink-0">
+              <div className="flex items-center gap-2.5 text-xs min-w-0">
                 <button
                   type="button"
                   onClick={() => setIsRedatorModalOpen(false)}
-                  className="px-3.5 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-medium cursor-pointer"
+                  className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap"
                 >
                   Fechar
                 </button>
+                <span className="hidden lg:inline text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                  {redatorPendingChecksCount === 0
+                    ? 'Pronto para emissão · Controle LockService sem duplicidade'
+                    : `${redatorPendingChecksCount} pendência(s) na conferência pré-emissão`}
+                </span>
+              </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const textoLimpoSemDiretivas = stripParagraphDirectives(redatorTexto);
-                    if (redatorTipo === 'EMAIL') {
-                      const vocativoEmail = redatorVocativo.trim() ? `${redatorVocativo.trim()}\n\n` : '';
-                      const matEmailLinha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
-                      const emailCompleto = `De: ${redatorSignatario} (${redatorSecretaria})\nPara: ${destinatarioCombinadoTexto || redatorDestinatario}\n${redatorEmailCc ? `Cc: ${redatorEmailCc}\n` : ''}Assunto: [PMRC] ${redatorAssunto}\nData: ${redatorData}\n\n${vocativoEmail}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}${matEmailLinha}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`;
-                      navigator.clipboard.writeText(emailCompleto);
-                      showToast('E-mail institucional completo copiado para a área de transferência!');
-                    } else {
-                      const defAtual = getDocumentTypeDefinition(redatorTipo);
-                      const mat1Linha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
-                      const mat2Linha = redatorSegundaMatricula.trim() ? `\nMatrícula nº ${redatorSegundaMatricula.trim()}` : '';
-                      const assinaturaTxt = redatorModoAssinatura === 'DUPLA_REFERENDO'
-                        ? `${redatorSignatario}\n${redatorCargo}${mat1Linha}\n${redatorSecretaria}\n\n${redatorSegundoSignatario}\n${redatorSegundoCargo}${mat2Linha}\n${redatorSegundaSecretaria || redatorSecretaria}`
-                        : redatorModoAssinatura === 'INDIVIDUAL'
-                          ? `${redatorSignatario}\n${redatorCargo}${mat1Linha}\n${redatorSecretaria}`
-                          : redatorMembrosComissao.map(m => `${m.nome}\n${m.funcao}${m.matricula?.trim() ? ` (Matrícula nº ${m.matricula.trim()})` : ''}`).join('\n\n');
-                      const destTextoCopiar = destinatarioCombinadoTexto || redatorDestinatario;
-                      let textoFormatado = '';
-                      if (defAtual.layout === 'SOLENE') {
-                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n\n${redatorAssunto ? `EMENTA: ${redatorAssunto}\n\n` : ''}${textoLimpoSemDiretivas}\n\n${redatorFecho || defAtual.defaultFecho}\n${redatorData}\n\n${assinaturaTxt}`;
-                      } else if (defAtual.layout === 'JUDICIAL') {
-                        textoFormatado = `${textoLimpoSemDiretivas}\n\n${redatorFecho || 'Termos em que, pede e espera deferimento.'}\n${redatorData}\n\n${assinaturaTxt}`;
-                      } else if (defAtual.layout === 'JURIDICO' || defAtual.layout === 'NOTIFICACAO') {
-                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n${destTextoCopiar ? `Interessado/Destinatário: ${destTextoCopiar}\n` : ''}${redatorReferenciaDoc ? `Processo/Ref.: ${redatorReferenciaDoc}\n` : ''}Assunto: ${redatorAssunto}\n\n${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
-                      } else {
-                        const vocativoDoc = redatorVocativo.trim() ? `${redatorVocativo.trim()}\n\n` : '';
-                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n\nÓrgão Expedidor: ${redatorSecretaria}\n${listaDestinatariosAtivos.length > 1 ? `Destinatários (${listaDestinatariosAtivos.length}): ${destTextoCopiar}` : `Destinatário: ${destTextoCopiar}`}\nAssunto: ${redatorAssunto}\n\n${vocativoDoc}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
-                      }
-                      navigator.clipboard.writeText(textoFormatado);
-                      showToast(`Texto de ${defAtual.label} copiado para a área de transferência!`);
-                    }
-                  }}
-                  className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold flex items-center space-x-1.5 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>{redatorTipo === 'EMAIL' ? 'Copiar E-mail' : 'Copiar Texto'}</span>
-                </button>
-
-                {redatorTipo !== 'EMAIL' && (
-                  <button
-                    type="button"
-                    id="btn-redator-copiar-sei"
-                    onClick={handleCopiarParaSei}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer transition-colors ${
-                      redatorModoSei
-                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
-                        : 'bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700'
-                    }`}
-                    title="Copia HTML limpo do corpo do documento (sem brasão nem assinatura duplicada) pronto para Ctrl+V no Editor Interno do SEI-RJ"
-                  >
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>Copiar p/ SEI-RJ</span>
-                  </button>
-                )}
-
-                {redatorTipo !== 'EMAIL' && seiApiStatus?.apiConfigurada && (
-                  <button
-                    type="button"
-                    disabled={isSendingToSei}
-                    onClick={handleEnviarDiretoSei}
-                    className="px-3.5 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-60 cursor-pointer"
-                    title="Envia a minuta diretamente para o processo informado via WebService SEI-RJ (Fase 2)"
-                  >
-                    {isSendingToSei ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>Enviando ao SEI...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Send className="w-3.5 h-3.5" />
-                        <span>Enviar ao SEI-RJ (API)</span>
-                      </>
-                    )}
-                  </button>
-                )}
-
-                {redatorTipo === 'EMAIL' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const subject = encodeURIComponent(`[PMRC] ${redatorAssunto || 'Comunicação Oficial'}`);
-                      const textoMailtoLimpo = stripParagraphDirectives(redatorTexto);
-                      const vocativoMailto = redatorVocativo.trim() && !textoMailtoLimpo.trim().toLowerCase().startsWith(redatorVocativo.trim().toLowerCase())
-                        ? `${redatorVocativo.trim()}\n\n`
-                        : '';
-                      const matMailtoLinha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
-                      const body = encodeURIComponent(`${vocativoMailto}${textoMailtoLimpo}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}${matMailtoLinha}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`);
-                      const ccParam = redatorEmailCc ? `&cc=${encodeURIComponent(redatorEmailCc)}` : '';
-                      window.location.href = `mailto:${encodeURIComponent(destinatarioCombinadoTexto || redatorDestinatario)}?subject=${subject}&body=${body}${ccParam}`;
-                    }}
-                    className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer"
-                    title="Abre o cliente padrão de e-mail (Outlook, Thunderbird, Gmail)"
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>Abrir no E-mail (mailto)</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleBaixarTxtRedator}
-                  className="px-3.5 py-2 bg-slate-700 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer"
-                  title="Baixar arquivo leve em Texto Simples (.txt)"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Salvar Texto (.txt)</span>
-                </button>
-
+              <div className="flex flex-wrap items-center justify-end gap-1.5 ml-auto">
+                {/* Ações Rápidas de Exportação (Visuais serenos, sem competição com a ação principal) */}
                 <button
                   id="btn-redator-word"
                   data-tip="word"
                   type="button"
                   onClick={handleBaixarDocxRedator}
-                  className="px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer"
+                  className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   title="Exportar documento oficial para Microsoft Word (.doc) com Brasão Municipal"
                 >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Salvar no Word (.doc)</span>
+                  <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>Word (.doc)</span>
                 </button>
 
                 <button
@@ -16685,18 +18047,18 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   type="button"
                   disabled={isSavingPdf}
                   onClick={handleBaixarPdfRedator}
-                  className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-sm active:scale-95 disabled:opacity-60 cursor-pointer"
+                  className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium flex items-center gap-1.5 disabled:opacity-60 cursor-pointer whitespace-nowrap"
                   title="Gerar e baixar documento em PDF A4 timbrado oficial (pronto para Documento Externo SEI-RJ)"
                 >
                   {isSavingPdf ? (
                     <>
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-rose-600" />
                       <span>Gerando PDF...</span>
                     </>
                   ) : (
                     <>
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{redatorModoSei ? 'PDF p/ Doc. Externo SEI' : 'Salvar em PDF'}</span>
+                      <Download className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                      <span>{redatorModoSei ? 'PDF p/ SEI' : 'PDF'}</span>
                     </>
                   )}
                 </button>
@@ -16704,11 +18066,152 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 <button
                   type="button"
                   onClick={() => setIsRedatorLetterheadOpen(true)}
-                  className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer"
+                  className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  title="Visualizar em folha timbrada A4 e imprimir"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>{redatorTipo === 'EMAIL' ? 'Visualizar / Imprimir' : 'Visualizar Timbrado / Imprimir'}</span>
+                  <Printer className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
+                  <span className="hidden sm:inline">Imprimir</span>
                 </button>
+
+                {redatorTipo !== 'EMAIL' && (
+                  <button
+                    type="button"
+                    id="btn-redator-copiar-sei"
+                    onClick={handleCopiarParaSei}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                      redatorModoSei
+                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                        : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
+                    }`}
+                    title="Copia HTML limpo do corpo do documento (sem brasão nem assinatura duplicada) pronto para Ctrl+V no Editor Interno do SEI-RJ"
+                  >
+                    <Globe className={`w-3.5 h-3.5 ${redatorModoSei ? 'text-white' : 'text-indigo-600 dark:text-indigo-400'}`} />
+                    <span>Copiar p/ SEI</span>
+                  </button>
+                )}
+
+                {/* Menu Agrupado "Mais Opções" (Copiar Texto, .txt, E-mail mailto, API SEI-RJ) */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsRedatorMoreExportOpen(prev => !prev)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap ${
+                      isRedatorMoreExportOpen
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                        : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    }`}
+                    title="Mais opções de cópia, exportação e envio"
+                  >
+                    <MoreHorizontal className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Mais</span>
+                  </button>
+
+                  {isRedatorMoreExportOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-30"
+                        onClick={() => setIsRedatorMoreExportOpen(false)}
+                      />
+                      <div className="absolute right-0 bottom-full mb-2 w-56 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 z-40 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsRedatorMoreExportOpen(false);
+                            const textoLimpoSemDiretivas = stripParagraphDirectives(redatorTexto);
+                            if (redatorTipo === 'EMAIL') {
+                              const vocativoEmail = redatorVocativo.trim() ? `${redatorVocativo.trim()}\n\n` : '';
+                              const matEmailLinha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
+                              const emailCompleto = `De: ${redatorSignatario} (${redatorSecretaria})\nPara: ${destinatarioCombinadoTexto || redatorDestinatario}\n${redatorEmailCc ? `Cc: ${redatorEmailCc}\n` : ''}Assunto: [PMRC] ${redatorAssunto}\nData: ${redatorData}\n\n${vocativoEmail}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}${matEmailLinha}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`;
+                              navigator.clipboard.writeText(emailCompleto);
+                              showToast('E-mail institucional completo copiado para a área de transferência!');
+                            } else {
+                              const defAtual = getDocumentTypeDefinition(redatorTipo);
+                              const mat1Linha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
+                              const mat2Linha = redatorSegundaMatricula.trim() ? `\nMatrícula nº ${redatorSegundaMatricula.trim()}` : '';
+                              const assinaturaTxt = redatorModoAssinatura === 'DUPLA_REFERENDO'
+                                ? `${redatorSignatario}\n${redatorCargo}${mat1Linha}\n${redatorSecretaria}\n\n${redatorSegundoSignatario}\n${redatorSegundoCargo}${mat2Linha}\n${redatorSegundaSecretaria || redatorSecretaria}`
+                                : redatorModoAssinatura === 'INDIVIDUAL'
+                                  ? `${redatorSignatario}\n${redatorCargo}${mat1Linha}\n${redatorSecretaria}`
+                                  : redatorMembrosComissao.map(m => `${m.nome}\n${m.funcao}${m.matricula?.trim() ? ` (Matrícula nº ${m.matricula.trim()})` : ''}`).join('\n\n');
+                              const destTextoCopiar = destinatarioCombinadoTexto || redatorDestinatario;
+                              let textoFormatado = '';
+                              if (defAtual.layout === 'SOLENE') {
+                                textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n\n${redatorAssunto ? `EMENTA: ${redatorAssunto}\n\n` : ''}${textoLimpoSemDiretivas}\n\n${redatorFecho || defAtual.defaultFecho}\n${redatorData}\n\n${assinaturaTxt}`;
+                              } else if (defAtual.layout === 'JUDICIAL') {
+                                textoFormatado = `${textoLimpoSemDiretivas}\n\n${redatorFecho || 'Termos em que, pede e espera deferimento.'}\n${redatorData}\n\n${assinaturaTxt}`;
+                              } else if (defAtual.layout === 'JURIDICO' || defAtual.layout === 'NOTIFICACAO') {
+                                textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n${destTextoCopiar ? `Interessado/Destinatário: ${destTextoCopiar}\n` : ''}${redatorReferenciaDoc ? `Processo/Ref.: ${redatorReferenciaDoc}\n` : ''}Assunto: ${redatorAssunto}\n\n${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
+                              } else {
+                                const vocativoDoc = redatorVocativo.trim() ? `${redatorVocativo.trim()}\n\n` : '';
+                                textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n\nÓrgão Expedidor: ${redatorSecretaria}\n${listaDestinatariosAtivos.length > 1 ? `Destinatários (${listaDestinatariosAtivos.length}): ${destTextoCopiar}` : `Destinatário: ${destTextoCopiar}`}\nAssunto: ${redatorAssunto}\n\n${vocativoDoc}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
+                              }
+                              navigator.clipboard.writeText(textoFormatado);
+                              showToast(`Texto de ${defAtual.label} copiado para a área de transferência!`);
+                            }
+                          }}
+                          className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5 text-slate-500" />
+                          <span>{redatorTipo === 'EMAIL' ? 'Copiar E-mail completo' : 'Copiar Texto completo'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsRedatorMoreExportOpen(false);
+                            handleBaixarTxtRedator();
+                          }}
+                          className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-slate-500" />
+                          <span>Salvar Texto Simples (.txt)</span>
+                        </button>
+
+                        {redatorTipo === 'EMAIL' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsRedatorMoreExportOpen(false);
+                              const subject = encodeURIComponent(`[PMRC] ${redatorAssunto || 'Comunicação Oficial'}`);
+                              const textoMailtoLimpo = stripParagraphDirectives(redatorTexto);
+                              const vocativoMailto = redatorVocativo.trim() && !textoMailtoLimpo.trim().toLowerCase().startsWith(redatorVocativo.trim().toLowerCase())
+                                ? `${redatorVocativo.trim()}\n\n`
+                                : '';
+                              const matMailtoLinha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
+                              const body = encodeURIComponent(`${vocativoMailto}${textoMailtoLimpo}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}${matMailtoLinha}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`);
+                              const ccParam = redatorEmailCc ? `&cc=${encodeURIComponent(redatorEmailCc)}` : '';
+                              window.location.href = `mailto:${encodeURIComponent(destinatarioCombinadoTexto || redatorDestinatario)}?subject=${subject}&body=${body}${ccParam}`;
+                            }}
+                            className="w-full px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Mail className="w-3.5 h-3.5 text-slate-500" />
+                            <span>Abrir no cliente de E-mail</span>
+                          </button>
+                        )}
+
+                        {redatorTipo !== 'EMAIL' && seiApiStatus?.apiConfigurada && (
+                          <button
+                            type="button"
+                            disabled={isSendingToSei}
+                            onClick={() => {
+                              setIsRedatorMoreExportOpen(false);
+                              handleEnviarDiretoSei();
+                            }}
+                            className="w-full px-3 py-2 text-left text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 flex items-center gap-2 cursor-pointer disabled:opacity-50 font-medium"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>{isSendingToSei ? 'Enviando ao SEI...' : 'Enviar ao SEI-RJ (API)'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Separador visual entre Exportar e Ação Principal */}
+                {!redatorModoSei && (
+                  <span className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 hidden sm:inline-block" />
+                )}
 
                 {!redatorModoSei && (
                   editingSavedDoc && redatorNumero && !isMinutaPendenteOuDevolvida(editingSavedDoc) && isUsuarioCriadorDocumento(currentUser, editingSavedDoc) ? (
@@ -16716,19 +18219,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       type="button"
                       disabled={isSavingDocEdit}
                       onClick={() => setIsEditAuditConfirmOpen(true)}
-                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
+                      className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                       title="Salvar alterações neste documento mantendo o número oficial e registrando na Auditoria"
                     >
                       <Save className="w-3.5 h-3.5" />
                       <span>Salvar Edição (Auditoria)</span>
                     </button>
                   ) : (
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {(redatorEmNomeDe || isMinutaPendenteOuDevolvida(editingSavedDoc)) && (
                         <button
                           type="button"
                           onClick={handleEnviarMinutaParaChefia}
-                          className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
+                          className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                           title="Salvar como Minuta na Pasta da Chefia para conferência e aprovação, SEM consumir número oficial ainda"
                         >
                           <Briefcase className="w-3.5 h-3.5" />
@@ -16736,15 +18239,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             {editingSavedDoc?.statusFluxo === 'DEVOLVIDO'
                               ? 'Reenviar p/ Conferência'
                               : isModoLoteIndividualAtivo
-                                ? `Enviar ${listaDestinatariosAtivos.length} Minutas p/ Chefia`
-                                : 'Enviar p/ Chefia (Sem Numerar)'}
+                                ? `Enviar ${listaDestinatariosAtivos.length} Minutas`
+                                : 'Enviar p/ Chefia'}
                           </span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={handleFinalizarDocumentoRedator}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
+                        className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                         title={
                           isModoLoteIndividualAtivo
                             ? `Gera ${listaDestinatariosAtivos.length} números oficiais sequenciais (1 por destinatário) e registra no Livro de Numeração`
@@ -16889,9 +18392,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="font-bold text-xs truncate">Visualização Flutuante</span>
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                          Ao Vivo
+                        <span className="text-[10px] font-medium text-emerald-300 shrink-0 hidden sm:inline">
+                          · Ao Vivo
                         </span>
                       </div>
                       <p className="text-[10px] text-slate-300 truncate">
@@ -16901,9 +18403,31 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {/* Controles de Escala quando aberta */}
+                    {/* Botão Alternar Modo Folha Real (A4 / Ofício / Carta / A5 com proporção real de impressão) */}
                     {!isFloatingPreviewMinimized && (
-                      <div className="flex items-center bg-slate-800/80 rounded border border-slate-700 p-0.5 mr-1">
+                      <button
+                        type="button"
+                        onClick={handleToggleFloatingPaperMode}
+                        className={`px-2 py-1 rounded text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer border ${
+                          floatingPaperMode
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-400 hover:bg-emerald-400 shadow-xs'
+                            : 'bg-slate-800/90 text-slate-100 border-slate-600 hover:bg-slate-700 hover:border-slate-500'
+                        }`}
+                        title={
+                          floatingPaperMode
+                            ? 'Voltar para visualização livre (ajustada à largura da janela)'
+                            : 'Visualizar na proporção exata da folha de impressão (A4, Ofício, Carta ou A5)'
+                        }
+                        aria-pressed={floatingPaperMode}
+                      >
+                        <FileText className="w-3 h-3 shrink-0" />
+                        <span>{floatingPaperMode ? `Folha ${activeFloatingPaper.shortLabel}` : 'Folha A4'}</span>
+                      </button>
+                    )}
+
+                    {/* Controles de Escala do Modo Livre quando aberta */}
+                    {!isFloatingPreviewMinimized && !floatingPaperMode && (
+                      <div className="hidden sm:flex items-center bg-slate-800/80 rounded border border-slate-700 p-0.5">
                         <button
                           type="button"
                           onClick={() => setFloatingZoom('mini')}
@@ -16953,25 +18477,171 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 </div>
 
-                {/* Corpo da Janela Flutuante */}
-                {!isFloatingPreviewMinimized ? (
-                  <div className={`flex-1 min-h-0 overflow-y-auto p-1.5 bg-slate-100 dark:bg-slate-950 flex flex-col ${floatingPreviewSize ? '' : 'max-h-[65vh]'}`}>
-                    <div
-                      className="w-full flex-1 min-h-full flex flex-col"
-                      style={{
-                        zoom: floatingZoom === 'mini' ? 0.75 : floatingZoom === 'compact' ? 0.85 : 1,
-                      }}
-                    >
-                      {renderPreviaDocumento(true)}
+                {/* Sub-barra de Controles de Folha Real (Impressão Proporcional) */}
+                {!isFloatingPreviewMinimized && floatingPaperMode && (
+                  <div className="px-2.5 py-2 bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 space-y-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      {/* Seletor de Formato de Papel */}
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <div className="flex items-center bg-slate-200/80 dark:bg-slate-900 rounded-md p-0.5 border border-slate-300/70 dark:border-slate-700">
+                          {(['A4', 'OFICIO', 'CARTA', 'A5'] as const).map(fmtKey => (
+                            <button
+                              key={fmtKey}
+                              type="button"
+                              onClick={() => setFloatingPaperSize(fmtKey)}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer ${
+                                floatingPaperSize === fmtKey
+                                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                              }`}
+                              title={FLOATING_PAPER_FORMATS[fmtKey].label}
+                            >
+                              {FLOATING_PAPER_FORMATS[fmtKey].shortLabel}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Orientação Retrato / Paisagem */}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFloatingPaperOrientation(prev => (prev === 'PORTRAIT' ? 'LANDSCAPE' : 'PORTRAIT'))
+                          }
+                          className="px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
+                          title="Alternar orientação da folha entre Retrato (vertical) e Paisagem (horizontal)"
+                        >
+                          {floatingPaperOrientation === 'PORTRAIT' ? 'Retrato' : 'Paisagem'}
+                        </button>
+                      </div>
+
+                      {/* Escala da Folha (Ajustar proporcionalmente ou zoom fixo até 1:1) */}
+                      <div className="flex items-center bg-slate-200/80 dark:bg-slate-900 rounded-md p-0.5 border border-slate-300/70 dark:border-slate-700">
+                        {([
+                          { id: 'fit', label: 'Ajustar', title: 'Ajustar largura da folha proporcionalmente à janela' },
+                          { id: '50', label: '50%', title: '50% do tamanho real de impressão' },
+                          { id: '75', label: '75%', title: '75% do tamanho real de impressão' },
+                          { id: '100', label: '100%', title: 'Tamanho real 1:1 de impressão (96 DPI)' },
+                        ] as const).map(sc => (
+                          <button
+                            key={sc.id}
+                            type="button"
+                            onClick={() => setFloatingPaperScale(sc.id)}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer tabular-nums ${
+                              floatingPaperScale === sc.id
+                                ? 'bg-blue-600 text-white shadow-2xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                            title={sc.title}
+                          >
+                            {sc.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Linha de Metadados Físicos da Folha + Ação Rápida de Imprimir */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {activeFloatingPaper.widthMm} × {activeFloatingPaper.heightMm} mm
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>Escala {Math.round(floatingPaperEffectiveScale * 100)}%</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          Margens {redatorMargemSuperior.toFixed(1).replace('.', ',')}/{redatorMargemDireita.toFixed(1).replace('.', ',')}/{redatorMargemInferior.toFixed(1).replace('.', ',')}/{redatorMargemEsquerda.toFixed(1).replace('.', ',')} cm
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className={floatingEstimatedPages > 1 ? 'font-bold text-amber-700 dark:text-amber-400' : 'font-semibold text-emerald-700 dark:text-emerald-400'}>
+                          {floatingEstimatedPages === 1 ? '1 página' : `${floatingEstimatedPages} páginas`}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleImprimirDocumentoTimbrado}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 dark:text-blue-300 hover:underline cursor-pointer"
+                        title="Imprimir ou salvar este documento em PDF"
+                      >
+                        <Printer className="w-3 h-3" />
+                        <span>Imprimir</span>
+                      </button>
                     </div>
                   </div>
+                )}
+
+                {/* Corpo da Janela Flutuante */}
+                {!isFloatingPreviewMinimized ? (
+                  floatingPaperMode ? (
+                    /* Modo Folha Real (Proporção Exata de Impressão com Guias de Quebra de Página) */
+                    <div
+                      ref={floatingPaperViewportRef}
+                      className={`flex-1 min-h-0 overflow-auto p-3 bg-slate-200/90 dark:bg-slate-950 ${
+                        floatingPreviewSize ? '' : 'max-h-[70vh]'
+                      }`}
+                    >
+                      <div
+                        className="mx-auto relative shrink-0"
+                        style={{
+                          width: `${Math.round(activeFloatingPaper.widthPx * floatingPaperEffectiveScale)}px`,
+                          height: `${Math.round(
+                            Math.max(floatingSheetMeasuredHeight, activeFloatingPaper.heightPx) *
+                              floatingPaperEffectiveScale
+                          )}px`,
+                        }}
+                      >
+                        <div
+                          ref={floatingPaperSheetRef}
+                          className="relative"
+                          style={{
+                            width: `${activeFloatingPaper.widthPx}px`,
+                            transform: `scale(${floatingPaperEffectiveScale})`,
+                            transformOrigin: 'top left',
+                          }}
+                        >
+                          {renderPreviaDocumento(true, {
+                            widthPx: activeFloatingPaper.widthPx,
+                            heightPx: activeFloatingPaper.heightPx,
+                          })}
+
+                          {/* Linhas-guia tracejadas de quebra de página real */}
+                          {floatingEstimatedPages > 1 &&
+                            Array.from({ length: floatingEstimatedPages - 1 }, (_, idx) => {
+                              const pageNum = idx + 1;
+                              return (
+                                <div
+                                  key={`break-${pageNum}`}
+                                  style={{ top: `${pageNum * activeFloatingPaper.heightPx}px` }}
+                                  className="pointer-events-none absolute left-0 right-0 border-t-2 border-dashed border-rose-500/80 flex justify-center z-10"
+                                >
+                                  <span className="-mt-2.5 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-sans font-bold shadow-xs">
+                                    Fim da Pág. {pageNum} ({activeFloatingPaper.shortLabel}) · Início da Pág. {pageNum + 1}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    /* Modo Livre (ajusta-se à largura da janela flutuante) */
+                    <div className={`flex-1 min-h-0 overflow-y-auto p-1.5 bg-slate-100 dark:bg-slate-950 flex flex-col ${floatingPreviewSize ? '' : 'max-h-[65vh]'}`}>
+                      <div
+                        className="w-full flex-1 min-h-full flex flex-col"
+                        style={{
+                          zoom: floatingZoom === 'mini' ? 0.75 : floatingZoom === 'compact' ? 0.85 : 1,
+                        }}
+                      >
+                        {renderPreviaDocumento(true)}
+                      </div>
+                    </div>
+                  )
                 ) : (
                   <div
                     onClick={() => setIsFloatingPreviewMinimized(false)}
                     className="p-2.5 px-4 bg-slate-900 text-slate-200 text-xs flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-800 transition-colors"
                   >
                     <span className="flex items-center gap-2 font-medium">
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                      <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
                       Prévia Flutuante minimizada • Clique para expandir
                     </span>
                     <Maximize2 className="w-3.5 h-3.5 text-blue-400" />
@@ -17149,104 +18819,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 boxSizing: 'border-box'
               }}
             >
-              {/* Brasão Oficial e Cabeçalho Institucional (adaptado ao Perfil Visual do Setor) */}
-              {activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO' ? (
-                <div
-                  id="cabecalho-timbrado"
-                  className="cabecalho-timbrado avoid-break flex flex-col items-center text-center gap-2 pb-5 mb-8"
-                  style={{
-                    breakInside: 'avoid',
-                    pageBreakInside: 'avoid',
-                    borderBottom: activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO'
-                      ? `4px double ${activeDocumentStyle.corPrimaria}`
-                      : `2px solid ${activeDocumentStyle.corPrimaria}`
-                  }}
-                >
-                  <img
-                    src={BRASAO_RIO_CLARO}
-                    onError={e => { (e.target as HTMLImageElement).src = BRASAO_RIO_CLARO; }}
-                    alt="Brasão Oficial da Prefeitura Municipal de Rio Claro RJ"
-                    width={68}
-                    height={79}
-                    style={{ width: '68px', height: '79px', objectFit: 'contain', display: 'block' }}
-                    className="brasao-oficial-img object-contain shrink-0"
-                  />
-                  <div className="font-sans" style={{ color: activeDocumentStyle.corPrimaria }}>
-                    <div className="font-extrabold tracking-widest uppercase leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 1.5), 'print') }}>
-                      ESTADO DO RIO DE JANEIRO
-                    </div>
-                    <div className="font-black tracking-tight uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(redatorTipografia.cabecalho + 1.5, 'print') }}>
-                      PREFEITURA MUNICIPAL DE RIO CLARO
-                    </div>
-                    <div className="font-bold uppercase leading-tight mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.cabecalho - 1), 'print') }}>
-                      {activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria}
-                    </div>
-                    {redatorSetorOrigem && redatorSetorOrigem !== (activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria) && (
-                      <div className="text-slate-700 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 2.5), 'print') }}>
-                        {redatorSetorOrigem}
-                      </div>
-                    )}
-                    <div className="text-slate-600 font-medium leading-tight mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(6.5, redatorTipografia.cabecalho - 3), 'print') }}>
-                      Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  id="cabecalho-timbrado"
-                  className="cabecalho-timbrado avoid-break flex items-center gap-5 pb-5 mb-8"
-                  style={{
-                    breakInside: 'avoid',
-                    pageBreakInside: 'avoid',
-                    borderBottom: `2px solid ${activeDocumentStyle.corPrimaria}`
-                  }}
-                >
-                  <img
-                    src={BRASAO_RIO_CLARO}
-                    onError={e => { (e.target as HTMLImageElement).src = BRASAO_RIO_CLARO; }}
-                    alt="Brasão Oficial da Prefeitura Municipal de Rio Claro RJ"
-                    width={83}
-                    height={96}
-                    style={{
-                      width: '83px',
-                      height: '96px',
-                      minWidth: '83px',
-                      minHeight: '96px',
-                      maxWidth: '83px',
-                      maxHeight: '96px',
-                      aspectRatio: '86 / 100',
-                      objectFit: 'contain',
-                      flexShrink: 0,
-                      display: 'block'
-                    }}
-                    className="brasao-oficial-img object-contain shrink-0"
-                  />
-                  <div className="font-sans" style={{ color: activeDocumentStyle.corPrimaria }}>
-                    <div className="font-extrabold tracking-wide uppercase leading-tight" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 1), 'print') }}>
-                      ESTADO DO RIO DE JANEIRO
-                    </div>
-                    <div className="font-black tracking-tight uppercase leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(redatorTipografia.cabecalho + 1.5, 'print') }}>
-                      PREFEITURA MUNICIPAL DE RIO CLARO
-                    </div>
-                    <div className="text-slate-600 font-medium leading-tight mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(6.5, redatorTipografia.cabecalho - 2.5), 'print') }}>
-                      Av. João Batista Portugal, nº 230 • CNPJ: 29.051.216/0001-68
-                    </div>
-                    <div className="font-bold uppercase leading-tight mt-1" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.cabecalho - 1), 'print') }}>
-                      {activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria}
-                    </div>
-                    {redatorSetorOrigem && redatorSetorOrigem !== (activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria) && (
-                      <div className="text-slate-700 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.cabecalho - 2.5), 'print') }}>
-                        {redatorSetorOrigem}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
+              {/* Brasão Oficial e Cabeçalho Institucional (adaptado à Personalização do Usuário) */}
+              {renderCabecalhoTimbradoJSX('print')}
 
               {/* Conteúdo: Distinção entre Solene, Judicial, Notificação, Jurídico PGM e Correspondência */}
               {getDocumentTypeDefinition(redatorTipo).layout === 'SOLENE' ? (
                 <div>
-                  <div className="text-center mb-6 pb-2 border-b-2" style={{ borderColor: `${activeDocumentStyle.corPrimaria}4D` }}>
+                  <div className="text-center mb-6 pb-2 border-b-2" style={{ borderColor: `${activeDocumentStyle.corPrimaria}4D`, fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
@@ -17267,6 +18846,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               : 'ml-auto w-7/12 text-justify italic text-slate-800 leading-snug mb-6 pl-4 border-l-2'
                       }
                       style={{
+                        fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados),
                         fontSize: ptToScreenFontSize(Math.max(8, redatorTipografia.metadados - 1.5), 'print'),
                         borderLeftColor: activeDocumentStyle.ementaEstilo === 'DIREITA_BORDA' || activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA'
                           ? activeDocumentStyle.corPrimaria
@@ -17281,7 +18861,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
+                      fontFamily: sectionFontToCss(redatorFonte),
                       fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
@@ -17291,7 +18871,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     }}
                   />
 
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     <p className="font-semibold text-slate-800">
                       {redatorFecho || getDocumentTypeDefinition(redatorTipo).defaultFecho}
                     </p>
@@ -17300,14 +18880,14 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JUDICIAL' ? (
                 <div>
-                  <div className="flex justify-between items-baseline mb-5 pb-2 border-b border-slate-200 font-sans text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
+                  <div className="flex justify-between items-baseline mb-5 pb-2 border-b border-slate-200 font-sans text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <span className="font-bold uppercase text-rose-900">{getDocumentoPrefixo(redatorTipo, redatorNumero)}</span>
                     <span>{redatorData}</span>
                   </div>
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
+                      fontFamily: sectionFontToCss(redatorFonte),
                       fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
@@ -17316,20 +18896,20 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     <p className="font-semibold">{redatorFecho || 'Termos em que, pede e espera deferimento.'}</p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'NOTIFICACAO' ? (
                 <div>
-                  <div className="text-center mb-5 pb-2 border-b-2 border-rose-700/40">
+                  <div className="text-center mb-5 pb-2 border-b-2 border-rose-700/40" style={{ fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <h3 className="font-black text-rose-900 tracking-wider uppercase" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
                     <span className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-6 p-3.5 bg-slate-50 border border-slate-300 rounded font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
+                  <div className="mb-6 p-3.5 bg-slate-50 border border-slate-300 rounded font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
                     <p><strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}</p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
@@ -17338,7 +18918,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
+                      fontFamily: sectionFontToCss(redatorFonte),
                       fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
@@ -17347,20 +18927,20 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     <p className="font-medium">{redatorFecho}</p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JURIDICO' ? (
                 <div>
-                  <div className="text-center mb-5 pb-2 border-b-2" style={{ borderColor: `${activeDocumentStyle.corPrimaria}4D` }}>
+                  <div className="text-center mb-5 pb-2 border-b-2" style={{ borderColor: `${activeDocumentStyle.corPrimaria}4D`, fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
                     </h3>
                     <span className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-6 pb-2.5 border-b border-slate-300 font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
+                  <div className="mb-6 pb-2.5 border-b border-slate-300 font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     {destinatarioCombinadoTexto && <p><strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}</p>}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
@@ -17368,7 +18948,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
+                      fontFamily: sectionFontToCss(redatorFonte),
                       fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
@@ -17377,7 +18957,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     <p className="font-medium">{redatorFecho}</p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -17385,7 +18965,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               ) : (
                 <div>
                   {/* Número e Data */}
-                  <div className="flex justify-between items-baseline mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
+                  <div className="flex justify-between items-baseline mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <div>
                       <strong className="font-black" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                         {redatorTipo === 'EMAIL' ? 'COMUNICAÇÃO ELETRÔNICA INSTITUCIONAL (E-MAIL)' : getDocumentoPrefixo(redatorTipo, redatorNumero)}
@@ -17401,7 +18981,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                   {/* Destinatário(s) */}
                   {redatorTipo === 'EMAIL' ? (
-                    <div className="mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
+                    <div className="mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                       <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 0.5, 'print') }}>
                         <span>Para: <span className="text-blue-700 font-semibold">{destinatarioCombinadoTexto || 'destinatario@rioclaro.rj.gov.br'}</span></span>
                       </p>
@@ -17416,14 +18996,14 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   )}
 
                   {/* Assunto / Ementa */}
-                  <div className="mb-6 pb-2 border-b border-slate-300 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
+                  <div className="mb-6 pb-2 border-b border-slate-300 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <span className="font-bold text-slate-900 uppercase">Assunto: </span>
                     <span className="font-semibold text-slate-900">{redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
                   </div>
 
                   {/* Saudação / Chamamento Inicial */}
                   {redatorVocativo.trim() ? (
-                    <div className="mb-4 font-sans font-semibold text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'print') }}>
+                    <div className="mb-4 font-sans font-semibold text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo) }}>
                       {redatorVocativo}
                     </div>
                   ) : null}
@@ -17432,7 +19012,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
-                      fontFamily: redatorFonte === 'Arial' ? 'Arial, sans-serif' : redatorFonte === 'Calibri' ? 'Calibri, sans-serif' : '"Times New Roman", Times, serif',
+                      fontFamily: sectionFontToCss(redatorFonte),
                       fontSize: ptToScreenFontSize(parsePtNumber(redatorTamanhoFonte), 'print'),
                       lineHeight: redatorEspacamentoLinhas,
                       textAlign: redatorAlinhamento
@@ -17443,7 +19023,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   />
 
                   {/* Fecho */}
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print') }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
                     <p className="font-medium">{redatorFecho}</p>
                   </div>
                 </div>
@@ -17452,11 +19032,14 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               {/* Assinatura Oficial Individual, Dupla/Referendo ou de Comissão */}
               {renderAssinaturasJSX(true)}
 
-              {activeDocumentStyle.rodapeTexto && (
-                <div className="mt-8 pt-2.5 border-t border-slate-300 text-center font-sans text-[10px] text-slate-500">
-                  {activeDocumentStyle.rodapeTexto}
-                </div>
-              )}
+              {(() => {
+                const rodapePrint = buildRodapeDocumentoLinha(redatorPersonalizacao, activeDocumentStyle.rodapeTexto);
+                return rodapePrint ? (
+                  <div className="mt-8 pt-2.5 border-t border-slate-300 text-center font-sans text-[10px] text-slate-500" style={{ fontFamily: sectionFontToCss(redatorTipografia.fonteCabecalho) }}>
+                    {rodapePrint}
+                  </div>
+                ) : null;
+              })()}
             </div>
           </div>
         </div>

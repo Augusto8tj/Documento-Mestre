@@ -154,7 +154,11 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
     },
     {
       q: 'Como clonar o estilo visual de um PDF, DOCX ou ODT do meu setor?',
-      a: 'Clique em "Clonar de PDF/DOCX" dentro do Redator Oficial (ou abra "Importar / OCR" no topo). Envie um documento modelo do seu setor (ex.: Gabinete do Prefeito, PGM, Controladoria ou Finanças). O sistema analisa automaticamente fonte, tamanho, margens, cabeçalho, cor, ementa, rodapé e assinatura e exibe o botão "Salvar Estilo p/ o Setor". Depois basta selecionar esse estilo no combo "Estilo do Setor" dentro do Redator.'
+      a: 'Clique em "Clonar PDF/DOCX" dentro do Redator Oficial (ou abra "Importar / OCR" no topo). Envie um documento modelo do seu setor (ex.: Gabinete do Prefeito, PGM, Controladoria ou Finanças). O sistema analisa automaticamente fonte, tamanho, margens, cabeçalho, cor, ementa, rodapé e assinatura e exibe o botão "Salvar p/ Setor". Depois basta selecionar esse estilo no combo "Modelo Visual" dentro do Redator.'
+    },
+    {
+      q: 'Posso personalizar o endereço da minha secretaria, mudar o setor acima/abaixo da secretaria, escolher os campos da assinatura e salvar só para o meu usuário?',
+      a: 'Sim! No topo do Redator Oficial, clique em "Personalizar Timbrado & Assinatura". Você pode: (1) posicionar o Setor de Trabalho acima da Secretaria, abaixo da Secretaria ou oculto; (2) ligar ou desligar Brasão Oficial (útil para papel pré-timbrado), Estado, Prefeitura, Secretaria, Linha Divisória e "Prefeitura no Destinatário" (útil para Ofícios externos); (3) escolher onde exibir o Endereço (Cabeçalho, Rodapé, Ambos ou Oculto), digitar o endereço próprio da sua Secretaria/Setor, ligar/desligar CNPJ e incluir telefone/e-mail de contato; (4) escolher alinhamento (Esquerda, Centro, Direita) e quais campos aparecem na Assinatura (Linha, Cargo, Matrícula nº, Setor/Departamento, Secretaria e Prefeitura). Ao final, clique em "Salvar Meu Padrão" (carrega automaticamente sempre que você logar, isolado pela sua matrícula) ou "Salvar Modelo Pessoal" (cria sua lista exclusiva em "★ Meus Modelos").'
     },
     {
       q: 'Como colocar assinatura dupla (Prefeito + Secretário / Procurador-Geral) em Decretos e Projetos de Lei?',
@@ -194,11 +198,11 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
     },
     {
       q: 'Quais ferramentas profissionais existem no Modo Avançado do Redator Oficial? E como edito o chamamento (vocativo) e a matrícula na assinatura?',
-      a: 'No Redator Oficial, você já pode escolher ou editar livremente o chamamento inicial (vocativo) e conferir/editar o campo "Matrícula nº" nas assinaturas (Individual ou Dupla/Referendo), que sai impresso abaixo do cargo na prévia, PDF A4, Word e .txt. Ativando o "Modo Avançado", você libera: personalização individual de parágrafos (recuo 1ª linha, esquerda e tabulação), espaçamento entre linhas (1,0 a 2,0), visualização de caracteres não imprimíveis (¶, espaços · e alertas de espaços duplos), tamanho de fonte independente por item do documento ("Aa Itens": cabeçalho, vocativo, corpo, fecho e assinatura), Localizar e Substituir (Ctrl+H), Conversor de Caixa (Aa), Tabelas Oficiais em Markdown com modelos prontos, Símbolos Jurídicos (§, º, ª) e Data por Extenso, Pincel de Formatação, sobrescrito/subscrito, métricas A4 em tempo real, salto rápido entre [CAMPOS] e Modo Foco.'
+      a: 'No Redator Oficial, você já pode escolher ou editar livremente o chamamento inicial (vocativo) e conferir/editar o campo "Matrícula nº" nas assinaturas (Individual ou Dupla/Referendo), que sai impresso abaixo do cargo na prévia, PDF A4, Word e .txt. Ativando o "Modo Avançado", você libera: personalização individual de parágrafos (recuo 1ª linha, esquerda e tabulação), espaçamento entre linhas (1,0 a 2,0), visualização de caracteres não imprimíveis (¶, espaços · e alertas de espaços duplos), fontes (Arial, Times New Roman ou Calibri) e tamanhos independentes por item do documento ("Aa Itens": cabeçalho, dados/assunto, vocativo, corpo, fecho e assinatura — ou 1 fonte/tamanho para todos de uma vez, salvos no seu modelo pessoal), Localizar e Substituir (Ctrl+H), Conversor de Caixa (Aa), Tabelas Oficiais em Markdown com modelos prontos, Símbolos Jurídicos (§, º, ª) e Data por Extenso, Pincel de Formatação, sobrescrito/subscrito, métricas A4 em tempo real, salto rápido entre [CAMPOS] e Modo Foco.'
     },
     {
-      q: 'Para que serve o botão flutuante "Ajuda IA" no canto inferior direito da tela? Posso mover o chat na tela?',
-      a: 'É o suporte em tempo real do servidor: funciona em qualquer tela do sistema, possui alta visibilidade inclusive em computadores antigos e a janela "Suporte IA • Docs PMRC" pode ser arrastada livremente pela barra superior para qualquer lugar da tela (dê duplo clique no cabeçalho para restaurar a posição padrão). Ela conta com "Visão Contextual da Tela" (botões Lendo tela/Pausado e Diagnosticar) protegida por Escudo LGPD — que analisa o estado atual da tela para sugerir o próximo passo sem enviar dados pessoais ou sigilosos — além de atalhos diretos para o "Ler & Responder (LGPD)" e o Manual Completo A4.'
+      q: 'Para que serve o botão flutuante "Ajuda IA"? Posso movimentar o botão e o chat pela tela?',
+      a: 'É o suporte em tempo real do servidor: funciona em qualquer tela do sistema, possui alta visibilidade inclusive em computadores antigos e tanto o próprio botão "Ajuda IA" quanto a janela "Suporte IA • Docs PMRC" podem ser arrastados livremente (com mouse ou toque) para qualquer ponto da tela, memorizando sua posição (clique no botão de restaurar ou dê duplo clique no cabeçalho do chat para voltar ao canto padrão). Ela conta com "Visão Contextual da Tela" (botões Lendo tela/Pausado e Diagnosticar) protegida por Escudo LGPD — que analisa o estado atual da tela para sugerir o próximo passo sem enviar dados pessoais ou sigilosos — além de atalhos diretos para o "Ler & Responder (LGPD)" e o Manual Completo A4.'
     },
     {
       q: 'Como desativo ou mostro novamente os balões de dicas flutuantes?',
@@ -539,7 +543,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                   Como Escrever e Emitir Documentos no Redator Oficial
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Siga o fluxo oficial de criação com numeração automática, salvamento em tempo real e visualização timbrada.
+                  Organizado em 4 blocos temáticos recolhíveis, com modo focado Por Etapa, conferência automática pré-emissão, cláusulas oficiais em 1 clique e histórico de versões.
                 </p>
               </div>
 
@@ -547,9 +551,9 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">1</div>
                   <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Modo Simples vs. Modo Avançado Completo</h5>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Workspace em 4 Blocos Temáticos + Modos "Ver Tudo", "Por Etapa" e "Simples / Avançado"</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      O Redator abre por padrão no <b>Modo Simples</b>, exibindo os campos essenciais do dia a dia (Tipo, Destinatário, Assunto, <b>Chamamento Inicial / Vocativo editável</b>, Texto, Assinatura com <b>Matrícula nº</b> e Numeração). Clique em <b>"Avançado"</b> no topo do Redator para liberar a suíte editorial completa: <b>Local e Data personalizados</b>, <b>Régua de Parágrafos e personalização individual por parágrafo</b>, <b>Espaçamento entre linhas</b>, <b>Caracteres não imprimíveis (<code>¶</code>)</b>, <b>Tamanho de fonte individual por item (<code>Aa Itens</code>)</b>, <b>Localizar e Substituir (<code>Ctrl+H</code>)</b>, <b>Conversor de Caixa (<code>Aa▾</code>)</b>, <b>Tabelas Oficiais</b>, <b>Símbolos Jurídicos (<code>§</code>) + Data por Extenso</b>, <b>Pincel de Formatação</b>, <b>Métricas A4 ao vivo</b>, <b>Salto rápido entre <code>[CAMPOS]</code></b>, Margens A4, Importação de Arquivos e Comissões de PAD/TAC.
+                      Para manter a tela limpa mesmo com dezenas de ferramentas, o Redator é organizado em <b>4 blocos temáticos recolhíveis</b> com barra de navegação rápida no topo: <b>01. Identificação, Destino e Numeração</b> (espécie, destinatários, assessorias e prévia do número), <b>02. Redação Oficial</b> (assunto, vocativo, editor visual, cláusulas rápidas e Assistente IA), <b>03. Assinatura e Fecho</b> (fecho, assinatura individual/dupla/comissões e matrícula) e <b>04. Timbrado, Aparência e SEI-RJ</b> (recolhido por padrão com resumo ao vivo do estilo, fonte e margens). Alterne no topo entre <b>Ver Tudo</b> (todos os blocos na página) ou <b>Por Etapa</b> (um bloco focado por vez com botões <i>Anterior / Próximo</i>), além de <b>Simples</b> vs. <b>Avançado</b> para exibir ou ocultar a suíte editorial avançada.
                     </p>
                   </div>
                 </div>
@@ -559,7 +563,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                   <div>
                     <h5 className="font-semibold text-slate-800 dark:text-slate-200">Tipo, Múltiplos Destinatários (Mesmo Teor), Assunto &amp; Vocativo Editável</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      Selecione entre <b>Memorando</b> (interno), <b>Ofício</b> (externo), <b>Despacho</b>, <b>Circular</b>, <b>Portaria</b>, <b>E-mail</b> (ou <b>Decreto / Ato PAD / Termo TAC</b> no Modo Avançado). Utilize os combos inteligentes com a base municipal e, quando precisar enviar um documento de <b>mesmo teor para 2 ou mais secretarias</b>, clique em <b>"+ Múltiplos Destinatários"</b> (ou em <b>"+ Todas as Secretarias"</b>) e escolha entre <b>Mesmo Nº (Conjunto / Circular)</b> — 1 único número com todos os destinatários listados — ou <b>1 Nº por Destinatário (Lote)</b>, que gera vias sequenciais independentes com impressão/PDF em lote (1 via por página A4) e também funciona com a <b>Pasta da Chefia</b>. Personalize ainda o <b>Chamamento Inicial (Vocativo)</b> com pronomes padronizados ou texto livre.
+                      No <b>Bloco 01</b>, selecione entre <b>Memorando</b>, <b>Ofício</b>, <b>Despacho</b>, <b>Circular</b>, <b>Portaria</b>, <b>E-mail</b> (ou <b>Decreto / Ato PAD / Termo TAC / Peças PGM</b> no Modo Avançado). Quando precisar enviar um documento de <b>mesmo teor para 2 ou mais secretarias</b>, clique em <b>"+ Múltiplos Destinatários"</b> (ou em <b>"+ Todas as Secretarias"</b>) e escolha entre <b>Mesmo Nº (Conjunto / Circular)</b> — 1 único número com todos os destinatários listados — ou <b>1 Nº por Destinatário (Lote)</b>, que gera vias sequenciais independentes com impressão/PDF em lote (1 via por página A4) e também funciona com a <b>Pasta da Chefia</b>. No <b>Bloco 02</b>, personalize o <b>Chamamento Inicial (Vocativo)</b> com pronomes padronizados ou texto livre.
                     </p>
                   </div>
                 </div>
@@ -567,9 +571,9 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">3</div>
                   <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Editor Visual (WYSIWYG), Parágrafos Individuais, Espaçamento, <code>¶</code> &amp; <code>Aa Itens</code></h5>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Editor Visual (WYSIWYG), Cláusulas Rápidas, Parágrafos, <code>¶</code> &amp; <code>Aa Itens</code></h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      Formate em tempo real com <b>Negrito</b>, <i>Itálico</i>, sublinhado, listas, citações e recuos. No <b>Modo Avançado</b>, ajuste as 4 margens da página A4 (padrão PMRC: <b>Esq. 3,0 cm</b>, <b>Dir. 2,0 cm</b>, <b>Sup. 2,5 cm</b>, <b>Inf. 2,0 cm</b>), personalize <b>individualmente recuos e tabulações de cada parágrafo</b> (<code>Tab</code> / <code>Shift+Tab</code>), altere o <b>Espaçamento entre linhas</b> (1,0 / 1,15 / 1,5 / 2,0), ative <b>Mostrar caracteres não imprimíveis (<code>¶</code>)</b> para visualizar espaços (<code>·</code>), alertas de espaços duplicados e quebras de linha, e use <b><code>Aa Itens</code></b> para definir tamanhos de fonte específicos para <b>Cabeçalho, Vocativo, Corpo, Fecho e Assinatura</b>.
+                      Formate em tempo real com <b>Negrito</b>, <i>Itálico</i>, sublinhado, listas, citações e recuos, ou clique em <b>Cláusulas Rápidas</b> no cabeçalho do editor para inserir em 1 clique frases oficiais de <b>Abertura</b>, <b>Instrução e Prazo</b>, <b>Fundamentação Legal</b> (Lei 14.133/2021, LGPD, Estatuto) e <b>Encerramento</b>. No <b>Modo Avançado</b>, ajuste as 4 margens da página A4 (padrão PMRC: <b>Esq. 3,0 cm</b>, <b>Dir. 2,0 cm</b>, <b>Sup. 2,5 cm</b>, <b>Inf. 2,0 cm</b>), personalize <b>individualmente recuos e tabulações de cada parágrafo</b> (<code>Tab</code> / <code>Shift+Tab</code>), altere o <b>Espaçamento entre linhas</b> (1,0 / 1,15 / 1,5 / 2,0), ative <b>Mostrar caracteres não imprimíveis (<code>¶</code>)</b> e use <b><code>Aa Itens</code></b> (<b>Fontes e Tamanhos por Item</b>) para escolher a <b>fonte</b> (<i>Arial</i>, <i>Times New Roman</i> ou <i>Calibri</i>) e o <b>tamanho</b> de cada item individualmente ou para <b>todos os itens</b> de uma vez.
                     </p>
                   </div>
                 </div>
@@ -577,23 +581,23 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-indigo-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">4</div>
                   <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Produtividade Editorial no Modo Avançado</h5>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Conferência Pré-Emissão, Versões da Sessão &amp; Produtividade Editorial</h5>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1.5 text-xs">
                       <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Localizar/Substituir (<code>Ctrl+H</code>) &amp; Caixa (<code>Aa▾</code>)</b>
-                        <span className="text-slate-600 dark:text-slate-400">Localize termos no texto com substituição pontual ou em lote e converta trechos para MAIÚSCULAS, minúsculas, Título ou Frase.</span>
+                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Conferência Pré-Emissão &amp; Zoom da Prévia A4</b>
+                        <span className="text-slate-600 dark:text-slate-400">Faixa ao vivo acima da folha A4 confere destinatário, assunto, texto, <code>[CAMPOS]</code> pendentes e signatário — clique em qualquer alerta para saltar direto ao bloco certo, e ajuste o zoom em <b>85% / 100% / 115%</b>.</span>
                       </div>
                       <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Tabelas Oficiais &amp; Símbolos Jurídicos (<code>§</code>)</b>
-                        <span className="text-slate-600 dark:text-slate-400">Insira tabelas formatadas (cronograma, orçamento, relação de servidores), símbolos oficiais (<code>§</code>, <code>º</code>, <code>ª</code>, <code>—</code>) e <b>Data por Extenso</b> em 1 clique.</span>
+                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Histórico de Versões da Sessão &amp; Botão "Novo"</b>
+                        <span className="text-slate-600 dark:text-slate-400">Salve pontos de restauração pelo botão <b>Versões</b> na barra superior e volte para qualquer texto anterior com segurança. Ao clicar em <b>Novo</b>, o sistema guarda um backup automático antes de limpar.</span>
                       </div>
                       <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Pincel de Formatação, Sobrescrito &amp; Subscrito</b>
-                        <span className="text-slate-600 dark:text-slate-400">Copie o estilo de um trecho para outro com o Pincel, aplique <code>x²</code> / <code>x₂</code> (ex.: m², notas) ou limpe formatações coladas.</span>
+                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Localizar/Substituir (<code>Ctrl+H</code>), Caixa &amp; Tabelas Editáveis</b>
+                        <span className="text-slate-600 dark:text-slate-400">Busque e substitua em lote, converta caixa (<code>Aa▾</code>), insira <b>Tabelas Oficiais</b> (com barra automática para <b>+ Linha, Excluir Linha, + Coluna, Excluir Coluna e Excluir Tabela</b>), <b>Símbolos (<code>§</code>)</b> e <b>Data por Extenso</b>.</span>
                       </div>
                       <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Métricas A4, Salto entre <code>[CAMPOS]</code> &amp; Modo Foco</b>
-                        <span className="text-slate-600 dark:text-slate-400">Acompanhe contagem de palavras e páginas A4 estimadas ao vivo, pule direto para o próximo <code>[CAMPO]</code> pendente e expanda o editor em Modo Foco.</span>
+                        <b className="text-slate-900 dark:text-slate-100 block mb-0.5">Pincel, Sobrescrito, Métricas A4 &amp; Salto <code>[CAMPOS]</code></b>
+                        <span className="text-slate-600 dark:text-slate-400">Copie estilos com o Pincel, aplique <code>x²</code>/<code>x₂</code>, acompanhe palavras e páginas A4 estimadas ao vivo e salte direto para o próximo <code>[CAMPO]</code> pendente.</span>
                       </div>
                     </div>
                   </div>
@@ -604,7 +608,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                   <div>
                     <h5 className="font-semibold text-slate-800 dark:text-slate-200">Assistente de IA Híbrido (Gratuito + Proteção LGPD)</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      Clique em <b>"Assistente IA"</b> dentro do Redator para redigir minutas do zero, revisar gramática, formalizar a linguagem administrativa ou resumir ofícios. O motor híbrido (<b>NVIDIA NIM Nemotron 3.5 Bolt</b> + contingência automática <b>Gemini</b> e motor local) é <b>100% gratuito para os servidores</b> e aplica <b>mascaramento automático de CPFs e e-mails (LGPD)</b> antes do envio externo.
+                      Clique em <b>"Assistente IA"</b> dentro do Bloco 02 para redigir minutas do zero, revisar gramática, formalizar a linguagem administrativa ou resumir ofícios. O motor híbrido (<b>NVIDIA NIM Nemotron 3.5 Bolt</b> + contingência automática <b>Gemini</b> e motor local) é <b>100% gratuito para os servidores</b> e aplica <b>mascaramento automático de CPFs e e-mails (LGPD)</b> antes do envio externo.
                     </p>
                   </div>
                 </div>
@@ -612,9 +616,9 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">6</div>
                   <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Assinatura com Matrícula nº, Prévia Flutuante, Numeração &amp; Exportação</h5>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Assinatura com Matrícula nº, Prévia Flutuante em Folha A4, Numeração &amp; Rodapé Limpo</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      Expanda em <b>"Tela Toda"</b> ou ative a <b>"Prévia Flutuante"</b>. Na área de assinatura, o sistema prioriza automaticamente seu <b>Cargo em Comissão (Anexo I)</b> ou <b>Função Gratificada (Anexo II)</b> e preenche o campo editável <b>Matrícula nº</b> (tanto na assinatura Individual quanto na <b>Dupla / Referendo</b>), exibido na prévia, impressão, <b>PDF A4 Timbrado</b>, <b>Word (.doc)</b>, <code>.txt</code> e e-mail. Confira o <b>Próximo Nº Previsto</b> e clique em <b>"Gerar e Reservar Número Agora"</b> (ou envie para conferência na <b>Pasta da Chefia</b> se estiver elaborando para uma autoridade).
+                      Expanda em <b>"Tela Toda"</b> ou ative a <b>"Prévia Flutuante"</b> — dentro dela, clique em <b>"Folha A4"</b> para visualizar a proporção exata de impressão em <b>A4, Ofício, Carta ou A5</b> (<b>Retrato/Paisagem</b>, escala proporcional <b>Ajustar / 50% / 75% / 100%</b>, margens reais em cm e linhas tracejadas de <b>quebra de página</b>). No <b>Bloco 03</b>, o sistema prioriza automaticamente seu <b>Cargo em Comissão (Anexo I)</b> ou <b>Função Gratificada (Anexo II)</b> e preenche o campo editável <b>Matrícula nº</b> (Individual e <b>Dupla / Referendo</b>). No rodapé de ações, os botões essenciais ficam sempre em 1 clique — <b>Word (.doc)</b>, <b>PDF</b>, <b>Imprimir</b>, <b>Copiar p/ SEI</b> e a ação principal <b>Emitir e Registrar na Numeração</b> (ou <b>Enviar p/ Chefia</b>) — enquanto opções secundárias (<b>Copiar Texto</b>, <b>.txt</b>, <b>Abrir E-mail</b> e <b>API SEI-RJ</b>) ficam organizadas no menu <b>Mais</b>.
                     </p>
                   </div>
                 </div>
@@ -623,7 +627,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
               <div className="bg-amber-50 dark:bg-amber-950/40 p-3 rounded-lg border border-amber-200 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div>
-                  <b>Rascunho Automático (Auto-save) Ativo:</b> Enquanto você digita, o Redator salva seu rascunho automaticamente a cada instante (exibindo <i>"Rascunho salvo às HH:mm"</i> no topo). Se fechar sem querer ou a energia cair, ao reabrir o Redator basta clicar em <b>"Restaurar rascunho"</b> (ou <b>"Descartar"</b>). O rascunho é limpo automaticamente após a emissão do número oficial.
+                  <b>Rascunho Automático (Auto-save) + Versões da Sessão:</b> Enquanto você digita, o Redator salva seu rascunho automaticamente a cada instante (exibindo <i>"Salvo HH:mm"</i> no topo). Se fechar sem querer ou a energia cair, ao reabrir basta clicar em <b>"Restaurar rascunho"</b>. Use ainda <b>Versões</b> para guardar marcos antes de grandes alterações.
                 </div>
               </div>
             </div>
@@ -854,7 +858,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                   <div>
                     <h5 className="font-semibold text-slate-800 dark:text-slate-200">Pop-up Flutuante e Arrastável "Suporte IA • Docs PMRC" com Visão da Tela (LGPD)</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      No canto inferior direito de qualquer tela, o botão de alta visibilidade <b>"Ajuda IA"</b> (compatível inclusive com computadores antigos) abre o chat flutuante <b>arrastável</b> — segure a barra superior para movê-lo livremente na tela ou dê duplo clique para restaurar a posição padrão. Com a barra de <b>Visão Contextual da Tela</b> (<b>Lendo tela / Pausado</b> + botão <b>Diagnosticar</b>), a IA entende o estado atual da sua rotina mantendo o <b>Escudo LGPD</b> ativo (mascarando dados pessoais e bloqueando a leitura de rascunhos sob sigilo), com atalhos diretos ao <b>Modo SEI-RJ</b>, <b>Ler &amp; Responder</b> e <b>Guia A4</b>.
+                      Em qualquer tela, o botão flutuante de alta visibilidade <b>"Ajuda IA"</b> (compatível inclusive com computadores antigos) é <b>livremente arrastável</b> pelo mouse ou toque para não atrapalhar sua leitura — e a janela do chat também pode ser arrastada pela barra superior (clique no ícone de restaurar ou dê duplo clique no cabeçalho para voltar ao canto padrão). Com a barra de <b>Visão Contextual da Tela</b> (<b>Lendo tela / Pausado</b> + botão <b>Diagnosticar</b>), a IA entende o estado atual da sua rotina mantendo o <b>Escudo LGPD</b> ativo (mascarando dados pessoais e bloqueando a leitura de rascunhos sob sigilo), com atalhos diretos ao <b>Modo SEI-RJ</b>, <b>Ler &amp; Responder</b> e <b>Guia A4</b>.
                     </p>
                   </div>
                 </div>
@@ -886,10 +890,10 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 space-y-1.5">
                   <h5 className="font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
                     <Palette className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                    1. 6 Perfis Oficiais + Clonador de PDF/DOCX/ODT
+                    1. Perfis Oficiais + Clonador de PDF/DOCX/ODT
                   </h5>
                   <p className="text-indigo-900 dark:text-indigo-300 leading-relaxed">
-                    No topo do Redator, escolha o <b>Estilo do Setor</b> (<i>PMRC/SMA</i>, <i>Gabinete Solene</i>, <i>PGM Jurídico</i>, <i>Controladoria CGM</i>, <i>Finanças SMF</i> ou <i>Secretarias</i>). Quer copiar exatamente o padrão de um arquivo real do setor? Clique em <b>"Clonar de PDF/DOCX"</b>, suba o modelo e salve o estilo para reutilizar em 1 clique.
+                    No topo do Redator, escolha o <b>Modelo Visual</b> (<i>Meus Modelos Pessoais</i>, <i>PMRC/SMA</i>, <i>Gabinete Solene</i>, <i>PGM Jurídico</i>, <i>Controladoria CGM</i>, <i>Finanças SMF</i> ou <i>Secretarias</i>). Quer copiar exatamente o padrão de um arquivo real do setor? Clique em <b>"Clonar PDF/DOCX"</b>, suba o modelo e salve para reutilizar em 1 clique.
                   </p>
                 </div>
 
@@ -902,6 +906,23 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                     Na área de assinaturas do Redator (mesmo no Modo Simples), alterne para <b>"Dupla / Referendo"</b> e escolha a 2ª autoridade no combo. As assinaturas saem lado a lado na prévia, impressão timbrada, PDF, Word (<code>.doc</code>) e <code>.txt</code> — ativada automaticamente em Decretos, Projetos de Lei e Termos de Posse.
                   </p>
                 </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 space-y-2 text-xs">
+                <h5 className="font-bold text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  Personalização Avançada do Timbrado, Endereço, Setor, Assinatura &amp; Salvamento Individual por Usuário
+                </h5>
+                <p className="text-emerald-900 dark:text-emerald-300 leading-relaxed">
+                  Clique em <b>"Personalizar Timbrado &amp; Assinatura"</b> na barra de Modelo Visual para ajustar tudo com <b>prévia A4 ao vivo</b> (refletido na impressão, PDF, Word <code>.doc</code> e <code>.txt</code>):
+                </p>
+                <ul className="list-disc pl-5 space-y-1 text-emerald-900 dark:text-emerald-300">
+                  <li><b>Posição do Setor no Cabeçalho:</b> exiba o Setor/Departamento <b>Abaixo da Secretaria</b>, <b>Acima da Secretaria</b> (em destaque) ou <b>Oculto</b>.</li>
+                  <li><b>O que exibir no Cabeçalho e Destinatário:</b> ligue ou desligue <i>Brasão Oficial</i> (ideal para papel pré-timbrado da gráfica), <i>Estado do RJ</i>, <i>Prefeitura</i>, <i>Secretaria</i>, <i>Linha Divisória</i> e <i>"Prefeitura no Destinatário"</i> (útil em Ofícios para órgãos externos).</li>
+                  <li><b>Endereço Próprio da Secretaria, CNPJ &amp; Contato:</b> escolha onde o endereço aparece (<b>Cabeçalho</b>, <b>Rodapé</b>, <b>Ambos</b> ou <b>Oculto</b>), marque <b>"Usar endereço próprio desta Secretaria / Setor"</b> para unidades fora da sede, ligue/desligue o CNPJ e adicione telefone/e-mail institucional.</li>
+                  <li><b>Campos e Alinhamento da Assinatura:</b> alinhe a assinatura à <b>Esquerda</b>, <b>Centro</b> ou <b>Direita</b> e escolha livremente quais linhas mostrar (<i>Linha de Assinatura</i>, <i>Cargo/Função</i>, <i>Matrícula nº</i>, <i>Setor/Departamento</i>, <i>Secretaria/Órgão</i> e <i>Prefeitura Municipal</i>).</li>
+                  <li><b>Modelos Individuais por Usuário (isolados por matrícula):</b> clique em <b>"Salvar Meu Padrão"</b> para que seu estilo carregue automaticamente sempre que você logar (sem interferir em colegas no mesmo computador), em <b>"Salvar Modelo Pessoal"</b> para criar múltiplos modelos próprios em <b>"★ Meus Modelos"</b>, ou em <b>"Padrão PMRC"</b> para restaurar.</li>
+                </ul>
               </div>
 
               <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2.5 text-xs">
@@ -1505,7 +1526,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 </div>
                 <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
                   <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Caracteres Não Imprimíveis (<code>¶</code>) &amp; <code>Aa Itens</code></dt>
-                  <dd className="text-slate-600 dark:text-slate-400">Recursos do Modo Avançado que revelam espaços/quebras durante a revisão (sem sair no PDF) e permitem ajustar o tamanho de fonte de cada parte do documento.</dd>
+                  <dd className="text-slate-600 dark:text-slate-400">Recursos do Modo Avançado que revelam espaços/quebras durante a revisão (sem sair no PDF) e permitem escolher a fonte (Arial, Times ou Calibri) e o tamanho para cada item do documento ou para todos de uma vez.</dd>
                 </div>
                 <div className="bg-slate-50 dark:bg-slate-800/40 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
                   <dt className="font-bold text-slate-900 dark:text-slate-100 mb-1">Matrícula nº na Assinatura &amp; Vocativo Editável</dt>

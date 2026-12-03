@@ -185,6 +185,7 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
 
   // Posição flutuante arrastável do bloco de chat "Suporte IA • Docs PMRC"
   const DIALOG_POS_STORAGE_KEY = 'bm_suporte_ia_dialog_pos_v1';
+  const FAB_POS_STORAGE_KEY = 'bm_suporte_ia_fab_pos_v1';
   const [dialogPos, setDialogPos] = useState<{ x: number; y: number } | null>(() => {
     try {
       const saved = localStorage.getItem(DIALOG_POS_STORAGE_KEY);
@@ -196,8 +197,21 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     } catch {}
     return null;
   });
+  const [fabPos, setFabPos] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const saved = localStorage.getItem(FAB_POS_STORAGE_KEY);
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      if (parsed && typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+        return { x: parsed.x, y: parsed.y };
+      }
+    } catch {}
+    return null;
+  });
   const [isDraggingDialog, setIsDraggingDialog] = useState(false);
+  const [isDraggingFab, setIsDraggingFab] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const fabRef = useRef<HTMLButtonElement | null>(null);
   const dragStateRef = useRef<{
     pointerId: number;
     startX: number;
@@ -205,6 +219,15 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     originX: number;
     originY: number;
   } | null>(null);
+  const fabDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressFabClickRef = useRef(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -220,6 +243,33 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
       y: Math.min(Math.max(margin, Math.round(y)), maxY),
     };
   };
+
+  const clampFabPosition = (x: number, y: number) => {
+    const margin = 8;
+    const width = fabRef.current?.offsetWidth || 148;
+    const height = fabRef.current?.offsetHeight || 44;
+    const maxX = Math.max(margin, window.innerWidth - width - margin);
+    const maxY = Math.max(margin, window.innerHeight - height - margin);
+    return {
+      x: Math.min(Math.max(margin, Math.round(x)), maxX),
+      y: Math.min(Math.max(margin, Math.round(y)), maxY),
+    };
+  };
+
+  useEffect(() => {
+    if (!fabPos) return;
+    const handleClampFab = () => {
+      setFabPos(prev => (prev ? clampFabPosition(prev.x, prev.y) : null));
+    };
+    const timer = window.setTimeout(handleClampFab, 50);
+    window.addEventListener('resize', handleClampFab);
+    window.addEventListener('orientationchange', handleClampFab);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', handleClampFab);
+      window.removeEventListener('orientationchange', handleClampFab);
+    };
+  }, [Boolean(fabPos)]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -237,6 +287,67 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, [isOpen, dialogPos]);
+
+  const handleFabPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const rect = fabRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    fabDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      moved: false,
+    };
+  };
+
+  const handleFabPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = fabDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) >= 5) {
+      drag.moved = true;
+      setIsDraggingFab(true);
+    }
+    if (drag.moved) {
+      setFabPos(clampFabPosition(drag.originX + dx, drag.originY + dy));
+    }
+  };
+
+  const handleFabPointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = fabDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (drag.moved) {
+      const finalPos = clampFabPosition(
+        drag.originX + (e.clientX - drag.startX),
+        drag.originY + (e.clientY - drag.startY)
+      );
+      setFabPos(finalPos);
+      try {
+        localStorage.setItem(FAB_POS_STORAGE_KEY, JSON.stringify(finalPos));
+      } catch {}
+      suppressFabClickRef.current = true;
+      window.setTimeout(() => {
+        suppressFabClickRef.current = false;
+      }, 120);
+    }
+    fabDragRef.current = null;
+    setIsDraggingFab(false);
+  };
+
+  const handleFabClick = () => {
+    if (suppressFabClickRef.current) {
+      suppressFabClickRef.current = false;
+      return;
+    }
+    setIsOpen(prev => !prev);
+  };
 
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -283,8 +394,10 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
 
   const handleResetDialogPosition = () => {
     setDialogPos(null);
+    setFabPos(null);
     try {
       localStorage.removeItem(DIALOG_POS_STORAGE_KEY);
+      localStorage.removeItem(FAB_POS_STORAGE_KEY);
     } catch {}
   };
 
@@ -550,8 +663,24 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
   const ultimaFonte = historico.length > 0 ? historico[historico.length - 1].fonte : null;
   const poweredLabel = formatModelLabel(ultimaFonte || modeloAtivo);
 
+  const computedDialogPos = useMemo(() => {
+    if (dialogPos) return dialogPos;
+    if (!fabPos || typeof window === 'undefined') return null;
+    const width = Math.min(420, window.innerWidth - 24);
+    const height = Math.min(630, Math.round(window.innerHeight * 0.76));
+    const fabW = fabRef.current?.offsetWidth || 148;
+    const fabH = fabRef.current?.offsetHeight || 44;
+    const preferredX = fabPos.x + fabW / 2 > window.innerWidth / 2
+      ? fabPos.x + fabW - width
+      : fabPos.x;
+    const preferredY = fabPos.y > height + 20
+      ? fabPos.y - height - 12
+      : fabPos.y + fabH + 12;
+    return clampDialogPosition(preferredX, preferredY);
+  }, [dialogPos, fabPos, isOpen]);
+
   return (
-    <div className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-[75] print:hidden">
+    <>
       {/* Janela Pop-up Flutuante e Arrastável de Interação em Tempo Real com Visão Contextual da Tela */}
       {isOpen && (
         <div
@@ -559,18 +688,17 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
           role="dialog"
           aria-label="Pop-up de Suporte IA em Tempo Real"
           style={
-            dialogPos
+            computedDialogPos
               ? {
-                  position: 'fixed',
-                  left: `${dialogPos.x}px`,
-                  top: `${dialogPos.y}px`,
+                  left: `${computedDialogPos.x}px`,
+                  top: `${computedDialogPos.y}px`,
                 }
               : undefined
           }
-          className={`${
-            dialogPos
-              ? 'fixed z-[76]'
-              : 'mb-3'
+          className={`fixed z-[76] print:hidden ${
+            computedDialogPos
+              ? ''
+              : 'bottom-32 md:bottom-20 right-3 sm:right-5'
           } w-[calc(100vw-1.5rem)] sm:w-[420px] h-[76dvh] max-h-[630px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
             isDraggingDialog
               ? 'transition-none ring-2 ring-sky-400/70 select-none'
@@ -609,12 +737,12 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {dialogPos && (
+              {(dialogPos || fabPos) && (
                 <button
                   type="button"
                   onClick={handleResetDialogPosition}
                   className="p-1.5 rounded-lg hover:bg-white/15 text-white/80 hover:text-white cursor-pointer"
-                  title="Restaurar posição padrão da janela"
+                  title="Restaurar posição padrão do botão e da janela"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
@@ -897,17 +1025,41 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
         </div>
       )}
 
-      {/* Botão Flutuante de Alta Visibilidade (compatível com navegadores/SOs antigos) */}
-      <div className="flex justify-end">
+      {/* Botão Flutuante Livremente Arrastável (Mouse e Toque • compatível com navegadores/SOs antigos) */}
+      <div
+        style={
+          fabPos
+            ? {
+                left: `${fabPos.x}px`,
+                top: `${fabPos.y}px`,
+              }
+            : undefined
+        }
+        className={`fixed z-[75] print:hidden ${
+          fabPos ? '' : 'bottom-20 md:bottom-5 right-3 sm:right-5'
+        }`}
+      >
         <button
+          ref={fabRef}
           type="button"
-          onClick={() => setIsOpen(prev => !prev)}
-          className={`sgep-ajuda-ia-fab inline-flex items-center gap-2 px-4 py-2.5 rounded-full font-bold transition-transform cursor-pointer active:scale-95 ${
-            isOpen ? 'sgep-ajuda-ia-fab-open' : ''
-          }`}
-          title={isOpen ? 'Fechar suporte IA' : 'Abrir suporte IA em tempo real (com visão da tela LGPD)'}
+          onPointerDown={handleFabPointerDown}
+          onPointerMove={handleFabPointerMove}
+          onPointerUp={handleFabPointerEnd}
+          onPointerCancel={handleFabPointerEnd}
+          onClick={handleFabClick}
+          className={`sgep-ajuda-ia-fab inline-flex items-center gap-2 pl-2.5 pr-4 py-2.5 rounded-full font-bold select-none touch-none ${
+            isDraggingFab
+              ? 'cursor-grabbing scale-[1.03] ring-2 ring-sky-300/80 transition-none'
+              : 'cursor-grab active:scale-95 transition-transform'
+          } ${isOpen ? 'sgep-ajuda-ia-fab-open' : ''}`}
+          title={
+            isOpen
+              ? 'Clique para fechar ou arraste para mover o botão pela tela'
+              : 'Clique para abrir o Suporte IA ou arraste para posicionar livremente na tela'
+          }
           aria-expanded={isOpen}
         >
+          <GripVertical className="w-3.5 h-3.5 opacity-75 shrink-0" aria-hidden="true" />
           {isOpen ? (
             <>
               <X className="w-4 h-4 shrink-0" />
@@ -922,6 +1074,6 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
           )}
         </button>
       </div>
-    </div>
+    </>
   );
 };

@@ -15,12 +15,25 @@ export interface ActiveParagraphInfo {
   hasCustom: boolean;
 }
 
+export type DocumentSectionFont = 'Times New Roman' | 'Arial' | 'Calibri';
+
+export const DOCUMENT_FONT_OPTIONS: ReadonlyArray<DocumentSectionFont> = [
+  'Arial',
+  'Times New Roman',
+  'Calibri',
+];
+
 export interface DocumentTypographySizes {
   cabecalho: number; // pt — Cabeçalho / Timbre institucional (padrão 11pt)
   metadados: number; // pt — Nº, Data, Destinatário e Assunto (padrão 11pt)
   vocativo: number; // pt — Chamamento inicial / Vocativo (padrão 12pt)
   fecho: number; // pt — Fecho oficial (padrão 12pt)
   assinatura: number; // pt — Bloco de assinatura (padrão 11pt)
+  fonteCabecalho?: DocumentSectionFont;
+  fonteMetadados?: DocumentSectionFont;
+  fonteVocativo?: DocumentSectionFont;
+  fonteFecho?: DocumentSectionFont;
+  fonteAssinatura?: DocumentSectionFont;
 }
 
 export const DEFAULT_DOCUMENT_TYPOGRAPHY: DocumentTypographySizes = {
@@ -29,7 +42,28 @@ export const DEFAULT_DOCUMENT_TYPOGRAPHY: DocumentTypographySizes = {
   vocativo: 12,
   fecho: 12,
   assinatura: 11,
+  fonteCabecalho: 'Arial',
+  fonteMetadados: 'Arial',
+  fonteVocativo: 'Arial',
+  fonteFecho: 'Arial',
+  fonteAssinatura: 'Arial',
 };
+
+export function normalizeSectionFont(val: unknown, fallback: DocumentSectionFont = 'Arial'): DocumentSectionFont {
+  if (val === 'Times New Roman' || val === 'Arial' || val === 'Calibri') return val;
+  return fallback;
+}
+
+export function sectionFontToCss(font?: DocumentSectionFont | null, mode: 'screen' | 'word' = 'screen'): string {
+  const f = font || 'Arial';
+  if (f === 'Times New Roman') {
+    return mode === 'word' ? "'Times New Roman', Times, serif" : '"Times New Roman", Times, Georgia, serif';
+  }
+  if (f === 'Calibri') {
+    return mode === 'word' ? 'Calibri, Candara, sans-serif' : 'Calibri, "Segoe UI", Arial, sans-serif';
+  }
+  return 'Arial, Helvetica, sans-serif';
+}
 
 export const FONT_SIZE_PT_OPTIONS = [8, 9, 10, 11, 12, 13, 14, 15, 16] as const;
 

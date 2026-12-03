@@ -3,11 +3,54 @@
 **Prefeitura Municipal de Rio Claro – RJ**  
 Secretaria Municipal de Administração (SMA) • Departamento de Recursos Humanos (DRH)
 
-Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estão registradas cronologicamente neste documento, desde a primeira versão institucional até a **v3.0 Oficial**.
+Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estão registradas cronologicamente neste documento, desde a primeira versão institucional até a **v3.5 Oficial**.
 
 ---
 
-## [3.0.0] — v3.0 Oficial (Atual)
+## [3.5.0] — v3.5 Oficial (Atual)
+
+### Reestruturação Temática do Redator Oficial & Produtividade Editorial
+- **Workspace em 4 Blocos Temáticos Recolhíveis + Barra de Navegação Rápida:**
+  - Reorganização completa da tela do Redator Oficial em 4 blocos numerados com resumo ao vivo no cabeçalho de cada seção: **01. Identificação, Destino e Numeração**, **02. Redação Oficial**, **03. Assinatura e Fecho** e **04. Timbrado, Aparência e SEI-RJ** (recolhido por padrão para manter a tela limpa e focada).
+  - **Modos "Ver Tudo" vs. "Por Etapa" (Foco):** alternância no topo do Redator entre visualizar todos os blocos empilhados ou trabalhar em um bloco temático por vez com botões *Anterior / Próximo*, sem perder o cursor nem o histórico de edição.
+  - **Cláusulas e Frases Oficiais (Inserção em 1 Clique):** gaveta categorizada dentro do bloco de redação (*Abertura*, *Instrução e Prazo*, *Fundamentação Legal* — Lei 14.133/2021, LGPD, Estatuto — e *Encerramento*) para inserir redação administrativa padronizada instantaneamente.
+  - **Histórico de Versões da Sessão (`Versões`) & Botão `Novo` Seguro:** salvamento de pontos de restauração nomeados durante a edição com restauração em 1 clique e backup automático antes de limpar os campos ao iniciar um novo documento.
+  - **Conferência Pré-Emissão (Checklist ao Vivo) & Zoom da Prévia A4 (`85%` | `100%` | `115%`):** faixa de validação em tempo real acima da folha A4 (Destinatário, Assunto, Texto, marcadores `[CAMPOS]` pendentes e Signatário) com salto direto ao bloco correspondente ao clicar em qualquer pendência.
+  - **Visualização Flutuante em Modo Folha Real (`Folha A4` / `Ofício` / `Carta` / `A5`):** botão no cabeçalho da janela flutuante que alterna instantaneamente para simulação fiel de impressão na proporção exata do papel escolhido (**A4 210×297 mm**, **Ofício 216×330 mm**, **Carta 216×279 mm** e **A5 148×210 mm**), com alternância **Retrato / Paisagem**, escala proporcional (**Ajustar**, **50%**, **75%** e **100%** real), tipografia e margens em centímetros idênticas à impressão/PDF, linhas tracejadas de **quebra de página** em tempo real e atalho direto **Imprimir**.
+  - **Rodapé de Ações Reorganizado:** mantém os botões essenciais em 1 clique (*Word `.doc`*, *PDF*, *Imprimir*, *Copiar p/ SEI* e ação principal *Emitir e Registrar / Enviar p/ Chefia*), agrupando ações secundárias (*Copiar Texto*, *`.txt`*, *Abrir E-mail* e *API SEI-RJ*) no menu **Mais**.
+
+### Tabelas Oficiais Interativas & Suíte Editorial Avançada
+- **Edição Estrutural de Tabelas (Incluir e Excluir Linhas/Colunas):**
+  - Barra contextual automática exibida ao clicar em qualquer célula no Modo Visual (e espelhada no painel *Inserir Tabela Oficial*) permitindo **+ Linha**, **− Excluir Linha**, **+ Coluna** (até 8 colunas), **− Excluir Coluna** e **Excluir Tabela**, preservando o cabeçalho e sincronizando em tempo real com Prévia A4, PDF, Word (`.doc`) e SEI-RJ.
+- **Suíte Editorial Completa (Modo Avançado):**
+  - Personalização individual de recuos e tabulações por parágrafo (`Tab` / `Shift+Tab`), controle de **Espaçamento entre Linhas** (`1,0` / `1,15` / `1,5` / `2,0`), visualizador de **Caracteres Não Imprimíveis (`¶`)** com alerta e limpeza de espaços duplos, **Localizar e Substituir (`Ctrl+H`)**, **Conversor de Caixa (`Aa▾`)**, **Símbolos Jurídicos (`§`) + Data por Extenso**, **Pincel de Formatação**, sobrescrito/subscrito (`x²` / `x₂`), métricas A4 em tempo real e salto rápido entre `[CAMPOS]`.
+  - **Chamamento Inicial (Vocativo) Editável** e campo editável **Matrícula nº** nas assinaturas (Individual e Dupla/Referendo), com priorização automática de Cargo em Comissão (Anexo I) ou Função Gratificada (Anexo II).
+
+### Personalização Granular por Usuário, Fontes por Item (`Aa Itens`) & Múltiplos Destinatários
+- **Fontes e Tamanhos por Item do Documento (`Aa Itens`):**
+  - Escolha independente da **fonte** (*Arial*, *Times New Roman* ou *Calibri*) e do **tamanho (pt)** para cada um dos 6 itens do documento (*Cabeçalho/Timbre*, *Dados/Assunto*, *Vocativo*, *Corpo do Texto*, *Fecho Oficial* e *Assinatura*), além de seletores rápidos **"Fonte p/ Todos"** e **"Tam. Todos"** para padronizar o documento inteiro em 1 clique.
+- **Personalização Completa do Timbrado, Endereço, Setor e Assinatura:**
+  - Posicionamento configurável do **Setor no Cabeçalho** (*Abaixo da Secretaria*, *Acima da Secretaria* ou *Oculto*).
+  - **Endereço Próprio da Secretaria / Setor** com controle de exibição (*Cabeçalho*, *Rodapé*, *Ambos* ou *Oculto*), controle de **CNPJ** e **Contato Institucional**, além de liga/desliga individual de elementos do cabeçalho (inclusive ocultar Brasão para impressão em papel pré-timbrado).
+  - Seleção individual dos **campos exibidos na Assinatura** (*Linha*, *Cargo/Função*, *Matrícula nº*, *Setor*, *Secretaria/Órgão* e *Prefeitura Municipal*) e alinhamento (*Esquerda*, *Centro* ou *Direita*).
+  - **Salvamento Individual por Usuário (isolado por matrícula):** *"Salvar Meu Padrão"* e biblioteca pessoal *"★ Meus Modelos"* preservando todas as preferências visuais e tipográficas de cada servidor.
+- **Múltiplos Destinatários (Documento de Mesmo Teor para 2+ Secretarias):**
+  - Inclusão de múltiplos destinatários (com atalho *"+ Todas as Secretarias"*) e escolha entre **Mesmo Nº (Conjunto / Circular)** (1 número único listando todos os destinatários e atalhos para Circular/vocativo plural) ou **1 Nº por Destinatário (Lote Individual)** com vias sequenciais independentes, **Impressão / PDF do Lote** (1 via por página A4) e integração com a **Pasta da Chefia**.
+
+### Assessoria Documental, Compatibilidade Legada & Documentação Integral
+- **Vínculo de Assessoria & Pasta da Chefia:**
+  - Delegação de redação (*"Elaborando para..."*) configurada pelo ADMIN por servidor, separação auditável **Elaborador × Signatário** com rodapé discreto opcional de gabinete, envio de minutas **sem consumir numeração oficial** (`AGUARDANDO CHEFIA`), conferência pela chefia com aprovação e numeração definitiva (`APROVADO CHEFIA`) ou devolução com observação (`DEVOLVIDO`).
+- **Botão Flutuante "Ajuda IA" Livremente Arrastável & Compatibilidade Legada:**
+  - O próprio botão flutuante **Ajuda IA** (assim como a janela do chat) agora pode ser **arrastado livremente** para qualquer ponto da tela pelo mouse ou toque, com memorização automática da posição (`localStorage`), proteção contra corte fora da tela ao redimensionar, ancoragem inteligente do chat e restauração em 1 clique para o canto padrão.
+  - Reforço de contraste e fundos sólidos com *fallback* de cor explícita em botões críticos (incluindo o botão flutuante de Ajuda IA), eliminando transparência indevida em computadores legados.
+- **Gestão Admin Responsiva para Celulares e Telas Pequenas:**
+  - Reestruturação completa do **Painel de Administração Municipal** (*Gestão Admin*) para smartphones e telas estreitas: tela cheia em celulares com cabeçalho compacto, abas roláveis confortáveis ao toque (`44px`), métricas rápidas integradas ao fluxo de rolagem, **visualização em cards otimizados para celular** em todas as tabelas densas (*Servidores & Senhas*, *Mapa de Numeração / Marco Zero* e *Quadro de Vagas Anexos I, II e Efetivos*) e modais secundários adaptados em formato folha inferior (*bottom sheet*) sem cortes horizontais.
+- **Ajuda, Manual A4 PDF, Busca Global e IA 100% Sincronizados:**
+  - Atualização integral da **Central de Ajuda**, do **Manual do Servidor em PDF**, da **Busca Global (`Ctrl+K`)** e da base de conhecimento do **Assistente IA** com todo o conjunto de recursos da v3.5.
+
+---
+
+## [3.0.0] — v3.0 Oficial
 
 ### Inteligência Artificial Aplicada, Privacidade LGPD & Copiloto em Tempo Real
 - **Módulo "Ler, Entender & Responder com IA" (Escudo LGPD Interativo):**

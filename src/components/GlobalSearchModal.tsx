@@ -64,10 +64,10 @@ const GUIA_TOPICS: GuiaTopicItem[] = [
   },
   {
     id: 'guia-escrever',
-    titulo: 'Redator Oficial (Modo Simples, Avançado, Múltiplos Destinatários e Matrícula)',
-    resumo: 'Múltiplos destinatários (Conjunto/Circular ou Lote), parágrafos individuais, ¶, Aa Itens, Ctrl+H, vocativo, matrícula e A4.',
+    titulo: 'Redator Oficial (4 Blocos Temáticos, Por Etapa, Cláusulas, Versões & Conferência)',
+    resumo: 'Blocos recolhíveis, modo Ver Tudo/Por Etapa, cláusulas oficiais em 1 clique, histórico de versões, conferência pré-emissão, zoom A4, múltiplos destinatários e Aa Itens.',
     aba: 'escrever',
-    keywords: 'redator escrever memorando oficio despacho circular decreto portaria pdf word wysiwyg rascunho avancado multiplos destinatarios varios secretarias mesmo teor conjunto lote individual paragrafo recuo espacamento nao imprimiveis aa itens localizar substituir ctrl+h caixa tabela simbolo juridico pincel vocativo chamamento matricula',
+    keywords: 'redator escrever memorando oficio despacho circular decreto portaria pdf word wysiwyg rascunho avancado blocos tematicos ver tudo por etapa foco clausulas rapidas frases oficiais versoes historico restauracao backup novo documento conferencia pre emissao checklist zoom previa 85 100 115 multiplos destinatarios varios secretarias mesmo teor conjunto lote individual paragrafo recuo espacamento nao imprimiveis aa itens fonte por item fontes todos arial times calibri localizar substituir ctrl+h caixa tabela excluir linha excluir coluna adicionar linha coluna simbolo juridico pincel vocativo chamamento matricula',
   },
   {
     id: 'guia-chefia',
@@ -78,10 +78,10 @@ const GUIA_TOPICS: GuiaTopicItem[] = [
   },
   {
     id: 'guia-estilos',
-    titulo: 'Estilos por Setor, Clonar PDF/DOCX e Assinatura Dupla',
-    resumo: 'Perfis visuais de Gabinete, PGM, CGM, SMF, clonagem de timbrado e referendo lado a lado com matrícula.',
+    titulo: 'Personalizar Timbrado, Endereço, Setor, Assinatura & Modelos Pessoais',
+    resumo: 'Posição do setor acima/abaixo da secretaria, endereço próprio no cabeçalho ou rodapé, campos da assinatura, salvamento por usuário e clonagem PDF/DOCX.',
     aba: 'estilos',
-    keywords: 'estilo visual clonar pdf docx odt timbrado assinatura dupla referendo prefeito secretario pgm gabinete controladoria fazenda licitacoes 14133 matricula',
+    keywords: 'estilo visual personalizar timbrado cabecalho rodape endereco secretaria setor acima abaixo ocultar brasao pre timbrado assinatura campos alinhamento matricula meu padrao modelo pessoal usuario clonar pdf docx odt assinatura dupla referendo prefeito secretario pgm gabinete controladoria fazenda licitacoes 14133',
   },
   {
     id: 'guia-importar',
