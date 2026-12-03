@@ -64,10 +64,10 @@ const GUIA_TOPICS: GuiaTopicItem[] = [
   },
   {
     id: 'guia-escrever',
-    titulo: 'Redator Oficial (Modo Simples, Avançado, Vocativo e Matrícula)',
-    resumo: 'Parágrafos individuais, espaçamento, ¶ não imprimíveis, Aa Itens, Ctrl+H, tabelas, vocativo, matrícula e exportação A4.',
+    titulo: 'Redator Oficial (Modo Simples, Avançado, Múltiplos Destinatários e Matrícula)',
+    resumo: 'Múltiplos destinatários (Conjunto/Circular ou Lote), parágrafos individuais, ¶, Aa Itens, Ctrl+H, vocativo, matrícula e A4.',
     aba: 'escrever',
-    keywords: 'redator escrever memorando oficio despacho decreto portaria pdf word wysiwyg rascunho avancado paragrafo recuo espacamento nao imprimiveis aa itens localizar substituir ctrl+h caixa tabela simbolo juridico pincel vocativo chamamento matricula',
+    keywords: 'redator escrever memorando oficio despacho circular decreto portaria pdf word wysiwyg rascunho avancado multiplos destinatarios varios secretarias mesmo teor conjunto lote individual paragrafo recuo espacamento nao imprimiveis aa itens localizar substituir ctrl+h caixa tabela simbolo juridico pincel vocativo chamamento matricula',
   },
   {
     id: 'guia-chefia',

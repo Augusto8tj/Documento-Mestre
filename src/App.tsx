@@ -1761,6 +1761,233 @@ export default function App() {
   };
   const [redatorSetorOrigem, setRedatorSetorOrigem] = useState(() => currentUser?.departamento?.trim() || 'Departamento de Recursos Humanos (DRH)');
   const [redatorDestinatario, setRedatorDestinatario] = useState('Secretaria Municipal de Saúde');
+  const [redatorDestinatariosExtras, setRedatorDestinatariosExtras] = useState<string[]>([]);
+  const [redatorModoMultiDestinatario, setRedatorModoMultiDestinatario] = useState<'CONJUNTO' | 'LOTE_INDIVIDUAL'>('CONJUNTO');
+  const [isMultiDestinatarioOpen, setIsMultiDestinatarioOpen] = useState(false);
+  const [redatorExtraDestInput, setRedatorExtraDestInput] = useState('');
+  const [redatorLoteEmitido, setRedatorLoteEmitido] = useState<Array<{ numero: string; destinatario: string; registro: RegistroNumeracao }>>([]);
+
+  // Helpers de Múltiplos Destinatários (Mesmo Teor: Conjunto/Circular ou Lote Individual)
+  const parseMultiDestinatarios = (raw?: string): { principal: string; extras: string[] } => {
+    const partes = String(raw || '')
+      .split(/\s*[;\n]+\s*/g)
+      .map(s => s.trim())
+      .filter(Boolean);
+    const unicos: string[] = [];
+    const seen = new Set<string>();
+    for (const item of partes) {
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        unicos.push(item);
+      }
+    }
+    return {
+      principal: unicos[0] || '',
+      extras: unicos.slice(1)
+    };
+  };
+
+  const applyDestinatarioString = (raw?: string) => {
+    const { principal, extras } = parseMultiDestinatarios(raw);
+    setRedatorDestinatario(principal);
+    setRedatorDestinatariosExtras(extras);
+    setIsMultiDestinatarioOpen(extras.length > 0);
+    setRedatorExtraDestInput('');
+    setRedatorLoteEmitido([]);
+  };
+
+  const listaDestinatariosAtivos = useMemo(() => {
+    const rawList = [redatorDestinatario, ...redatorDestinatariosExtras]
+      .flatMap(item => String(item || '').split(/\s*[;\n]+\s*/g))
+      .map(s => s.trim())
+      .filter(Boolean);
+    const unicos: string[] = [];
+    const seen = new Set<string>();
+    for (const item of rawList) {
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        unicos.push(item);
+      }
+    }
+    return unicos;
+  }, [redatorDestinatario, redatorDestinatariosExtras]);
+
+  const destinatarioCombinadoTexto = useMemo(
+    () => listaDestinatariosAtivos.join('; '),
+    [listaDestinatariosAtivos]
+  );
+
+  const isMultiDestinatarioAtivo = listaDestinatariosAtivos.length >= 2;
+  const isModoLoteIndividualAtivo = isMultiDestinatarioAtivo && redatorModoMultiDestinatario === 'LOTE_INDIVIDUAL' && redatorTipo !== 'EMAIL';
+
+  const formatDestinatarioComPreposicao = (nome?: string): string => {
+    const limpo = String(nome || '').trim();
+    if (!limpo) return 'À Secretaria Municipal de Saúde';
+    if (/^(à|às|ao|aos)\s/i.test(limpo)) return limpo;
+    if (/^(gabinete|departamento|setor|prefeito|vice-prefeito|secretário|procurador|controlador|diretor|chefe|coordenador|presidente|excelentíssimo|ilustríssimo|senhor|sr\.|dr\.|conselho|instituto|fundo|serviço|núcleo|órgão)/i.test(limpo)) {
+      return `Ao ${limpo}`;
+    }
+    return `À ${limpo}`;
+  };
+
+  const adicionarDestinatarioExtra = (valor: string) => {
+    const limpo = valor.trim();
+    if (!limpo) return;
+    setRedatorLoteEmitido([]);
+    if (!redatorDestinatario.trim()) {
+      setRedatorDestinatario(limpo);
+      return;
+    }
+    const jaExiste = listaDestinatariosAtivos.some(d => d.toLowerCase() === limpo.toLowerCase());
+    if (jaExiste) {
+      showToast(`"${limpo}" já está na lista de destinatários.`, 'Destinatário já incluído');
+      return;
+    }
+    setRedatorDestinatariosExtras(prev => [...prev, limpo]);
+    setIsMultiDestinatarioOpen(true);
+  };
+
+  const removerDestinatarioDaLista = (nomeRemover: string) => {
+    const alvoLower = nomeRemover.trim().toLowerCase();
+    const restante = listaDestinatariosAtivos.filter(d => d.toLowerCase() !== alvoLower);
+    setRedatorDestinatario(restante[0] || '');
+    setRedatorDestinatariosExtras(restante.slice(1));
+    setRedatorLoteEmitido([]);
+    if (restante.length <= 1) {
+      setRedatorModoMultiDestinatario('CONJUNTO');
+    }
+  };
+
+  const toggleDestinatarioChip = (chip: string) => {
+    if (!isMultiDestinatarioOpen && redatorDestinatariosExtras.length === 0) {
+      setRedatorDestinatario(chip);
+      setRedatorLoteEmitido([]);
+      return;
+    }
+    const jaExiste = listaDestinatariosAtivos.some(d => d.toLowerCase() === chip.toLowerCase());
+    if (jaExiste) {
+      if (listaDestinatariosAtivos.length === 1) return;
+      removerDestinatarioDaLista(chip);
+    } else {
+      adicionarDestinatarioExtra(chip);
+    }
+  };
+
+  const adicionarTodasSecretariasDestinatario = () => {
+    const secBaseOrigem = redatorSecretaria || activeSecretaria || '';
+    const candidatas = secretarias
+      .filter(s => Boolean(s.nome?.trim()) && !isSameSecretaria(s.nome, secBaseOrigem, secretarias))
+      .map(s => (s.sigla && !s.nome.includes(`(${s.sigla})`) ? `${s.nome} (${s.sigla})` : s.nome));
+    if (candidatas.length === 0) {
+      showToast('Nenhuma outra secretaria ativa encontrada no cadastro.', 'Cadastro de Secretarias', true);
+      return;
+    }
+    setRedatorDestinatario(candidatas[0]);
+    setRedatorDestinatariosExtras(candidatas.slice(1));
+    setIsMultiDestinatarioOpen(true);
+    setRedatorLoteEmitido([]);
+    showToast(`${candidatas.length} Secretarias Municipais adicionadas como destinatárias!`);
+  };
+
+  const isVocativoSingularAtual = (voc: string): boolean => {
+    const v = voc.trim().toLowerCase();
+    if (!v) return false;
+    return !/(prezados|senhores|secretários|titulares|diretores|chefes|servidores|aos\(|às\(|todos)/i.test(v);
+  };
+
+  const buildDestinatariosHtmlBlock = (
+    lista: string[],
+    fontSizeCss: string,
+    subFontSizeCss: string,
+    isWord: boolean = false
+  ): string => {
+    const efetivos = lista.length > 0 ? lista : ['Secretaria Municipal de Saúde'];
+    if (efetivos.length === 1) {
+      const linha = formatDestinatarioComPreposicao(efetivos[0]);
+      if (isWord) {
+        return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: Arial, sans-serif; font-size: ${fontSizeCss}; text-indent: 0;">
+          <strong>${linha}</strong><br>
+          <span style="font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</span>
+        </div>`;
+      }
+      return `<div style="margin-bottom: 18px;">
+        <p style="font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; margin: 0; line-height: 1.25;">${linha}</p>
+        <p style="font-size: ${subFontSizeCss}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>
+      </div>`;
+    }
+
+    const itensHtml = efetivos
+      .map(d => {
+        const linha = formatDestinatarioComPreposicao(d);
+        if (isWord) {
+          return `<p style="margin: 1.5pt 0; text-indent: 0; font-family: Arial, sans-serif; font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; line-height: 1.25;">• ${linha}</p>`;
+        }
+        return `<p style="font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; margin: 2px 0 0 0; line-height: 1.25;">• ${linha}</p>`;
+      })
+      .join('');
+
+    if (isWord) {
+      return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: Arial, sans-serif; text-indent: 0;">
+        <p style="margin: 0 0 3pt 0; text-indent: 0; font-size: ${subFontSizeCss}; font-weight: bold; color: #475569; text-transform: uppercase;">Aos(Às) Destinatários (${efetivos.length}):</p>
+        ${itensHtml}
+        <p style="margin: 3pt 0 0 0; text-indent: 0; font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</p>
+      </div>`;
+    }
+
+    return `<div style="margin-bottom: 18px;">
+      <p style="font-size: ${subFontSizeCss}; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.4px; margin: 0 0 4px 0;">Aos(Às) Destinatários (${efetivos.length}):</p>
+      ${itensHtml}
+      <p style="font-size: ${subFontSizeCss}; color: #475569; font-weight: 500; margin: 4px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>
+    </div>`;
+  };
+
+  const renderDestinatariosA4React = (
+    lista: string[],
+    metaPt: number,
+    context: 'preview' | 'print'
+  ) => {
+    const isPreviaLote =
+      isModoLoteIndividualAtivo &&
+      redatorLoteEmitido.length === 0 &&
+      lista.length >= 2;
+    const efetivos = isPreviaLote
+      ? [lista[0]]
+      : (lista.length > 0 ? lista : ['Secretaria Municipal de Saúde']);
+    const mainSize = ptToScreenFontSize(context === 'print' ? metaPt + 0.5 : metaPt, context);
+    const subSize = ptToScreenFontSize(Math.max(7.5, metaPt - 1.5), context);
+
+    return (
+      <div className={context === 'print' ? 'mb-6 font-sans' : 'mb-4 font-sans'} style={{ fontSize: ptToScreenFontSize(metaPt, context) }}>
+        {isPreviaLote && (
+          <div className="print:hidden mb-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-700">
+            <span>Prévia da via 1 de {lista.length} (Lote Individual — 1 nº por destinatário)</span>
+          </div>
+        )}
+        {efetivos.length === 1 ? (
+          <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: mainSize }}>
+            {formatDestinatarioComPreposicao(efetivos[0])}
+          </p>
+        ) : (
+          <div className="space-y-0.5">
+            <p className="font-bold text-slate-500 uppercase tracking-wide leading-tight mb-1" style={{ fontSize: subSize }}>
+              Aos(Às) Destinatários ({efetivos.length}):
+            </p>
+            {efetivos.map((destItem, idx) => (
+              <p key={idx} className="font-bold text-slate-900 leading-tight" style={{ fontSize: mainSize }}>
+                • {formatDestinatarioComPreposicao(destItem)}
+              </p>
+            ))}
+          </div>
+        )}
+        <p className={context === 'print' ? 'text-slate-700 font-medium leading-tight mt-0.5' : 'text-slate-600 font-medium leading-tight mt-0.5'} style={{ fontSize: subSize }}>
+          Prefeitura Municipal de Rio Claro – RJ
+        </p>
+      </div>
+    );
+  };
+
   const [redatorTratamento, setRedatorTratamento] = useState('À / Ao');
   const [redatorAssunto, setRedatorAssunto] = useState('Quantitativo de Servidores e Informações de Folha');
   const [redatorReferenciaDoc, setRedatorReferenciaDoc] = useState('');
@@ -1908,6 +2135,8 @@ export default function App() {
     tipo: RedatorTipoDocumento;
     assunto: string;
     destinatario: string;
+    destinatariosExtras?: string[];
+    modoMultiDestinatario?: 'CONJUNTO' | 'LOTE_INDIVIDUAL';
     tratamento: string;
     referenciaDoc: string;
     processoSei?: string;
@@ -3359,7 +3588,14 @@ export default function App() {
   const restaurarRascunhoRedator = (draft: RedatorDraftPayload) => {
     setRedatorTipo(draft.tipo || 'MEMORANDO');
     setRedatorAssunto(draft.assunto || '');
-    setRedatorDestinatario(draft.destinatario || '');
+    if (Array.isArray(draft.destinatariosExtras) && draft.destinatariosExtras.length > 0) {
+      setRedatorDestinatario(draft.destinatario || '');
+      setRedatorDestinatariosExtras(draft.destinatariosExtras);
+      setIsMultiDestinatarioOpen(true);
+    } else {
+      applyDestinatarioString(draft.destinatario || '');
+    }
+    setRedatorModoMultiDestinatario(draft.modoMultiDestinatario === 'LOTE_INDIVIDUAL' ? 'LOTE_INDIVIDUAL' : 'CONJUNTO');
     setRedatorTratamento(draft.tratamento || 'À / Ao');
     setRedatorReferenciaDoc(draft.referenciaDoc || '');
     setRedatorProcessoSei(draft.processoSei || '');
@@ -3443,7 +3679,14 @@ export default function App() {
             redatorDraftSkipNextPromptRef.current = true;
             setRedatorTipo(parsed.tipo || 'MEMORANDO');
             setRedatorAssunto(parsed.assunto || '');
-            setRedatorDestinatario(parsed.destinatario || '');
+            if (Array.isArray(parsed.destinatariosExtras) && parsed.destinatariosExtras.length > 0) {
+              setRedatorDestinatario(parsed.destinatario || '');
+              setRedatorDestinatariosExtras(parsed.destinatariosExtras);
+              setIsMultiDestinatarioOpen(true);
+            } else {
+              applyDestinatarioString(parsed.destinatario || '');
+            }
+            setRedatorModoMultiDestinatario(parsed.modoMultiDestinatario === 'LOTE_INDIVIDUAL' ? 'LOTE_INDIVIDUAL' : 'CONJUNTO');
             setRedatorTratamento(parsed.tratamento || 'À / Ao');
             setRedatorReferenciaDoc(parsed.referenciaDoc || '');
             setRedatorProcessoSei(parsed.processoSei || '');
@@ -3541,6 +3784,8 @@ export default function App() {
         tipo: redatorTipo,
         assunto: redatorAssunto,
         destinatario: redatorDestinatario,
+        destinatariosExtras: redatorDestinatariosExtras,
+        modoMultiDestinatario: redatorModoMultiDestinatario,
         tratamento: redatorTratamento,
         referenciaDoc: redatorReferenciaDoc,
         processoSei: redatorProcessoSei,
@@ -3577,6 +3822,8 @@ export default function App() {
     redatorTipo,
     redatorAssunto,
     redatorDestinatario,
+    redatorDestinatariosExtras,
+    redatorModoMultiDestinatario,
     redatorTratamento,
     redatorReferenciaDoc,
     redatorProcessoSei,
@@ -3618,7 +3865,8 @@ export default function App() {
     setRedatorNumero('');
     setRedatorReferenciaDoc('');
     setRedatorProcessoSei(doc.processoSei || extractProcessoSeiFromText(doc.assunto) || '');
-    setRedatorDestinatario(doc.destinatario && doc.destinatario !== 'Não informado' ? doc.destinatario : '');
+    applyDestinatarioString(doc.destinatario && doc.destinatario !== 'Não informado' ? doc.destinatario : '');
+    setRedatorModoMultiDestinatario('CONJUNTO');
     setRedatorAssunto(doc.assunto || '');
     setRedatorVocativo(doc.vocativo !== undefined ? doc.vocativo : getDefaultVocativoForTipo(tipoFinal));
 
@@ -3645,7 +3893,8 @@ export default function App() {
     setRedatorTipo(tipoResp);
     setRedatorReferenciaDoc(`${doc.tipoDocumento} nº ${doc.numero}`);
     setRedatorProcessoSei(doc.processoSei || extractProcessoSeiFromText(doc.assunto) || '');
-    setRedatorDestinatario(doc.destinatario && doc.destinatario !== 'Não informado' ? doc.destinatario : '');
+    applyDestinatarioString(doc.destinatario && doc.destinatario !== 'Não informado' ? doc.destinatario : '');
+    setRedatorModoMultiDestinatario('CONJUNTO');
     setRedatorAssunto(`Em resposta ao ${doc.tipoDocumento} nº ${doc.numero} – ${doc.assunto}`);
     setRedatorVocativo(getDefaultVocativoForTipo(tipoResp));
     setRedatorTexto(
@@ -3708,7 +3957,8 @@ export default function App() {
     setRedatorTipo(tipoFinal);
     setRedatorNumero(isMinutaPendenteOuDevolvida(mergedDoc) ? '' : mergedDoc.numero);
     setRedatorAssunto(assuntoSemTagSei);
-    setRedatorDestinatario(mergedDoc.destinatario && mergedDoc.destinatario !== 'Não informado' ? mergedDoc.destinatario : '');
+    applyDestinatarioString(mergedDoc.destinatario && mergedDoc.destinatario !== 'Não informado' ? mergedDoc.destinatario : '');
+    setRedatorModoMultiDestinatario('CONJUNTO');
     setRedatorProcessoSei(seiExtraido);
     setRedatorReferenciaDoc(mergedDoc.referenciaDoc || '');
     setRedatorVocativo(
@@ -3800,7 +4050,7 @@ export default function App() {
       processoSeiLimpo && !assuntoBase.toUpperCase().includes(processoSeiLimpo)
         ? `${assuntoBase} [${processoSeiLimpo}]`
         : assuntoBase;
-    const destFinal = redatorDestinatario.trim() || 'Não informado';
+    const destFinal = destinatarioCombinadoTexto || 'Não informado';
     const deptoFinal = redatorSetorOrigem.trim() || editingSavedDoc.departamento || '';
 
     const oldAssunto = String(editingSavedDoc.assunto || '').trim();
@@ -3867,7 +4117,7 @@ export default function App() {
       processoSeiLimpo && !assuntoBase.toUpperCase().includes(processoSeiLimpo)
         ? `${assuntoBase} [${processoSeiLimpo}]`
         : assuntoBase;
-    const destinatarioFinal = redatorDestinatario.trim() || 'Não informado';
+    const destinatarioFinal = destinatarioCombinadoTexto || 'Não informado';
     const deptoFinal = redatorSetorOrigem.trim() || editingSavedDoc.departamento || '';
     const servidorIdentificado = currentUser.matricula
       ? `${currentUser.nome} (${currentUser.matricula})`
@@ -3983,7 +4233,7 @@ export default function App() {
     redatorDraftSkipNextPromptRef.current = true;
     setPendingRedatorDraft(null);
     handleSelecionarTipoRedator(payload.tipoDocumento);
-    setRedatorDestinatario(payload.destinatario || '');
+    applyDestinatarioString(payload.destinatario || '');
     setRedatorAssunto(payload.assunto || '');
     setRedatorReferenciaDoc(payload.referencia || '');
     setRedatorProcessoSei(payload.processoSei || '');
@@ -4998,7 +5248,9 @@ export default function App() {
     const assuntoFinal = processoSeiLimpo && !assuntoBase.toUpperCase().includes(processoSeiLimpo)
       ? `${assuntoBase} [${processoSeiLimpo}]`
       : assuntoBase;
-    const destinatarioFinal = redatorDestinatario.trim() || 'Não informado';
+    const listaDest = listaDestinatariosAtivos.length > 0 ? listaDestinatariosAtivos : ['Não informado'];
+    const isLoteIndividual = listaDest.length >= 2 && redatorModoMultiDestinatario === 'LOTE_INDIVIDUAL' && tipoDoc !== 'EMAIL';
+    const destinatarioFinal = listaDest.join('; ') || 'Não informado';
     const usuarioLogado = currentUser?.nome || 'Servidor Municipal';
     const servidorIdentificado = currentUser ? (currentUser.matricula ? `${currentUser.nome} (${currentUser.matricula})` : currentUser.nome) : 'Servidor Municipal';
 
@@ -5063,6 +5315,137 @@ export default function App() {
         segundaMatricula: redatorSegundaMatricula.trim() || undefined,
       } : {}),
     };
+
+    // FLUXO EM LOTE INDIVIDUALIZADO: 1 número oficial sequencial por destinatário
+    if (isLoteIndividual) {
+      let listaBaseNumeracoes = [...numeracoes];
+      const novosRegistros: RegistroNumeracao[] = [];
+      const novosLogs: RegistroLog[] = [];
+      let usadosSheets = 0;
+
+      for (const destIndividual of listaDest) {
+        let numeroGeradoItem = '';
+        let dataHoraItem = new Date().toISOString();
+        let secResp = secAlvo;
+        let deptoResp = deptoAlvo;
+
+        if (useRealApi) {
+          try {
+            const response = await fetchWithTimeout(realApiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'GERAR_NUMERO',
+                tipoDocumento: tipoDoc,
+                assunto: assuntoFinal,
+                destinatario: destIndividual,
+                secretaria: secAlvo,
+                departamento: deptoAlvo,
+                servidor: servidorIdentificado,
+                elaboradoPor: servidorIdentificado,
+                assinadoPor: signatarioLimpo,
+                redigidoEmNomeDe: isRedigidoParaTerceiro,
+                sigla: siglaAlvo,
+                incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+                sequenciaGlobal: isTipoGlobal,
+                processoSei: processoSeiLimpo,
+                conteudo: redatorTexto,
+                usuarioLogado: servidorIdentificado,
+                token: currentUser?.token || ''
+              })
+            }, 8000);
+            const textResp = await response.text();
+            const json = JSON.parse(textResp);
+            if (json.success && json.numeroGerado) {
+              numeroGeradoItem = json.numeroGerado;
+              dataHoraItem = json.dataHora || dataHoraItem;
+              secResp = json.secretaria || secAlvo;
+              deptoResp = json.departamento || deptoAlvo;
+              usadosSheets += 1;
+            }
+          } catch (err) {
+            console.warn('Falha no Sheets durante emissão em lote; aplicando contingência local para:', destIndividual, err);
+          }
+        }
+
+        if (!numeroGeradoItem) {
+          const proximoSeqItem = getNextSequentialForSecretaria(listaBaseNumeracoes, tipoDoc, secAlvo, anoAtual, secretarias, configNumeracao);
+          numeroGeradoItem = formatNumeroOficialSequencial(proximoSeqItem, anoAtual, incluirSiglaNoNumero, siglaAlvo, isTipoGlobal);
+        }
+
+        const novoRegItem: RegistroNumeracao = {
+          dataHora: dataHoraItem,
+          tipoDocumento: tipoDoc,
+          numero: numeroGeradoItem,
+          assunto: assuntoFinal,
+          usuario: servidorIdentificado,
+          servidor: servidorIdentificado,
+          destinatario: destIndividual,
+          secretaria: secResp,
+          departamento: deptoResp,
+          incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+          ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
+          conteudo: redatorTexto,
+          referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+          vocativo: redatorVocativo.trim(),
+          fecho: redatorFecho,
+          estiloId: activeDocumentStyle.id,
+          ...delegationMeta,
+        };
+
+        saveDocSnapshot(novoRegItem);
+        listaBaseNumeracoes = [novoRegItem, ...listaBaseNumeracoes];
+        novosRegistros.push(novoRegItem);
+        novosLogs.push({
+          dataHora: dataHoraItem,
+          usuario: servidorIdentificado,
+          acao: isRedigidoParaTerceiro ? 'EMITIR_POR_ASSESSORIA' : 'GERAR_NUMERO',
+          docId: numeroGeradoItem,
+          detalhes: `[Lote ${novosRegistros.length}/${listaDest.length}] ${isRedigidoParaTerceiro ? `Elaborado por ${servidorIdentificado} em nome de ${signatarioLimpo} • ` : ''}Emitiu ${tipoDoc} ${numeroGeradoItem} (${secResp} - ${deptoResp}) | Dest: ${destIndividual} | Assunto: ${assuntoFinal}`
+        });
+      }
+
+      const loteFormatado = novosRegistros.map(r => ({
+        numero: r.numero,
+        destinatario: r.destinatario,
+        registro: r,
+      }));
+
+      setNumeracoes(prev => {
+        const withoutOldMinuta = editingSavedDoc?.minutaId
+          ? prev.filter(item => item.minutaId !== editingSavedDoc.minutaId)
+          : prev;
+        const next = [...[...novosRegistros].reverse(), ...withoutOldMinuta];
+        saveMinutasChefiaLocais(next);
+        return next;
+      });
+      setLogs(prev => [...[...novosLogs].reverse(), ...prev]);
+      setRedatorLoteEmitido(loteFormatado);
+      setRedatorNumero(loteFormatado[0].numero);
+      setRedatorDestinatario(loteFormatado[0].destinatario);
+      setRedatorDestinatariosExtras([]);
+      setEditingSavedDoc(loteFormatado[0].registro);
+
+      setSugestoes(prev => {
+        const destSet = new Set(prev.destinatarios);
+        const assSet = new Set(prev.assuntos);
+        listaDest.forEach(d => { if (d && d !== 'Não informado') destSet.add(d); });
+        if (assuntoFinal && assuntoFinal !== 'Sem Assunto Definido') assSet.add(assuntoFinal);
+        return {
+          destinatarios: Array.from(destSet).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+          assuntos: Array.from(assSet).sort((a, b) => a.localeCompare(b, 'pt-BR'))
+        };
+      });
+
+      limparRascunhoRedator();
+      const faixa = `${loteFormatado[0].numero} → ${loteFormatado[loteFormatado.length - 1].numero}`;
+      showToast(
+        `Lote emitido com sucesso: ${loteFormatado.length} vias sequenciais (${faixa})${usadosSheets > 0 ? ' gravadas no Google Sheets' : ''}! Clique em "Imprimir / Salvar PDF do Lote" para baixar todas as vias juntas.`,
+        'Emissão em Lote Concluída'
+      );
+      setIsRedatorGeneratingNumber(false);
+      return;
+    }
 
     if (useRealApi) {
       try {
@@ -5132,7 +5515,7 @@ export default function App() {
             acao: isRedigidoParaTerceiro ? 'EMITIR_POR_ASSESSORIA' : 'GERAR_NUMERO',
             docId: json.numeroGerado,
             detalhes: isRedigidoParaTerceiro
-              ? `Elaborado por ${servidorIdentificado} em nome de ${signatarioLimpo} (${cargoSignatarioLimpo || 'Chefia'}) • ${tipoDoc} ${json.numeroGerado} (${secAlvo}) | Assunto: ${assuntoFinal}`
+              ? `Elaborado por ${servidorIdentificado} em nome de ${signatarioLimpo} (${cargoSignatarioLimpo || 'Chefia'}) • ${tipoDoc} ${json.numeroGerado} (${secAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
               : `Emitiu ${tipoDoc} ${json.numeroGerado} (${secAlvo} - ${deptoAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
           }, ...prev]);
           setEditingSavedDoc(novoReg);
@@ -5202,7 +5585,7 @@ export default function App() {
     setSugestoes(prev => {
       const destSet = new Set(prev.destinatarios);
       const assSet = new Set(prev.assuntos);
-      if (destinatarioFinal && destinatarioFinal !== 'Não informado') destSet.add(destinatarioFinal);
+      listaDest.forEach(d => { if (d && d !== 'Não informado') destSet.add(d); });
       if (assuntoFinal && assuntoFinal !== 'Sem Assunto Definido') assSet.add(assuntoFinal);
       return {
         destinatarios: Array.from(destSet).sort((a, b) => a.localeCompare(b, 'pt-BR')),
@@ -5219,7 +5602,7 @@ export default function App() {
     setIsRedatorGeneratingNumber(false);
   };
 
-  // Modo Conferência (Sem Queimar Número): envia minuta para a Pasta da Chefia aprovar/assinar
+  // Modo Conferência (Sem Queimar Número): envia minuta(s) para a Pasta da Chefia aprovar/assinar
   const handleEnviarMinutaParaChefia = () => {
     if (!currentUser) return;
     if (!redatorTexto.trim() && !redatorAssunto.trim()) {
@@ -5233,7 +5616,8 @@ export default function App() {
     const assuntoFinal = processoSeiLimpo && !assuntoBase.toUpperCase().includes(processoSeiLimpo)
       ? `${assuntoBase} [${processoSeiLimpo}]`
       : assuntoBase;
-    const destinatarioFinal = redatorDestinatario.trim() || 'Não informado';
+    const listaDest = listaDestinatariosAtivos.length > 0 ? listaDestinatariosAtivos : ['Não informado'];
+    const isLoteMinutas = listaDest.length >= 2 && redatorModoMultiDestinatario === 'LOTE_INDIVIDUAL' && tipoDoc !== 'EMAIL';
     const servidorIdentificado = currentUser.matricula
       ? `${currentUser.nome} (${currentUser.matricula})`
       : currentUser.nome;
@@ -5246,71 +5630,85 @@ export default function App() {
     );
     const deptoAlvo = redatorSetorOrigem.trim() || currentUser.departamento?.trim() || 'Gabinete';
     const nowIso = new Date().toISOString();
-    const isReenvio = Boolean(editingSavedDoc?.minutaId && isMinutaPendenteOuDevolvida(editingSavedDoc));
-    const minutaIdFinal = isReenvio
-      ? editingSavedDoc!.minutaId!
-      : `MIN-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
+    const isReenvio = !isLoteMinutas && Boolean(editingSavedDoc?.minutaId && isMinutaPendenteOuDevolvida(editingSavedDoc));
+    const baseStamp = String(Date.now()).slice(-5);
 
-    const novaMinuta: RegistroNumeracao = {
-      dataHora: nowIso,
-      tipoDocumento: tipoDoc,
-      numero: `MINUTA (${minutaIdFinal})`,
-      assunto: assuntoFinal,
-      usuario: servidorIdentificado,
-      servidor: servidorIdentificado,
-      destinatario: destinatarioFinal,
-      secretaria: secAlvo,
-      departamento: deptoAlvo,
-      incluirSigla: incluirSiglaNoNumero,
-      ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
-      conteudo: redatorTexto,
-      referenciaDoc: redatorReferenciaDoc.trim() || undefined,
-      vocativo: redatorVocativo.trim(),
-      fecho: redatorFecho,
-      estiloId: activeDocumentStyle.id,
-      elaboradoPor: editingSavedDoc?.elaboradoPor || servidorIdentificado,
-      elaboradoPorMatricula: editingSavedDoc?.elaboradoPorMatricula || currentUser.matricula,
-      assinadoPor: signatarioLimpo,
-      assinadoPorCargo: cargoSignatarioLimpo || undefined,
-      assinadoPorMatricula: matSignatarioLimpa || undefined,
-      redigidoEmNomeDe: true,
-      exibirRodapeElaborador: redatorExibirRodapeElaborador,
-      statusFluxo: 'AGUARDANDO_APROVACAO',
-      minutaId: minutaIdFinal,
-      notaAssessoria: redatorNotaAssessoria.trim() || undefined,
-      observacaoChefia: undefined,
-      devolvidoEm: undefined,
-      devolvidoPor: undefined,
-      modoAssinatura: redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO' || redatorModoAssinatura === 'COMISSAO_PAD' || redatorModoAssinatura === 'TAC_CAC' ? redatorModoAssinatura : 'INDIVIDUAL',
-      ...(redatorModoAssinatura === 'DUPLA_REFERENDO' ? {
-        segundoSignatario: redatorSegundoSignatario.trim() || undefined,
-        segundoCargo: redatorSegundoCargo.trim() || undefined,
-        segundaSecretaria: redatorSegundaSecretaria.trim() || undefined,
-        segundaMatricula: redatorSegundaMatricula.trim() || undefined,
-      } : {}),
-    };
+    const destinosAEnviar = isLoteMinutas ? listaDest : [listaDest.join('; ') || 'Não informado'];
+    const novasMinutas: RegistroNumeracao[] = destinosAEnviar.map((destItem, idx) => {
+      const minutaIdItem = isReenvio && idx === 0
+        ? editingSavedDoc!.minutaId!
+        : `MIN-${new Date().getFullYear()}-${baseStamp}${destinosAEnviar.length > 1 ? `-${idx + 1}` : ''}`;
 
-    saveDocSnapshot(novaMinuta);
+      const minutaObj: RegistroNumeracao = {
+        dataHora: nowIso,
+        tipoDocumento: tipoDoc,
+        numero: `MINUTA (${minutaIdItem})`,
+        assunto: assuntoFinal,
+        usuario: servidorIdentificado,
+        servidor: servidorIdentificado,
+        destinatario: destItem,
+        secretaria: secAlvo,
+        departamento: deptoAlvo,
+        incluirSigla: incluirSiglaNoNumero,
+        ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
+        conteudo: redatorTexto,
+        referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+        vocativo: redatorVocativo.trim(),
+        fecho: redatorFecho,
+        estiloId: activeDocumentStyle.id,
+        elaboradoPor: editingSavedDoc?.elaboradoPor || servidorIdentificado,
+        elaboradoPorMatricula: editingSavedDoc?.elaboradoPorMatricula || currentUser.matricula,
+        assinadoPor: signatarioLimpo,
+        assinadoPorCargo: cargoSignatarioLimpo || undefined,
+        assinadoPorMatricula: matSignatarioLimpa || undefined,
+        redigidoEmNomeDe: true,
+        exibirRodapeElaborador: redatorExibirRodapeElaborador,
+        statusFluxo: 'AGUARDANDO_APROVACAO',
+        minutaId: minutaIdItem,
+        notaAssessoria: redatorNotaAssessoria.trim() || undefined,
+        observacaoChefia: undefined,
+        devolvidoEm: undefined,
+        devolvidoPor: undefined,
+        modoAssinatura: redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO' || redatorModoAssinatura === 'COMISSAO_PAD' || redatorModoAssinatura === 'TAC_CAC' ? redatorModoAssinatura : 'INDIVIDUAL',
+        ...(redatorModoAssinatura === 'DUPLA_REFERENDO' ? {
+          segundoSignatario: redatorSegundoSignatario.trim() || undefined,
+          segundoCargo: redatorSegundoCargo.trim() || undefined,
+          segundaSecretaria: redatorSegundaSecretaria.trim() || undefined,
+          segundaMatricula: redatorSegundaMatricula.trim() || undefined,
+        } : {}),
+      };
+      saveDocSnapshot(minutaObj);
+      return minutaObj;
+    });
+
+    const idsSubstituir = new Set(novasMinutas.map(m => m.minutaId));
+    if (editingSavedDoc?.minutaId) idsSubstituir.add(editingSavedDoc.minutaId);
+
     setNumeracoes(prev => {
-      const filtered = prev.filter(item => item.minutaId !== minutaIdFinal);
-      const next = [novaMinuta, ...filtered];
+      const filtered = prev.filter(item => !item.minutaId || !idsSubstituir.has(item.minutaId));
+      const next = [...[...novasMinutas].reverse(), ...filtered];
       saveMinutasChefiaLocais(next);
       return next;
     });
 
-    setLogs(prev => [{
-      dataHora: nowIso,
-      usuario: servidorIdentificado,
-      acao: isReenvio ? 'REENVIAR_MINUTA_CHEFIA' : 'ENVIAR_MINUTA_CHEFIA',
-      docId: minutaIdFinal,
-      detalhes: `${isReenvio ? 'Reenviou' : 'Enviou'} minuta de ${tipoDoc} para conferência/assinatura de ${signatarioLimpo} (${cargoSignatarioLimpo || 'Chefia'}) sem consumir numeração oficial | Assunto: ${assuntoFinal}${redatorNotaAssessoria.trim() ? ` | Nota: ${redatorNotaAssessoria.trim()}` : ''}`
-    }, ...prev]);
+    setLogs(prev => [
+      ...[...novasMinutas].reverse().map(m => ({
+        dataHora: nowIso,
+        usuario: servidorIdentificado,
+        acao: isReenvio ? 'REENVIAR_MINUTA_CHEFIA' : 'ENVIAR_MINUTA_CHEFIA',
+        docId: m.minutaId || m.numero,
+        detalhes: `${isReenvio ? 'Reenviou' : 'Enviou'} minuta de ${tipoDoc} para conferência/assinatura de ${signatarioLimpo} (${cargoSignatarioLimpo || 'Chefia'}) sem consumir numeração oficial | Dest: ${m.destinatario} | Assunto: ${assuntoFinal}${redatorNotaAssessoria.trim() ? ` | Nota: ${redatorNotaAssessoria.trim()}` : ''}`
+      })),
+      ...prev
+    ]);
 
     limparRascunhoRedator();
-    setEditingSavedDoc(novaMinuta);
+    setEditingSavedDoc(novasMinutas[0]);
     setIsRedatorModalOpen(false);
     showToast(
-      `Minuta ${minutaIdFinal} enviada para a Pasta de Conferência de ${signatarioLimpo} (nenhum número oficial foi consumido ainda).`,
+      novasMinutas.length > 1
+        ? `${novasMinutas.length} minutas individuais enviadas para a Pasta de Conferência de ${signatarioLimpo} (nenhum número oficial foi consumido ainda).`
+        : `Minuta ${novasMinutas[0].minutaId} enviada para a Pasta de Conferência de ${signatarioLimpo} (nenhum número oficial foi consumido ainda).`,
       'Enviado para Chefia'
     );
   };
@@ -5422,7 +5820,7 @@ export default function App() {
         setRedatorTipo(tipoDoc);
         setRedatorNumero(numeroFinal);
         setRedatorAssunto(docAprovado.assunto);
-        setRedatorDestinatario(docAprovado.destinatario || '');
+        applyDestinatarioString(docAprovado.destinatario || '');
         if (docAprovado.conteudo) setRedatorTexto(docAprovado.conteudo);
         if (docAprovado.assinadoPor) setRedatorSignatario(docAprovado.assinadoPor);
         if (docAprovado.assinadoPorCargo) setRedatorCargo(docAprovado.assinadoPorCargo);
@@ -5527,10 +5925,13 @@ export default function App() {
       setIsRedatorLetterheadOpen(true);
       return;
     }
+    const eraLote = isModoLoteIndividualAtivo && !redatorNumero;
     if (!redatorNumero) {
       await handleGerarNumeroNoRedator();
     }
-    showToast('Documento oficial registrado no Livro de Numeração!');
+    if (!eraLote) {
+      showToast('Documento oficial registrado no Livro de Numeração!');
+    }
     setIsRedatorLetterheadOpen(true);
   };
 
@@ -5543,7 +5944,7 @@ export default function App() {
     const res = await copyDocumentForSei({
       tipoDocumento: redatorTipo,
       assunto: redatorAssunto,
-      destinatario: redatorDestinatario,
+      destinatario: destinatarioCombinadoTexto || redatorDestinatario,
       referenciaDoc: redatorReferenciaDoc,
       processoSei: redatorProcessoSei,
       texto: redatorTexto,
@@ -6527,7 +6928,11 @@ export default function App() {
   const handleBaixarDocxRedator = () => {
     const numTexto = redatorTipo === 'EMAIL' ? 'COMUNICAÇÃO ELETRÔNICA INSTITUCIONAL (E-MAIL)' : getDocumentoPrefixo(redatorTipo, redatorNumero);
     const dataFormatada = redatorData || new Date().toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' });
-    const dest = redatorDestinatario.trim() || 'Secretaria Municipal de Saúde';
+    const listaDestWord =
+      isModoLoteIndividualAtivo && redatorLoteEmitido.length === 0 && listaDestinatariosAtivos.length >= 2
+        ? [listaDestinatariosAtivos[0]]
+        : (listaDestinatariosAtivos.length > 0 ? listaDestinatariosAtivos : ['Secretaria Municipal de Saúde']);
+    const dest = listaDestWord.join('; ') || 'Secretaria Municipal de Saúde';
     const ass = redatorAssunto.trim() || 'Quantitativo de Servidores e Informações de Folha';
     const texto = redatorTexto || '';
     const fecho = redatorFecho || (redatorTipo === 'PORTARIA' ? 'Dê-se ciência, registre-se, publique-se e cumpra-se.' : 'Atenciosamente,');
@@ -6638,10 +7043,7 @@ export default function App() {
             <td align="right" style="font-family: Arial, sans-serif; font-size: ${Math.max(8, metaPt - 1)}pt; color: #475569; text-align: right; padding: 0;">Rio Claro-RJ, ${dataFormatada}</td>
           </tr>
         </table>
-        <div style="margin-top: 14pt; margin-bottom: 14pt; font-family: Arial, sans-serif; font-size: ${metaPt}pt; text-indent: 0;">
-          <strong>${dest.startsWith('À') || dest.startsWith('Ao') ? dest : 'À ' + dest}</strong><br>
-          <span style="font-size: ${Math.max(7.5, metaPt - 1.5)}pt; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</span>
-        </div>
+        ${buildDestinatariosHtmlBlock(listaDestWord, `${metaPt}pt`, `${Math.max(7.5, metaPt - 1.5)}pt`, true)}
         <div style="margin-bottom: 18pt; font-family: Arial, sans-serif; font-size: ${metaPt}pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 6pt; text-indent: 0;">
           <strong>Assunto: </strong> ${ass}
         </div>
@@ -6865,7 +7267,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       `${redatorTipo} ${numTexto}`,
       `Data: ${redatorData || ''}`,
       redatorReferenciaDoc ? `Referência: ${redatorReferenciaDoc}` : '',
-      redatorDestinatario ? `Destinatário: ${redatorDestinatario}` : '',
+      listaDestinatariosAtivos.length > 1
+        ? `Destinatários (${listaDestinatariosAtivos.length}):\n${listaDestinatariosAtivos.map(d => `  - ${d}`).join('\n')}`
+        : (destinatarioCombinadoTexto ? `Destinatário: ${destinatarioCombinadoTexto}` : ''),
       redatorEmailCc ? `Cc: ${redatorEmailCc}` : '',
       redatorAssunto ? `Assunto / Ementa: ${redatorAssunto}` : '',
       '-'.repeat(60),
@@ -6936,8 +7340,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     }
   };
 
-  // Constrói o elemento timbrado oficial em padrão A4 (794px) pronto para captura PDF
-  const construirElementoTimbradoParaCaptura = (): HTMLElement => {
+  // Constrói o elemento timbrado oficial em padrão A4 (794px) pronto para captura PDF ou Impressão em Lote
+  const construirElementoTimbradoParaCaptura = (overrides?: { numero?: string; destinatarios?: string[] }): HTMLElement => {
     const container = document.createElement('div');
     container.id = 'print-area-clone';
     container.style.width = '794px';
@@ -6976,9 +7380,17 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
     container.style.lineHeight = lineHeightDoc;
 
+    const numeroEfetivo = overrides?.numero !== undefined ? overrides.numero : redatorNumero;
+    const listaDestCaptura = overrides?.destinatarios
+      ? overrides.destinatarios
+      : (isModoLoteIndividualAtivo && redatorLoteEmitido.length === 0 && listaDestinatariosAtivos.length >= 2
+          ? [listaDestinatariosAtivos[0]]
+          : listaDestinatariosAtivos);
+    const destTextoCaptura = listaDestCaptura.join('; ');
+
     const numTexto = redatorTipo === 'EMAIL'
       ? 'COMUNICAÇÃO ELETRÔNICA INSTITUCIONAL (E-MAIL)'
-      : getDocumentoPrefixo(redatorTipo, redatorNumero);
+      : getDocumentoPrefixo(redatorTipo, numeroEfetivo);
 
     const corpoHTML = converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas);
 
@@ -7019,7 +7431,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           </div>
           <div style="background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px 12px; border-radius: 6px; font-size: ${pxMeta}; color: #0f172a; line-height: 1.45;">
             <div><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ (${redatorSecretaria})</div>
-            <div><strong>NOTIFICADO(A):</strong> ${redatorDestinatario || '[NOME / RAZÃO SOCIAL]'}</div>
+            <div><strong>NOTIFICADO(A):</strong> ${destTextoCaptura || '[NOME / RAZÃO SOCIAL]'}</div>
             ${redatorReferenciaDoc ? `<div><strong>REFERÊNCIA / PROCESSO:</strong> ${redatorReferenciaDoc}</div>` : ''}
             <div><strong>OBJETO:</strong> ${redatorAssunto}</div>
           </div>
@@ -7033,7 +7445,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             <div style="font-size: ${pxMetaSub}; color: #475569; margin-top: 2px;">${printDocDef.subtitle} • ${redatorData}</div>
           </div>
           <div style="border-bottom: 1px solid #cbd5e1; padding-bottom: 10px; font-size: ${pxMeta}; color: #0f172a; line-height: 1.45;">
-            ${redatorDestinatario ? `<div><strong>Interessado / Destinatário:</strong> ${redatorDestinatario}</div>` : ''}
+            ${destTextoCaptura ? `<div><strong>Interessado / Destinatário:</strong> ${destTextoCaptura}</div>` : ''}
             ${redatorReferenciaDoc ? `<div><strong>Processo / Referência:</strong> ${redatorReferenciaDoc}</div>` : ''}
             <div><strong>Assunto / Objeto:</strong> ${redatorAssunto}</div>
           </div>
@@ -7056,14 +7468,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             <span style="font-size: ${pxMeta}; color: #334155; font-weight: 600;">${redatorData}</span>
           </div>
 
-          <div style="margin-bottom: 18px;">
-            <p style="font-size: ${pxMeta}; font-weight: bold; color: #0f172a; margin: 0; line-height: 1.25;">
-              ${redatorDestinatario ? (redatorDestinatario.startsWith('À') || redatorDestinatario.startsWith('Ao') ? redatorDestinatario : `À ${redatorDestinatario}`) : 'À Secretaria Municipal de Saúde'}
-            </p>
-            <p style="font-size: ${pxMetaSub}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">
-              Prefeitura Municipal de Rio Claro – RJ
-            </p>
-          </div>
+          ${buildDestinatariosHtmlBlock(listaDestCaptura, pxMeta, pxMetaSub, false)}
 
           <div style="margin-bottom: 18px; padding-bottom: 8px; border-bottom: 1px solid #cbd5e1;">
             <span style="font-weight: bold; color: #0f172a; text-transform: uppercase; font-size: ${pxMeta};">Assunto: </span>
@@ -7239,6 +7644,109 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     setTimeout(() => {
       document.title = originalTitle;
     }, 1500);
+  };
+
+  // Impressão / Salvar PDF em Lote (1 via individual timbrada A4 por página via iframe oculto)
+  const handleImprimirLoteIndividual = (
+    vias: Array<{ numero: string; destinatario: string; registro: RegistroNumeracao }> = redatorLoteEmitido
+  ) => {
+    if (!vias || vias.length === 0) return;
+
+    const paginasHtml = vias
+      .map((via, idx) => {
+        const el = construirElementoTimbradoParaCaptura({
+          numero: via.numero,
+          destinatarios: [via.destinatario],
+        });
+        const isLast = idx === vias.length - 1;
+        return `<section class="lote-pagina" style="${isLast ? 'page-break-after: auto; break-after: auto;' : 'page-break-after: always; break-after: page;'}">${el.outerHTML}</section>`;
+      })
+      .join('');
+
+    const tituloLote = `Lote_${redatorTipo}_${vias[0].numero.replace(/[^\w-]/g, '_')}_a_${vias[vias.length - 1].numero.replace(/[^\w-]/g, '_')}`;
+    const fullHtml = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>${tituloLote}</title>
+  <style>
+    @page { size: A4 portrait; margin: 0; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    html, body { margin: 0; padding: 0; background: #ffffff; color: #000000; }
+    .lote-pagina { width: 210mm; min-height: 297mm; margin: 0 auto; background: #ffffff; }
+    .lote-pagina > div { width: 100% !important; min-width: 100% !important; max-width: 100% !important; }
+    .sgep-rich-doc p { margin: 0 0 8px 0; }
+    .sgep-rich-doc table { width: 100%; border-collapse: collapse; margin: 10px 0; }
+    .sgep-rich-doc th, .sgep-rich-doc td { border: 1px solid #cbd5e1; padding: 6px 8px; }
+  </style>
+</head>
+<body>${paginasHtml}</body>
+</html>`;
+
+    const existing = document.getElementById('sgep-lote-print-frame');
+    if (existing) existing.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'sgep-lote-print-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (!doc) {
+      iframe.remove();
+      showToast('Não foi possível abrir a impressão do lote neste navegador.', 'Aviso', true);
+      return;
+    }
+
+    doc.open();
+    doc.write(fullHtml);
+    doc.close();
+
+    const acionarImpressao = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch (err) {
+        console.warn('Erro ao imprimir lote:', err);
+      } finally {
+        window.setTimeout(() => {
+          iframe.remove();
+        }, 2500);
+      }
+    };
+
+    const imgs = Array.from(doc.images || []);
+    if (imgs.length === 0) {
+      window.setTimeout(acionarImpressao, 250);
+    } else {
+      let carregadas = 0;
+      let disparado = false;
+      const done = () => {
+        carregadas += 1;
+        if (!disparado && carregadas >= imgs.length) {
+          disparado = true;
+          window.setTimeout(acionarImpressao, 200);
+        }
+      };
+      imgs.forEach(img => {
+        if (img.complete) done();
+        else {
+          img.onload = done;
+          img.onerror = done;
+        }
+      });
+      window.setTimeout(() => {
+        if (!disparado) {
+          disparado = true;
+          acionarImpressao();
+        }
+      }, 1500);
+    }
   };
 
   // Limpeza profunda de qualquer overlay residual invisível deixado pelo html2pdf ou container de captura
@@ -9236,7 +9744,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                   <div className="mb-4 p-2.5 bg-slate-50 border border-slate-200 rounded font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
-                    <p><strong>NOTIFICADO(A):</strong> {redatorDestinatario || '[NOME / RAZÃO SOCIAL]'}</p>
+                    <p><strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}</p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>OBJETO:</strong> {redatorAssunto}</p>
                   </div>
@@ -9266,7 +9774,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
                   <div className="mb-4 pb-2 border-b border-slate-200 font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
-                    {redatorDestinatario && <p><strong>Interessado / Destino:</strong> {redatorDestinatario}</p>}
+                    {destinatarioCombinadoTexto && <p><strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}</p>}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
                   </div>
@@ -9297,15 +9805,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <span className="text-slate-700 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>{redatorData}</span>
                   </div>
 
-                  {/* Destinatário */}
-                  <div className="mb-4 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
-                    <p className="font-bold text-slate-900 leading-tight">
-                      {redatorDestinatario ? (redatorDestinatario.startsWith('À') || redatorDestinatario.startsWith('Ao') ? redatorDestinatario : `À ${redatorDestinatario}`) : 'À Secretaria Municipal de Saúde'}
-                    </p>
-                    <p className="text-slate-600 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'preview') }}>
-                      Prefeitura Municipal de Rio Claro – RJ
-                    </p>
-                  </div>
+                  {/* Destinatário(s) */}
+                  {renderDestinatariosA4React(listaDestinatariosAtivos, redatorTipografia.metadados, 'preview')}
 
                   {/* Assunto */}
                   <div className="mb-4 font-sans pb-1.5 border-b border-slate-200" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'preview') }}>
@@ -10005,7 +10506,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       onClick={() => {
                         setRedatorTipo((inspectedDocFromCombo.tipoDocumento as any) || 'MEMORANDO');
                         setRedatorNumero(inspectedDocFromCombo.numero);
-                        setRedatorDestinatario(inspectedDocFromCombo.destinatario || 'Prefeitura Municipal');
+                        applyDestinatarioString(inspectedDocFromCombo.destinatario || 'Prefeitura Municipal');
                         setRedatorAssunto(inspectedDocFromCombo.assunto || 'Sem Assunto');
                         if (inspectedDocFromCombo.conteudo) setRedatorTexto(inspectedDocFromCombo.conteudo);
                         setIsRedatorLetterheadOpen(true);
@@ -10057,7 +10558,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         setPendingRedatorDraft(null);
                         setRedatorTipo(tipoResp);
                         setRedatorReferenciaDoc(`${inspectedDocFromCombo.tipoDocumento} nº ${inspectedDocFromCombo.numero}`);
-                        setRedatorDestinatario(inspectedDocFromCombo.destinatario !== 'Não informado' ? inspectedDocFromCombo.destinatario : '');
+                        applyDestinatarioString(inspectedDocFromCombo.destinatario !== 'Não informado' ? inspectedDocFromCombo.destinatario : '');
                         setRedatorAssunto(`Em resposta ao ${inspectedDocFromCombo.tipoDocumento} nº ${inspectedDocFromCombo.numero} – ${inspectedDocFromCombo.assunto}`);
                         setRedatorTexto(`Cumprimentando-o cordialmente, sirvo-me do presente para apresentar as manifestações e informações pertinentes em resposta ao ${inspectedDocFromCombo.tipoDocumento} nº ${inspectedDocFromCombo.numero}, concernente a ${inspectedDocFromCombo.assunto}.\n\nInformo que as medidas foram devidamente instruídas, visando à regular continuidade dos serviços públicos desta municipalidade.`);
                         setRedatorNumero('');
@@ -11357,7 +11858,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         setEditingSavedDoc(null);
                         setRedatorNumero('');
                         setRedatorAssunto('');
-                        setRedatorDestinatario('');
+                        applyDestinatarioString('');
+                        setRedatorModoMultiDestinatario('CONJUNTO');
                         setRedatorReferenciaDoc('');
                         setRedatorProcessoSei('');
                         setRedatorTexto('');
@@ -11482,7 +11984,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                 ...editingSavedDoc,
                                 tipoDocumento: redatorTipo.toUpperCase(),
                                 assunto: redatorAssunto.trim() || editingSavedDoc.assunto,
-                                destinatario: redatorDestinatario.trim() || editingSavedDoc.destinatario,
+                                destinatario: destinatarioCombinadoTexto || editingSavedDoc.destinatario,
                                 conteudo: redatorTexto,
                                 vocativo: redatorVocativo.trim(),
                                 fecho: redatorFecho,
@@ -11821,9 +12323,22 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           )}
                         </div>
                         {redatorNumero ? (
-                          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 text-white font-mono text-sm font-bold shadow-xs">
-                            <CheckCircle2 className="w-4 h-4" />
-                            <span>{redatorTipo} Nº {redatorNumero}</span>
+                          <div className="flex flex-col sm:items-end gap-1.5">
+                            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 text-white font-mono text-sm font-bold shadow-xs">
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>{redatorTipo} Nº {redatorNumero}</span>
+                            </div>
+                            {redatorLoteEmitido.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleImprimirLoteIndividual(redatorLoteEmitido)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-xs cursor-pointer"
+                                title="Imprimir ou Salvar em PDF todas as vias individuais geradas neste lote (1 via por página A4)"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>Imprimir / PDF do Lote ({redatorLoteEmitido.length} vias)</span>
+                              </button>
+                            )}
                           </div>
                         ) : redatorModoSei ? (
                           <div className="flex flex-col sm:items-end gap-1.5 mt-1">
@@ -11848,20 +12363,30 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             <div
                               data-tip="proximonum"
                               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
-                                redatorProximoNumeroInfo.maiorAtual === 0
-                                  ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
-                                  : 'bg-white dark:bg-slate-800/90 border-blue-200 dark:border-blue-800 text-slate-700 dark:text-slate-200'
+                                isModoLoteIndividualAtivo
+                                  ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-300 dark:border-indigo-700 text-indigo-900 dark:text-indigo-200'
+                                  : redatorProximoNumeroInfo.maiorAtual === 0
+                                    ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                                    : 'bg-white dark:bg-slate-800/90 border-blue-200 dark:border-blue-800 text-slate-700 dark:text-slate-200'
                               }`}
                               title="Estimativa calculada a partir do maior número registrado no Livro; a numeração definitiva é reservada atomicamente via LockService ao clicar no botão abaixo."
                             >
-                              <span>Próximo nº previsto:</span>
+                              <span>{isModoLoteIndividualAtivo ? `Faixa prevista (${listaDestinatariosAtivos.length} nºs):` : 'Próximo nº previsto:'}</span>
                               <strong className="font-mono font-extrabold text-blue-700 dark:text-blue-300">
-                                {redatorProximoNumeroInfo.numeroPrevisto}
+                                {isModoLoteIndividualAtivo
+                                  ? `${redatorProximoNumeroInfo.numeroPrevisto} → ${formatNumeroOficialSequencial(
+                                      redatorProximoNumeroInfo.proximoSeq + listaDestinatariosAtivos.length - 1,
+                                      redatorProximoNumeroInfo.anoAtual,
+                                      incluirSiglaNoNumero,
+                                      redatorProximoNumeroInfo.sigla,
+                                      redatorProximoNumeroInfo.isGlobal
+                                    )}`
+                                  : redatorProximoNumeroInfo.numeroPrevisto}
                               </strong>
                               <HelpTooltip
                                 tone="blue"
                                 title="Como o Número é Calculado"
-                                content="Calculado automaticamente a partir do último número registrado no ano para esta secretaria (ou na sequência única municipal para Decretos e Portarias). O número só é reservado oficialmente quando você clica em 'Gerar e Reservar Número Agora'."
+                                content="Calculado automaticamente a partir do último número registrado no ano para esta secretaria (ou na sequência única municipal para Decretos e Portarias). No modo Lote Individual, reserva 1 número sequencial por destinatário."
                               />
                             </div>
 
@@ -11876,12 +12401,16 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               {isRedatorGeneratingNumber ? (
                                 <>
                                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                  <span>Gerando no Sheets...</span>
+                                  <span>{isModoLoteIndividualAtivo ? 'Gerando Lote...' : 'Gerando no Sheets...'}</span>
                                 </>
                               ) : (
                                 <>
                                   <ListOrdered className="w-3.5 h-3.5" />
-                                  <span>Gerar e Reservar Número Agora</span>
+                                  <span>
+                                    {isModoLoteIndividualAtivo
+                                      ? `Gerar Lote (${listaDestinatariosAtivos.length} Números)`
+                                      : 'Gerar e Reservar Número Agora'}
+                                  </span>
                                 </>
                               )}
                             </button>
@@ -12345,7 +12874,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         if (val) {
                           const doc = numeracoesFiltradas.find(n => `${n.tipoDocumento} nº ${n.numero}` === val);
                           if (doc) {
-                            if (doc.destinatario !== 'Não informado') setRedatorDestinatario(doc.destinatario);
+                            if (doc.destinatario !== 'Não informado') applyDestinatarioString(doc.destinatario);
                             setRedatorAssunto(`Em resposta ao ${doc.tipoDocumento} nº ${doc.numero} – ${doc.assunto}`);
                           }
                         }
@@ -12491,30 +13020,59 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                 {/* Combos Inteligentes: Destinatário & Assunto da Base */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* COMBO 1: DESTINATÁRIO */}
+                  {/* COMBO 1: DESTINATÁRIO(S) — ÚNICO OU MÚLTIPLOS (MESMO TEOR) */}
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                         <Building2 className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Destinatário (Órgão / Setor):</span>
+                        <span>{isMultiDestinatarioAtivo ? 'Destinatários (Mesmo Teor):' : 'Destinatário (Órgão / Setor):'}</span>
+                        {isMultiDestinatarioAtivo && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-600 text-white">
+                            {listaDestinatariosAtivos.length}
+                          </span>
+                        )}
                       </label>
-                      <span className="text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-100/80 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full font-semibold border border-emerald-300 dark:border-emerald-800 flex items-center gap-1">
-                        <Sparkles className="w-2.5 h-2.5" />
-                        <span>Combo Base Municipal</span>
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsMultiDestinatarioOpen(prev => !prev)}
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold border transition-all flex items-center gap-1 cursor-pointer ${
+                          isMultiDestinatarioOpen || isMultiDestinatarioAtivo
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            : 'bg-emerald-100/80 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-200/80 dark:hover:bg-emerald-900/60'
+                        }`}
+                        title="Envie o mesmo memorando/ofício para duas ou mais secretarias (com o mesmo número ou em lote individualizado)"
+                      >
+                        <Users className="w-2.5 h-2.5" />
+                        <span>
+                          {isMultiDestinatarioAtivo
+                            ? `Múltiplos (${listaDestinatariosAtivos.length})`
+                            : isMultiDestinatarioOpen
+                              ? 'Modo Múltiplos Ativo'
+                              : '+ Múltiplos Destinatários'}
+                        </span>
+                      </button>
                     </div>
 
-                    {/* Dropdown Combo para Seleção Rápida */}
+                    {/* Dropdown Combo para Seleção Rápida (substitui no modo simples, adiciona no modo múltiplos) */}
                     <select
-                      value={listaDestinatariosBase.includes(redatorDestinatario) ? redatorDestinatario : ''}
+                      value={!isMultiDestinatarioOpen && !isMultiDestinatarioAtivo && listaDestinatariosBase.includes(redatorDestinatario) ? redatorDestinatario : ''}
                       onChange={e => {
-                        if (e.target.value) {
-                          setRedatorDestinatario(e.target.value);
+                        const val = e.target.value;
+                        if (!val) return;
+                        if (isMultiDestinatarioOpen || isMultiDestinatarioAtivo) {
+                          adicionarDestinatarioExtra(val);
+                        } else {
+                          setRedatorDestinatario(val);
+                          setRedatorLoteEmitido([]);
                         }
                       }}
                       className="w-full px-3 py-1.5 bg-emerald-50/50 dark:bg-slate-800/80 border border-emerald-300 dark:border-emerald-800/80 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-emerald-500 shadow-xs"
                     >
-                      <option value="">⚡ Escolher Destinatário da Base Municipal...</option>
+                      <option value="">
+                        {isMultiDestinatarioOpen || isMultiDestinatarioAtivo
+                          ? '➕ Adicionar outra Secretaria ou Setor da Base Municipal...'
+                          : '⚡ Escolher Destinatário da Base Municipal...'}
+                      </option>
                       <optgroup label="🏛️ Secretarias Municipais & Gabinete">
                         {listaDestinatariosBase
                           .filter(d => d.toLowerCase().includes('secretaria') || d.toLowerCase().includes('gabinete') || d.toLowerCase().includes('procuradoria') || d.toLowerCase().includes('câmara'))
@@ -12532,19 +13090,244 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </select>
 
                     {/* Input Editável com Datalist Integrado */}
-                    <input
-                      type="text"
-                      list="react-datalist-destinatarios"
-                      value={redatorDestinatario}
-                      onChange={e => setRedatorDestinatario(e.target.value)}
-                      placeholder="Ou digite o nome do órgão/setor..."
-                      required
-                      className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 shadow-sm"
-                    />
+                    {isMultiDestinatarioOpen || isMultiDestinatarioAtivo ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          list="react-datalist-destinatarios"
+                          value={redatorExtraDestInput}
+                          onChange={e => setRedatorExtraDestInput(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' && redatorExtraDestInput.trim()) {
+                              e.preventDefault();
+                              adicionarDestinatarioExtra(redatorExtraDestInput);
+                              setRedatorExtraDestInput('');
+                            }
+                          }}
+                          placeholder="Digite outro órgão/setor e clique em + Incluir..."
+                          className="flex-1 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 shadow-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (redatorExtraDestInput.trim()) {
+                              adicionarDestinatarioExtra(redatorExtraDestInput);
+                              setRedatorExtraDestInput('');
+                            }
+                          }}
+                          className="px-2.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer shadow-xs"
+                          title="Incluir destinatário digitado na lista"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Incluir</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          list="react-datalist-destinatarios"
+                          value={redatorDestinatario}
+                          onChange={e => {
+                            setRedatorDestinatario(e.target.value);
+                            setRedatorLoteEmitido([]);
+                          }}
+                          placeholder="Ou digite o nome do órgão/setor..."
+                          required
+                          className="flex-1 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 shadow-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setIsMultiDestinatarioOpen(true)}
+                          className="px-2 py-2 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 rounded-lg text-xs font-bold shrink-0 cursor-pointer"
+                          title="Adicionar mais destinatários para enviar documento de mesmo teor"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Bandeja de Destinatários Selecionados (Modo Múltiplos) */}
+                    {(isMultiDestinatarioOpen || isMultiDestinatarioAtivo) && (
+                      <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900/60 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 uppercase tracking-wide">
+                            Lista de Destinatários ({listaDestinatariosAtivos.length})
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={adicionarTodasSecretariasDestinatario}
+                              className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
+                              title="Inclui automaticamente todas as demais Secretarias Municipais ativas"
+                            >
+                              + Todas as Secretarias
+                            </button>
+                            {listaDestinatariosAtivos.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRedatorDestinatariosExtras([]);
+                                  setRedatorModoMultiDestinatario('CONJUNTO');
+                                  setRedatorLoteEmitido([]);
+                                }}
+                                className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                              >
+                                Manter só 1º
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {listaDestinatariosAtivos.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                            {listaDestinatariosAtivos.map((destItem, idx) => (
+                              <span
+                                key={`${destItem}-${idx}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-[11px] font-semibold text-slate-800 dark:text-slate-200 shadow-2xs"
+                              >
+                                <span className="truncate max-w-[200px]" title={destItem}>{destItem}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => removerDestinatarioDaLista(destItem)}
+                                  className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                                  title="Remover destinatário"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Selecione 2 ou mais secretarias/setores acima para expedir um documento de mesmo teor.
+                          </p>
+                        )}
+
+                        {/* Seletor de Modo de Expedição quando houver 2+ destinatários */}
+                        {isMultiDestinatarioAtivo && redatorTipo !== 'EMAIL' && (
+                          <div className="pt-2 border-t border-emerald-200/80 dark:border-emerald-800/60 space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setRedatorModoMultiDestinatario('CONJUNTO')}
+                                className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
+                                  redatorModoMultiDestinatario === 'CONJUNTO'
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                                }`}
+                              >
+                                <div className="text-[11px] font-extrabold flex items-center gap-1">
+                                  <Check className={`w-3 h-3 ${redatorModoMultiDestinatario === 'CONJUNTO' ? 'opacity-100' : 'opacity-30'}`} />
+                                  <span>Mesmo Nº (Conjunto / Circular)</span>
+                                </div>
+                                <p className={`text-[10px] mt-0.5 leading-snug ${redatorModoMultiDestinatario === 'CONJUNTO' ? 'text-emerald-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                                  1 único número oficial listando todos os {listaDestinatariosAtivos.length} destinatários.
+                                </p>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setRedatorModoMultiDestinatario('LOTE_INDIVIDUAL')}
+                                className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
+                                  redatorModoMultiDestinatario === 'LOTE_INDIVIDUAL'
+                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                                }`}
+                              >
+                                <div className="text-[11px] font-extrabold flex items-center gap-1">
+                                  <Layers className="w-3 h-3" />
+                                  <span>1 Nº por Destinatário (Lote)</span>
+                                </div>
+                                <p className={`text-[10px] mt-0.5 leading-snug ${redatorModoMultiDestinatario === 'LOTE_INDIVIDUAL' ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                                  Gera {listaDestinatariosAtivos.length} vias independentes (1 por pasta) com PDF em lote.
+                                </p>
+                              </button>
+                            </div>
+
+                            {/* Atalhos inteligentes para redação oficial plural / circular */}
+                            {redatorModoMultiDestinatario === 'CONJUNTO' && (redatorTipo === 'MEMORANDO' || isVocativoSingularAtual(redatorVocativo)) && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                {redatorTipo === 'MEMORANDO' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRedatorTipo('CIRCULAR');
+                                      showToast('Espécie alterada para Circular (padrão oficial para múltiplos destinatários com mesmo número).');
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[10px] font-bold text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
+                                  >
+                                    ✨ Trocar espécie p/ Circular
+                                  </button>
+                                )}
+                                {isVocativoSingularAtual(redatorVocativo) && isTipoComVocativo(redatorTipo) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRedatorVocativo('Prezados(as) Senhores(as) Secretários(as),');
+                                      showToast('Vocativo ajustado para o plural!');
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[10px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer"
+                                  >
+                                    ✨ Ajustar vocativo p/ plural
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Resumo interativo do Lote emitido (quando acabou de emitir 1 nº por destinatário) */}
+                    {redatorLoteEmitido.length > 1 && (
+                      <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-300 dark:border-indigo-700 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-extrabold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Lote emitido: {redatorLoteEmitido.length} vias sequenciais</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleImprimirLoteIndividual(redatorLoteEmitido)}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer shadow-xs"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Imprimir / PDF do Lote ({redatorLoteEmitido.length} vias)</span>
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {redatorLoteEmitido.map((via, idx) => {
+                            const isSelectedVia = redatorNumero === via.numero;
+                            return (
+                              <button
+                                key={via.numero + idx}
+                                type="button"
+                                onClick={() => {
+                                  setRedatorNumero(via.numero);
+                                  setRedatorDestinatario(via.destinatario);
+                                  setEditingSavedDoc(via.registro);
+                                }}
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-all cursor-pointer ${
+                                  isSelectedVia
+                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-indigo-200 dark:border-indigo-800 hover:border-indigo-500'
+                                }`}
+                                title={`Clique para visualizar/exportar a via ${via.numero} destinada a ${via.destinatario}`}
+                              >
+                                {via.numero} • {via.destinatario.replace('Secretaria Municipal de ', 'Sec. ')}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Chips de Atalho para Setores Mais Utilizados */}
                     <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                      <span className="text-[10px] text-slate-400 font-medium mr-0.5">Atalhos:</span>
+                      <span className="text-[10px] text-slate-400 font-medium mr-0.5">
+                        {isMultiDestinatarioOpen || isMultiDestinatarioAtivo ? 'Incluir/Remover:' : 'Atalhos:'}
+                      </span>
                       {[
                         'Secretaria Municipal de Saúde (SMS)',
                         'Secretaria Municipal de Educação (SME)',
@@ -12552,20 +13335,24 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         'Procuradoria-Geral do Município (PGM)',
                         'Gabinete do Prefeito',
                         'Departamento de Recursos Humanos (DRH)'
-                      ].map(chip => (
-                        <button
-                          key={chip}
-                          type="button"
-                          onClick={() => setRedatorDestinatario(chip)}
-                          className={`px-1.5 py-0.5 text-[10px] rounded transition-all font-medium border ${
-                            redatorDestinatario === chip
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
-                          }`}
-                        >
-                          {chip.replace('Secretaria Municipal de ', 'Sec. ').replace('Departamento de ', 'Dep. ')}
-                        </button>
-                      ))}
+                      ].map(chip => {
+                        const isSelectedChip = listaDestinatariosAtivos.some(d => d.toLowerCase() === chip.toLowerCase());
+                        return (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => toggleDestinatarioChip(chip)}
+                            className={`px-1.5 py-0.5 text-[10px] rounded transition-all font-medium border cursor-pointer ${
+                              isSelectedChip
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {(isMultiDestinatarioOpen || isMultiDestinatarioAtivo) && (isSelectedChip ? '✓ ' : '+ ')}
+                            {chip.replace('Secretaria Municipal de ', 'Sec. ').replace('Departamento de ', 'Dep. ')}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -15775,7 +16562,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     if (redatorTipo === 'EMAIL') {
                       const vocativoEmail = redatorVocativo.trim() ? `${redatorVocativo.trim()}\n\n` : '';
                       const matEmailLinha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
-                      const emailCompleto = `De: ${redatorSignatario} (${redatorSecretaria})\nPara: ${redatorDestinatario}\n${redatorEmailCc ? `Cc: ${redatorEmailCc}\n` : ''}Assunto: [PMRC] ${redatorAssunto}\nData: ${redatorData}\n\n${vocativoEmail}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}${matEmailLinha}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`;
+                      const emailCompleto = `De: ${redatorSignatario} (${redatorSecretaria})\nPara: ${destinatarioCombinadoTexto || redatorDestinatario}\n${redatorEmailCc ? `Cc: ${redatorEmailCc}\n` : ''}Assunto: [PMRC] ${redatorAssunto}\nData: ${redatorData}\n\n${vocativoEmail}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}${matEmailLinha}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`;
                       navigator.clipboard.writeText(emailCompleto);
                       showToast('E-mail institucional completo copiado para a área de transferência!');
                     } else {
@@ -15787,16 +16574,17 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         : redatorModoAssinatura === 'INDIVIDUAL'
                           ? `${redatorSignatario}\n${redatorCargo}${mat1Linha}\n${redatorSecretaria}`
                           : redatorMembrosComissao.map(m => `${m.nome}\n${m.funcao}${m.matricula?.trim() ? ` (Matrícula nº ${m.matricula.trim()})` : ''}`).join('\n\n');
+                      const destTextoCopiar = destinatarioCombinadoTexto || redatorDestinatario;
                       let textoFormatado = '';
                       if (defAtual.layout === 'SOLENE') {
                         textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n\n${redatorAssunto ? `EMENTA: ${redatorAssunto}\n\n` : ''}${textoLimpoSemDiretivas}\n\n${redatorFecho || defAtual.defaultFecho}\n${redatorData}\n\n${assinaturaTxt}`;
                       } else if (defAtual.layout === 'JUDICIAL') {
                         textoFormatado = `${textoLimpoSemDiretivas}\n\n${redatorFecho || 'Termos em que, pede e espera deferimento.'}\n${redatorData}\n\n${assinaturaTxt}`;
                       } else if (defAtual.layout === 'JURIDICO' || defAtual.layout === 'NOTIFICACAO') {
-                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n${redatorDestinatario ? `Interessado/Destinatário: ${redatorDestinatario}\n` : ''}${redatorReferenciaDoc ? `Processo/Ref.: ${redatorReferenciaDoc}\n` : ''}Assunto: ${redatorAssunto}\n\n${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
+                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n${destTextoCopiar ? `Interessado/Destinatário: ${destTextoCopiar}\n` : ''}${redatorReferenciaDoc ? `Processo/Ref.: ${redatorReferenciaDoc}\n` : ''}Assunto: ${redatorAssunto}\n\n${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
                       } else {
                         const vocativoDoc = redatorVocativo.trim() ? `${redatorVocativo.trim()}\n\n` : '';
-                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n\nÓrgão Expedidor: ${redatorSecretaria}\nDestinatário: ${redatorDestinatario}\nAssunto: ${redatorAssunto}\n\n${vocativoDoc}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
+                        textoFormatado = `${getDocumentoPrefixo(redatorTipo, redatorNumero)}\n${redatorData}\n\nÓrgão Expedidor: ${redatorSecretaria}\n${listaDestinatariosAtivos.length > 1 ? `Destinatários (${listaDestinatariosAtivos.length}): ${destTextoCopiar}` : `Destinatário: ${destTextoCopiar}`}\nAssunto: ${redatorAssunto}\n\n${vocativoDoc}${textoLimpoSemDiretivas}\n\n${redatorFecho}\n\n${assinaturaTxt}\nPrefeitura Municipal de Rio Claro – RJ`;
                       }
                       navigator.clipboard.writeText(textoFormatado);
                       showToast(`Texto de ${defAtual.label} copiado para a área de transferência!`);
@@ -15859,7 +16647,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       const matMailtoLinha = redatorMatricula.trim() ? `\nMatrícula nº ${redatorMatricula.trim()}` : '';
                       const body = encodeURIComponent(`${vocativoMailto}${textoMailtoLimpo}\n\n${redatorFecho}\n\n--\n${redatorSignatario}\n${redatorCargo}${matMailtoLinha}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`);
                       const ccParam = redatorEmailCc ? `&cc=${encodeURIComponent(redatorEmailCc)}` : '';
-                      window.location.href = `mailto:${encodeURIComponent(redatorDestinatario)}?subject=${subject}&body=${body}${ccParam}`;
+                      window.location.href = `mailto:${encodeURIComponent(destinatarioCombinadoTexto || redatorDestinatario)}?subject=${subject}&body=${body}${ccParam}`;
                     }}
                     className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer"
                     title="Abre o cliente padrão de e-mail (Outlook, Thunderbird, Gmail)"
@@ -15947,7 +16735,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           <span>
                             {editingSavedDoc?.statusFluxo === 'DEVOLVIDO'
                               ? 'Reenviar p/ Conferência'
-                              : 'Enviar p/ Chefia (Sem Numerar)'}
+                              : isModoLoteIndividualAtivo
+                                ? `Enviar ${listaDestinatariosAtivos.length} Minutas p/ Chefia`
+                                : 'Enviar p/ Chefia (Sem Numerar)'}
                           </span>
                         </button>
                       )}
@@ -15956,13 +16746,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         onClick={handleFinalizarDocumentoRedator}
                         className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
                         title={
-                          redatorEmNomeDe
-                            ? 'Modo Direto (assinatura física ou SEI): emite e numera oficialmente em nome da chefia registrando a assessoria na auditoria'
-                            : 'Gerar número oficial e registrar no Livro de Numeração'
+                          isModoLoteIndividualAtivo
+                            ? `Gera ${listaDestinatariosAtivos.length} números oficiais sequenciais (1 por destinatário) e registra no Livro de Numeração`
+                            : redatorEmNomeDe
+                              ? 'Modo Direto (assinatura física ou SEI): emite e numera oficialmente em nome da chefia registrando a assessoria na auditoria'
+                              : 'Gerar número oficial e registrar no Livro de Numeração'
                         }
                       >
                         <Send className="w-3.5 h-3.5" />
-                        <span>{redatorEmNomeDe ? 'Emitir em Nome da Chefia' : 'Emitir e Registrar na Numeração'}</span>
+                        <span>
+                          {isModoLoteIndividualAtivo && !redatorNumero
+                            ? `Emitir Lote (${listaDestinatariosAtivos.length} vias)`
+                            : redatorEmNomeDe
+                              ? 'Emitir em Nome da Chefia'
+                              : 'Emitir e Registrar na Numeração'}
+                        </span>
                       </button>
                     </div>
                   )
@@ -16271,6 +17069,17 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 <span className="text-xs text-slate-400 hidden sm:inline">• Prefeitura Municipal de Rio Claro – RJ</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {redatorLoteEmitido.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleImprimirLoteIndividual(redatorLoteEmitido)}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all shadow-sm cursor-pointer"
+                    title="Imprimir ou Salvar em PDF todas as vias individuais geradas no lote (1 via por página A4)"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Imprimir / PDF Lote ({redatorLoteEmitido.length} vias)</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleImprimirDocumentoTimbrado}
@@ -16278,7 +17087,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   title="Imprimir documento em papel timbrado oficial ou Salvar como PDF pelo navegador"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>Imprimir Documento</span>
+                  <span>{redatorLoteEmitido.length > 1 ? 'Imprimir Esta Via' : 'Imprimir Documento'}</span>
                 </button>
                 <button
                   type="button"
@@ -16522,7 +17331,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                   <div className="mb-6 p-3.5 bg-slate-50 border border-slate-300 rounded font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
-                    <p><strong>NOTIFICADO(A):</strong> {redatorDestinatario || '[NOME / RAZÃO SOCIAL]'}</p>
+                    <p><strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}</p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>OBJETO:</strong> {redatorAssunto}</p>
                   </div>
@@ -16552,7 +17361,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <span className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
                   <div className="mb-6 pb-2.5 border-b border-slate-300 font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
-                    {redatorDestinatario && <p><strong>Interessado / Destino:</strong> {redatorDestinatario}</p>}
+                    {destinatarioCombinadoTexto && <p><strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}</p>}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
                   </div>
@@ -16590,26 +17399,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <span className="text-slate-800 font-semibold" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>{redatorData}</span>
                   </div>
 
-                  {/* Destinatário */}
-                  <div className="mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
-                    <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 0.5, 'print') }}>
-                      {redatorTipo === 'EMAIL' ? (
-                        <span>Para: <span className="text-blue-700 font-semibold">{redatorDestinatario || 'destinatario@rioclaro.rj.gov.br'}</span></span>
-                      ) : (
-                        redatorDestinatario ? (redatorDestinatario.startsWith('À') || redatorDestinatario.startsWith('Ao') ? redatorDestinatario : `À ${redatorDestinatario}`) : 'À Secretaria Municipal de Saúde'
+                  {/* Destinatário(s) */}
+                  {redatorTipo === 'EMAIL' ? (
+                    <div className="mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
+                      <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 0.5, 'print') }}>
+                        <span>Para: <span className="text-blue-700 font-semibold">{destinatarioCombinadoTexto || 'destinatario@rioclaro.rj.gov.br'}</span></span>
+                      </p>
+                      {redatorEmailCc && (
+                        <p className="text-slate-600 font-medium mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
+                          <span className="font-bold">Cc:</span> {redatorEmailCc}
+                        </p>
                       )}
-                    </p>
-                    {redatorTipo === 'EMAIL' && redatorEmailCc && (
-                      <p className="text-slate-600 font-medium mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
-                        <span className="font-bold">Cc:</span> {redatorEmailCc}
-                      </p>
-                    )}
-                    {redatorTipo !== 'EMAIL' && (
-                      <p className="text-slate-700 font-medium leading-tight mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
-                        Prefeitura Municipal de Rio Claro – RJ
-                      </p>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    renderDestinatariosA4React(listaDestinatariosAtivos, redatorTipografia.metadados, 'print')
+                  )}
 
                   {/* Assunto / Ementa */}
                   <div className="mb-6 pb-2 border-b border-slate-300 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print') }}>
@@ -17354,7 +18158,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                   onClick={() => {
                                     setRedatorTipo((n.tipoDocumento as any) || 'MEMORANDO');
                                     setRedatorNumero(n.numero);
-                                    setRedatorDestinatario(n.destinatario || 'Prefeitura Municipal');
+                                    applyDestinatarioString(n.destinatario || 'Prefeitura Municipal');
                                     setRedatorAssunto(n.assunto || 'Sem Assunto');
                                     if (n.conteudo) setRedatorTexto(n.conteudo);
                                     if (n.assinadoPor) setRedatorSignatario(n.assinadoPor);
@@ -17413,7 +18217,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                     setPendingRedatorDraft(null);
                                     setRedatorTipo(tipoResp);
                                     setRedatorReferenciaDoc(`${n.tipoDocumento} nº ${n.numero}`);
-                                    setRedatorDestinatario(n.destinatario !== 'Não informado' ? n.destinatario : '');
+                                    applyDestinatarioString(n.destinatario !== 'Não informado' ? n.destinatario : '');
                                     setRedatorAssunto(`Em resposta ao ${n.tipoDocumento} nº ${n.numero} – ${n.assunto}`);
                                     setRedatorTexto(`Cumprimentando-o cordialmente, sirvo-me do presente para apresentar as manifestações e informações pertinentes em resposta ao ${n.tipoDocumento} nº ${n.numero}, concernente a ${n.assunto}.\n\nInformo que as medidas foram devidamente instruídas, visando à regular continuidade dos serviços públicos desta municipalidade.`);
                                     setRedatorNumero('');
@@ -17656,7 +18460,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                         onClick={() => {
                                           setRedatorTipo((n.tipoDocumento as any) || 'MEMORANDO');
                                           setRedatorNumero(n.numero);
-                                          setRedatorDestinatario(n.destinatario || 'Prefeitura Municipal');
+                                          applyDestinatarioString(n.destinatario || 'Prefeitura Municipal');
                                           setRedatorAssunto(n.assunto || 'Sem Assunto');
                                           if (n.conteudo) setRedatorTexto(n.conteudo);
                                           if (n.assinadoPor) setRedatorSignatario(n.assinadoPor);
@@ -17715,7 +18519,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                           setPendingRedatorDraft(null);
                                           setRedatorTipo(tipoResp);
                                           setRedatorReferenciaDoc(`${n.tipoDocumento} nº ${n.numero}`);
-                                          setRedatorDestinatario(n.destinatario !== 'Não informado' ? n.destinatario : '');
+                                          applyDestinatarioString(n.destinatario !== 'Não informado' ? n.destinatario : '');
                                           setRedatorAssunto(`Em resposta ao ${n.tipoDocumento} nº ${n.numero} – ${n.assunto}`);
                                           setRedatorTexto(`Cumprimentando-o cordialmente, sirvo-me do presente para apresentar as manifestações e informações pertinentes em resposta ao ${n.tipoDocumento} nº ${n.numero}, concernente a ${n.assunto}.\n\nInformo que as medidas foram devidamente instruídas, visando à regular continuidade dos serviços públicos desta municipalidade.`);
                                           setRedatorNumero('');
@@ -18433,7 +19237,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           onVisualizarTimbrado={(doc) => {
             setRedatorTipo((doc.tipoDocumento as any) || 'MEMORANDO');
             setRedatorNumero(doc.numero);
-            setRedatorDestinatario(doc.destinatario || 'Prefeitura Municipal');
+            applyDestinatarioString(doc.destinatario || 'Prefeitura Municipal');
             setRedatorAssunto(doc.assunto || 'Sem Assunto');
             if (doc.conteudo) setRedatorTexto(doc.conteudo);
             if (doc.assinadoPor) setRedatorSignatario(doc.assinadoPor);
