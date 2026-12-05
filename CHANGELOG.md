@@ -3,11 +3,36 @@
 **Prefeitura Municipal de Rio Claro – RJ**  
 Secretaria Municipal de Administração (SMA) • Departamento de Recursos Humanos (DRH)
 
-Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estão registradas cronologicamente neste documento, desde a primeira versão institucional até a **v3.5 Oficial**.
+Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estão registradas cronologicamente neste documento, desde a primeira versão institucional até a **v3.8 Oficial**.
 
 ---
 
-## [3.5.0] — v3.5 Oficial (Atual)
+## [3.8.0] — v3.8 Oficial (Atual • GAS v4.6)
+
+### Blindagem de Produção, Nuvem Multi-Dispositivo & Remontagem 100% Fiel (GAS v4.6)
+- **Proteção Contra Números Duplicados (Zero Números Fantasma em Produção):**
+  - Quando conectado à planilha oficial Google Sheets, nenhuma emissão (documento único, lote individual, aprovação de minuta, modelo personalizado ou catalogação) gera número local sem confirmação do servidor. Uma camada automática de tentativa segura (*retry* para absorver *cold-starts*) tenta confirmar a gravação; se a planilha não responder, a numeração é abortada preservando integralmente o rascunho no editor.
+- **Remontagem Integral 100% Fiel em Qualquer Dispositivo (`Conteudo` + `MetadadosJSON` 25 KB):**
+  - Cada documento emitido, editado ou aprovado agora grava na nuvem o seu retrato completo: corpo integral (até 45.000 caracteres), data por extenso, vocativo, fecho, referência, processo SEI, signatário/cargo/matrícula, dupla assinatura, **membros de Comissões (PAD/Defesa/TAC/Personalizada)**, **formatação visual exata** (fonte, tamanho, alinhamento, espaçamento, recuos, margens, `Aa Itens` e personalização do timbrado) e **dados de procedência/assinatura digital (`SHA-256`)**.
+  - Ao abrir qualquer documento salvo no Livro de Numeração a partir de outro computador ou celular, o sistema remonta todos os detalhes originais sem memória residual do documento anterior e **sem sobrescrever o *Meu Padrão* pessoal** de quem está visualizando.
+- **Catalogação em Nuvem de Documentos Importados / OCR (`CATALOGAR_DOCUMENTO`):**
+  - Documentos importados pelo módulo **Importar, OCR e Catalogar Documentos** — inclusive quando mantêm sua **numeração original** (individual ou em lote) — são gravados diretamente no Google Sheets com texto integral, proveniência do arquivo, selo de assinatura digital (`SHA-256`) e link opcional do arquivo original (exibidos em faixa não-imprimível na visualização timbrada), além de enriquecer automaticamente registros legados que estavam sem texto.
+- **Pasta da Chefia, Assessoria, Auditoria, `Meu Padrão` & `ConfigSistema` na Nuvem:**
+  - Nova aba auto-criada `MinutasChefia` sincroniza minutas enviadas para conferência, devoluções com observação e aprovações entre todos os computadores (isoladas por sessão ao elaborador, autoridade signatária e ADMIN).
+  - `DelegacoesAutoridades` e `PreferenciasJSON` na aba `Usuarios` sincronizam vínculos de assessoria, *"Salvar Meu Padrão"* e *"★ Meus Modelos"* entre máquinas.
+  - `Logs_Auditoria` passa a carregar o histórico oficial da nuvem (últimos 250 registros filtrados por escopo), e a nova aba `ConfigSistema` sincroniza em nuvem o **Quadro Oficial de Cargos e Funções** e as **Comissões Salvas**.
+
+### Visualização Flutuante em Folha Real A4, Gestão Admin Mobile & Botão IA Arrastável
+- **Visualização Flutuante em Modo Folha Real (`Folha A4` / `Ofício` / `Carta` / `A5`):**
+  - Botão no cabeçalho da janela flutuante alterna instantaneamente para simulação fiel de impressão na proporção exata do papel escolhido (**A4 210×297 mm**, **Ofício 216×330 mm**, **Carta 216×279 mm** e **A5 148×210 mm**), com alternância **Retrato / Paisagem**, escala proporcional (**Ajustar**, **50%**, **75%** e **100%**), tipografia e margens em centímetros idênticas à impressão/PDF, linhas tracejadas de **quebra de página** em tempo real e atalho direto **Imprimir**.
+- **Gestão Admin Responsiva para Celulares e Telas Pequenas:**
+  - Reestruturação completa do **Painel de Administração Municipal** (*Gestão Admin*) para smartphones e telas estreitas: tela cheia em celulares, cabeçalho compacto, abas roláveis confortáveis ao toque (`44px`), **visualização em cards otimizados para celular** em todas as tabelas densas (*Servidores & Senhas*, *Mapa de Numeração / Marco Zero* e *Quadro de Vagas Anexos I, II e Efetivos*) e modais secundários em formato folha inferior (*bottom sheet*).
+- **Botão Flutuante "Ajuda IA" Livremente Arrastável:**
+  - O botão flutuante **Ajuda IA** (assim como a janela do chat) pode ser arrastado livremente por mouse ou toque para qualquer ponto da tela, com memorização automática da posição, proteção contra corte ao redimensionar, ancoragem inteligente do chat e restauração em 1 clique.
+
+---
+
+## [3.5.0] — v3.5 Oficial
 
 ### Reestruturação Temática do Redator Oficial & Produtividade Editorial
 - **Workspace em 4 Blocos Temáticos Recolhíveis + Barra de Navegação Rápida:**
@@ -16,7 +41,6 @@ Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estã
   - **Cláusulas e Frases Oficiais (Inserção em 1 Clique):** gaveta categorizada dentro do bloco de redação (*Abertura*, *Instrução e Prazo*, *Fundamentação Legal* — Lei 14.133/2021, LGPD, Estatuto — e *Encerramento*) para inserir redação administrativa padronizada instantaneamente.
   - **Histórico de Versões da Sessão (`Versões`) & Botão `Novo` Seguro:** salvamento de pontos de restauração nomeados durante a edição com restauração em 1 clique e backup automático antes de limpar os campos ao iniciar um novo documento.
   - **Conferência Pré-Emissão (Checklist ao Vivo) & Zoom da Prévia A4 (`85%` | `100%` | `115%`):** faixa de validação em tempo real acima da folha A4 (Destinatário, Assunto, Texto, marcadores `[CAMPOS]` pendentes e Signatário) com salto direto ao bloco correspondente ao clicar em qualquer pendência.
-  - **Visualização Flutuante em Modo Folha Real (`Folha A4` / `Ofício` / `Carta` / `A5`):** botão no cabeçalho da janela flutuante que alterna instantaneamente para simulação fiel de impressão na proporção exata do papel escolhido (**A4 210×297 mm**, **Ofício 216×330 mm**, **Carta 216×279 mm** e **A5 148×210 mm**), com alternância **Retrato / Paisagem**, escala proporcional (**Ajustar**, **50%**, **75%** e **100%** real), tipografia e margens em centímetros idênticas à impressão/PDF, linhas tracejadas de **quebra de página** em tempo real e atalho direto **Imprimir**.
   - **Rodapé de Ações Reorganizado:** mantém os botões essenciais em 1 clique (*Word `.doc`*, *PDF*, *Imprimir*, *Copiar p/ SEI* e ação principal *Emitir e Registrar / Enviar p/ Chefia*), agrupando ações secundárias (*Copiar Texto*, *`.txt`*, *Abrir E-mail* e *API SEI-RJ*) no menu **Mais**.
 
 ### Tabelas Oficiais Interativas & Suíte Editorial Avançada
@@ -40,13 +64,9 @@ Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estã
 ### Assessoria Documental, Compatibilidade Legada & Documentação Integral
 - **Vínculo de Assessoria & Pasta da Chefia:**
   - Delegação de redação (*"Elaborando para..."*) configurada pelo ADMIN por servidor, separação auditável **Elaborador × Signatário** com rodapé discreto opcional de gabinete, envio de minutas **sem consumir numeração oficial** (`AGUARDANDO CHEFIA`), conferência pela chefia com aprovação e numeração definitiva (`APROVADO CHEFIA`) ou devolução com observação (`DEVOLVIDO`).
-- **Botão Flutuante "Ajuda IA" Livremente Arrastável & Compatibilidade Legada:**
-  - O próprio botão flutuante **Ajuda IA** (assim como a janela do chat) agora pode ser **arrastado livremente** para qualquer ponto da tela pelo mouse ou toque, com memorização automática da posição (`localStorage`), proteção contra corte fora da tela ao redimensionar, ancoragem inteligente do chat e restauração em 1 clique para o canto padrão.
-  - Reforço de contraste e fundos sólidos com *fallback* de cor explícita em botões críticos (incluindo o botão flutuante de Ajuda IA), eliminando transparência indevida em computadores legados.
-- **Gestão Admin Responsiva para Celulares e Telas Pequenas:**
-  - Reestruturação completa do **Painel de Administração Municipal** (*Gestão Admin*) para smartphones e telas estreitas: tela cheia em celulares com cabeçalho compacto, abas roláveis confortáveis ao toque (`44px`), métricas rápidas integradas ao fluxo de rolagem, **visualização em cards otimizados para celular** em todas as tabelas densas (*Servidores & Senhas*, *Mapa de Numeração / Marco Zero* e *Quadro de Vagas Anexos I, II e Efetivos*) e modais secundários adaptados em formato folha inferior (*bottom sheet*) sem cortes horizontais.
-- **Ajuda, Manual A4 PDF, Busca Global e IA 100% Sincronizados:**
-  - Atualização integral da **Central de Ajuda**, do **Manual do Servidor em PDF**, da **Busca Global (`Ctrl+K`)** e da base de conhecimento do **Assistente IA** com todo o conjunto de recursos da v3.5.
+- **Compatibilidade Legada & Documentação Sincronizada:**
+  - Reforço de contraste e fundos sólidos com *fallback* de cor explícita em botões críticos para computadores legados.
+  - Atualização integral da **Central de Ajuda**, do **Manual do Servidor em PDF**, da **Busca Global (`Ctrl+K`)** e da base de conhecimento do **Assistente IA**.
 
 ---
 

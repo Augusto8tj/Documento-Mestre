@@ -68,11 +68,46 @@ export interface RegistroNumeracao {
   devolvidoEm?: string; // Data/hora ISO da devolução pela chefia
   devolvidoPor?: string; // Identificação da autoridade que devolveu
   observacaoChefia?: string; // Orientação da chefia ao devolver a minuta para ajuste
-  modoAssinatura?: 'INDIVIDUAL' | 'DUPLA_REFERENDO' | 'COMISSAO_PAD' | 'TAC_CAC';
+  modoAssinatura?: 'INDIVIDUAL' | 'DUPLA_REFERENDO' | 'COMISSAO_PAD' | 'COMISSAO_DEFESA' | 'TAC_CAC' | 'PERSONALIZADA';
   segundoSignatario?: string;
   segundoCargo?: string;
   segundaSecretaria?: string;
   segundaMatricula?: string;
+  // Snapshot completo para remontagem fiel 100% em qualquer dispositivo
+  dataDocumentoExtenso?: string;
+  membrosComissao?: MembroComissao[];
+  formatoVisual?: FormatoVisualDocumento;
+  origemImportacao?: OrigemImportacaoDocumento;
+}
+
+export interface FormatoVisualDocumento {
+  fonte?: string;
+  tamanhoFonte?: string;
+  alinhamento?: 'justify' | 'left' | 'center';
+  espacamentoLinhas?: number;
+  recuoParagrafoCm?: number;
+  recuoSegundaLinhaCm?: number;
+  margens?: {
+    superior: number;
+    inferior: number;
+    esquerda: number;
+    direita: number;
+  };
+  tipografiaSecoes?: Record<string, any>;
+  personalizacao?: Record<string, any>;
+}
+
+export interface OrigemImportacaoDocumento {
+  arquivoOriginal?: string;
+  formatoOriginal?: string;
+  ocrAplicado?: boolean;
+  assinaturaDigitalDetectada?: boolean;
+  padraoAssinatura?: string;
+  hashSha256?: string;
+  signatariosDigitais?: string;
+  linkArquivoOriginal?: string;
+  baseLegal?: string;
+  resumoCatalogacao?: string;
 }
 
 export interface RegistroLog {

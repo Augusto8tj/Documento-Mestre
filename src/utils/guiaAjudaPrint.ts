@@ -1072,6 +1072,10 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
             <td><strong>Matrícula nº &amp; Vocativo Editável</strong></td>
             <td>Identificação funcional impressa sob o cargo do signatário (Individual ou Dupla) e escolha/edição livre do chamamento inicial do documento.</td>
           </tr>
+          <tr>
+            <td><strong>Nuvem Multi-Dispositivo &amp; Remontagem 100% Fiel (GAS v4.6)</strong></td>
+            <td>Grava em nuvem corpo integral + retrato visual/assinaturas/comissões (<code>Conteudo</code>/<code>MetadadosJSON</code>), documentos importados/OCR mantendo o número original (<code>CATALOGAR_DOCUMENTO</code>), Pasta da Chefia (<code>MinutasChefia</code>), Delegações, Logs, Quadro de Vagas/Comissões (<code>ConfigSistema</code>) e Meu Padrão, exigindo confirmação da planilha Google para impedir duplicidades.</td>
+          </tr>
         </tbody>
       </table>
 

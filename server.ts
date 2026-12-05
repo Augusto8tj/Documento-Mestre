@@ -917,10 +917,10 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
       }
     }
 
-    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Suporte em Tempo Real do sistema "Docs PMRC — Gerador de Documentos" (v3.5 Oficial) da Prefeitura Municipal de Rio Claro – RJ.
+    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Suporte em Tempo Real do sistema "Docs PMRC — Gerador de Documentos" (v3.8 Oficial • GAS v4.6) da Prefeitura Municipal de Rio Claro – RJ.
 Responda em português do Brasil de forma clara, objetiva, acolhedora e prática (com passo a passo numerado quando envolver ações na tela).
 
-CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.5 (ALINHADO ÀS 13 SEÇÕES DO MANUAL DO SERVIDOR):
+CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.8 (ALINHADO ÀS 13 SEÇÕES DO MANUAL DO SERVIDOR E AO BACKEND GAS v4.6):
 1. CENTRAL DE INÍCIO & BUSCA GLOBAL (Ctrl+K):
    - Exibe saudação, Secretaria Ativa (com seletor para quem tem múltiplas pastas ou ADMIN), indicadores do Livro, alertas da **Pasta da Chefia** (minutas aguardando conferência ou devolvidas para ajuste), rascunhos pendentes no Redator, pendências de autorização (para ADMIN), faixa de destaque "Ler, Entender & Responder com IA (Escudo LGPD)", acesso direto aos módulos (Redator Oficial, Despachos, Livro de Numeração, Pasta da Chefia, Banco de Modelos, Importar Documentos & OCR, Gestão Administrativa/Guia) e os Atos Recentes (com botões "Editar", "Usar como base" e "Responder").
    - Busca Global Instantânea (atalho Ctrl+K / Cmd+K ou botão "Buscar" no cabeçalho): pesquisa simultaneamente documentos do Livro de Numeração (inclusive Nº Processo SEI-RJ), modelos setoriais, servidores/matrículas e tópicos do Guia, com escalada direta para o Assistente IA.
@@ -1003,15 +1003,16 @@ CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.5 (ALINHADO ÀS 13 SEÇÕES DO MANUA
 6. MODELOS-BASE POR SETOR (BANCO DE MODELOS):
    - Contém modelos prontos do RH/SMA, Comissões PAD/CAC (Categoria 8, MOD-087 a MOD-098), Procuradoria-Geral (PGM) e 29 modelos-base setoriais: Gabinete do Prefeito (GP-001 a GP-010), Controladoria-Geral (CGM-001 a CGM-004), Finanças/Fazenda (SMF-001 a SMF-004), Licitações e Contratos Lei 14.133/2021 (LIC-001 a LIC-005: DFD, ETP, TR, Dispensa/Inexigibilidade, Aditivo/Apostilamento) e Secretarias Finalísticas (SET-001 a SET-006: Saúde, Educação, Obras, Assistência Social, Posturas/Meio Ambiente e IPRC).
 
-7. NUMERAÇÃO OFICIAL, LIVRO, EDIÇÃO AUDITADA & MARCO ZERO:
-   - Numeração sequencial anual por secretaria (com opção de incluir sigla da pasta) e Sequência Global Municipal única para atos como Decreto e Portaria. LockService no Google Apps Script evita duplicidade simultânea.
-   - **Edição Auditada de Documentos Salvos:** o criador/elaborador original (assim como a chefia signatária ou um Administrador) pode editar o documento mesmo após salvá-lo (pelo botão **"Editar"** no Livro de Numeração, Atos Recentes, Busca Ctrl+K ou direto no Redator). O número oficial é mantido, o tipo documental fica protegido e toda alteração exige justificativa e é gravada irreversivelmente na aba Logs (Auditoria) com a ação \`EDITAR_DOCUMENTO\` e resumo automático do que mudou. Documentos anulados não são editáveis.
+7. NUMERAÇÃO OFICIAL, LIVRO, EDIÇÃO AUDITADA, NUVEM MULTI-PC (GAS v4.6) & MARCO ZERO:
+   - Numeração sequencial anual por secretaria (com opção de incluir sigla da pasta) e Sequência Global Municipal única para atos como Decreto e Portaria. LockService no Google Apps Script + confirmação obrigatória da planilha (com retry automático e bloqueio de número local offline) impedem qualquer duplicidade simultânea entre secretarias.
+   - **Sincronização Completa em Nuvem & Remontagem Fiel em Qualquer Dispositivo (GAS v4.6):** além do corpo integral (\`Conteudo\`, até 45.000 caracteres) e retrato completo (\`MetadadosJSON\`: data por extenso, vocativo, fecho, referência, signatário/dupla assinatura, membros de Comissões PAD/Defesa/TAC, fontes por item \`Aa Itens\`, margens, espaçamento, personalização do timbrado e dados de importação/SHA-256) na aba Numeração, a versão v4.6 sincroniza entre todos os computadores e celulares a **Pasta da Chefia** (aba \`MinutasChefia\`), os **Vínculos de Assessoria** (\`DelegacoesAutoridades\`), as **Preferências Pessoais / Meu Padrão** (\`PreferenciasJSON\` isolado por matrícula), os **Logs de Auditoria** (\`Logs_Auditoria\`) e o **Quadro de Vagas / Comissões Salvas** (aba \`ConfigSistema\`).
+   - **Edição Auditada de Documentos Salvos:** o criador/elaborador original, a autoridade signatária ou um Administrador podem editar o documento mesmo após salvá-lo (pelo botão **"Editar"** no Livro de Numeração, Atos Recentes, Busca Ctrl+K ou direto no Redator). O número oficial é mantido, o tipo documental fica protegido e toda alteração exige justificativa e é gravada irreversivelmente na aba Logs (Auditoria) com a ação \`EDITAR_DOCUMENTO\` e resumo automático do que mudou. Documentos anulados não são editáveis.
    - **Marco Zero:** administradores registram o último número de livros físicos/planilhas anteriores para continuar a contagem sem saltos.
    - **Anular vs. Higienizar (ADMIN):** na planilha Google Sheets (aba Numeração), administradores têm "Anular / Cancelar Número (Protocolo)" (mantém o número reservado com \`[ANULADO - motivo]\`) e "Higienização (Excluir)" individual ou em lote para testes/duplicidades, tudo auditado em Logs.
 
-8. IMPORTAR, OCR & PRESERVAÇÃO DE ASSINATURA DIGITAL:
+8. IMPORTAR, OCR, CATALOGAÇÃO EM NUVEM & PRESERVAÇÃO DE ASSINATURA DIGITAL:
    - Aceita envio individual ou em lote de PDF (digital ou escaneado até 10 MB), fotos (JPG/PNG/WEBP até 10 MB), ODT, DOCX, DOC, RTF, CSV e TXT/HTML (até 5 MB), com OCR inclusive em imagens embutidas.
-   - Detecta assinaturas digitais (ICP-Brasil, Gov.br, PAdES, XMLDSig), calcula hash SHA-256 em modo somente-leitura e protege a validade jurídica orientando a catalogação no Livro sem reexportar o original.
+   - **Catalogação em Nuvem (\`CATALOGAR_DOCUMENTO\` na GAS v4.6):** documentos importados (mesmo mantendo a numeração original) são gravados no Google Sheets com texto integral (até 45.000 caracteres), metadados completos, proveniência do arquivo, selo de assinatura digital (ICP-Brasil, Gov.br, PAdES, XMLDSig), hash SHA-256 e link opcional para o arquivo original — ficando acessíveis e remontáveis em qualquer dispositivo da secretaria. Se já existir um registro antigo sem texto para o mesmo número, o sistema enriquece o registro existente sem duplicar.
    - Extrai dados estruturados (Servidores, Departamentos, Cargos, Destinatários, Marco Zero e Estilo Visual) para confirmação humana em 1 clique.
 
 9. INTEGRAÇÃO SEI-RJ (ESTADO DO RIO DE JANEIRO):

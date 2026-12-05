@@ -37,6 +37,8 @@ import {
   INITIAL_PEDIDOS_RECUPERACAO,
   MembroComissao,
   MargensDocumento,
+  FormatoVisualDocumento,
+  OrigemImportacaoDocumento,
   getSecretariaSigla,
   isSameSecretaria,
   resolveCanonicalSecretariaName,
@@ -258,6 +260,12 @@ import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButto
 import { BRASAO_RIO_CLARO } from './brasaoBase64';
 import { FloatingTips } from './components/FloatingTips';
 import { PastaChefiaModal, PastaChefiaTab } from './components/PastaChefiaModal';
+import {
+  SincronizarNuvemModal,
+  PendenciaNuvemItem,
+  PendenciaNuvemMotivo,
+  ItemSyncStatus,
+} from './components/SincronizarNuvemModal';
 import type { GuiaAbaId } from './components/GuiaAjudaModal';
 const GuiaAjudaModal = lazy(() =>
   import('./components/GuiaAjudaModal').then(m => ({ default: m.GuiaAjudaModal }))
@@ -447,7 +455,7 @@ export default function App() {
   // System States (Simulation / Hybrid)
   const [useRealApi, setUseRealApi] = useState(true);
   const [realApiUrl, setRealApiUrl] = useState(() => {
-    const newDefaultUrl = 'https://script.google.com/macros/s/AKfycbzdfB0-cqeIsRdOpSCvq5z8OAXOTyALuimpQTGG_KQ9Wb2dEVbCQigyQBEhzh2Hmnd3/exec';
+    const newDefaultUrl = 'https://script.google.com/macros/s/AKfycbwZfRKwdRMA5hHjdahqfA1AJujIfLsTfJFaQsLZMNovaS9Uc5Xark-skHB_zUoE2ONmTg/exec';
     const saved = localStorage.getItem('bm_api_url');
     if (
       saved &&
@@ -459,7 +467,9 @@ export default function App() {
       !saved.includes('AKfycbxzOzIlowNAzC2V4q1wSXaPuQ_CprYiEhOVm1pl629hc964mZO7gea12p1jn7woMAyXIw') &&
       !saved.includes('AKfycbysxJ3UUAP57KcFiXfgEmCWqcXw90rghpF4txRH44mpfELv68c4_N1VRshcJ5MFm5fP0g') &&
       !saved.includes('AKfycbxUgx3NVytNLxTkykAs7_8qM9VkTuA-oGWWqS1ktMfitL7OenQTEvAuLPIFwpv9KvgKdw') &&
-      !saved.includes('AKfycbxKi-BFIcA2dzkMijlVxtVzr-Dpi4QYnOoEu6JwvRjyChJT5ybw7z50pubYGH3J4R0L7Q')
+      !saved.includes('AKfycbxKi-BFIcA2dzkMijlVxtVzr-Dpi4QYnOoEu6JwvRjyChJT5ybw7z50pubYGH3J4R0L7Q') &&
+      !saved.includes('AKfycbzdfB0-cqeIsRdOpSCvq5z8OAXOTyALuimpQTGG_KQ9Wb2dEVbCQigyQBEhzh2Hmnd3') &&
+      !saved.includes('AKfycby1CxJSLV4oYQBpX42pM4L9H8uz07b4pb0UVCzVSMhwbpeGxdAgLqTOg7HxLpOaBaQfXg')
     ) {
       return saved;
     }
@@ -529,11 +539,70 @@ export default function App() {
     }
   };
 
-  const saveDocSnapshot = (doc: RegistroNumeracao) => {
+  const normalizeNumeroComparacao = (raw?: string): { full: string; seqAno: string } => {
+    const cleaned = String(raw || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[–—]/g, '-')
+      .replace(/\s*\/\s*/g, '/')
+      .replace(/\s*-\s*/g, ' - ')
+      .replace(/\s+/g, ' ');
+    const matchSeq = cleaned.match(/^0*(\d+)\/(\d{2,4})/);
+    const seqAno = matchSeq ? `${matchSeq[1]}/${matchSeq[2]}` : cleaned;
+    const full = matchSeq ? cleaned.replace(/^0+(\d+\/)/, '$1') : cleaned;
+    return { full, seqAno };
+  };
+
+  const findDocSnapshot = (
+    doc: Pick<RegistroNumeracao, 'tipoDocumento' | 'numero' | 'secretaria' | 'minutaId'>,
+    snapsMap?: Record<string, Partial<RegistroNumeracao>>
+  ): Partial<RegistroNumeracao> | undefined => {
+    const snaps = snapsMap || loadDocSnapshotsMap();
+    const exact = snaps[getDocSnapshotKey(doc)];
+    if (exact) return exact;
+
+    const numCmp = normalizeNumeroComparacao(doc.numero);
+    if (!numCmp.full) return undefined;
+    const tipoNorm = normalizeDocumentTypeCode(doc.tipoDocumento || 'MEMORANDO');
+    const secNorm = String(doc.secretaria || '').trim().toUpperCase();
+    const secSiglaMatch = secNorm.match(/\(([^)]+)\)\s*$/);
+    const secSigla = secSiglaMatch ? secSiglaMatch[1].trim() : secNorm;
+
+    for (const [key, val] of Object.entries(snaps)) {
+      if (key.startsWith('MINUTA|')) continue;
+      const [kTipoRaw = '', kNumRaw = '', kSecRaw = ''] = key.split('|');
+      const kNumCmp = normalizeNumeroComparacao(kNumRaw);
+      const numMatchExact = kNumCmp.full === numCmp.full;
+      const numMatchSeqAno = Boolean(numCmp.seqAno && kNumCmp.seqAno === numCmp.seqAno);
+      if (!numMatchExact && !numMatchSeqAno) continue;
+
+      const kTipoNorm = normalizeDocumentTypeCode(kTipoRaw || 'MEMORANDO');
+      if (kTipoNorm !== tipoNorm) continue;
+
+      const kSecNorm = kSecRaw.trim().toUpperCase();
+      const kSiglaMatch = kSecNorm.match(/\(([^)]+)\)\s*$/);
+      const kSigla = kSiglaMatch ? kSiglaMatch[1].trim() : kSecNorm;
+
+      const sameSec =
+        !secNorm ||
+        !kSecNorm ||
+        kSecNorm === secNorm ||
+        kSigla === secSigla ||
+        kSecNorm.includes(secNorm) ||
+        secNorm.includes(kSecNorm);
+
+      if (sameSec || (numMatchExact && numCmp.full.includes(' - '))) {
+        return val;
+      }
+    }
+    return undefined;
+  };
+
+  const saveDocSnapshot = (doc: RegistroNumeracao, syncToServer = true) => {
     try {
       const map = loadDocSnapshotsMap();
       const key = getDocSnapshotKey(doc);
-      map[key] = {
+      const snapPayload: Partial<RegistroNumeracao> = {
         assunto: doc.assunto,
         destinatario: doc.destinatario,
         departamento: doc.departamento,
@@ -566,20 +635,54 @@ export default function App() {
         segundoCargo: doc.segundoCargo,
         segundaSecretaria: doc.segundaSecretaria,
         segundaMatricula: doc.segundaMatricula,
+        dataDocumentoExtenso: doc.dataDocumentoExtenso,
+        membrosComissao: doc.membrosComissao,
+        formatoVisual: doc.formatoVisual,
+        origemImportacao: doc.origemImportacao,
       };
-      // Mantém os últimos 250 documentos salvos localmente para não exceder cota do navegador
+      map[key] = snapPayload;
+      // Mantém os últimos 300 documentos salvos localmente para não exceder cota do navegador
       const entries = Object.entries(map);
-      const trimmed = entries.length > 250 ? Object.fromEntries(entries.slice(entries.length - 250)) : map;
+      const trimmed = entries.length > 300 ? Object.fromEntries(entries.slice(entries.length - 300)) : map;
       localStorage.setItem(DOCS_CONTEUDO_STORAGE_KEY, JSON.stringify(trimmed));
     } catch {}
   };
 
-  const mergeNumeracoesWithSnapshots = (lista: RegistroNumeracao[]): RegistroNumeracao[] => {
-    const snaps = loadDocSnapshotsMap();
-    const minutasLocais = loadMinutasChefiaLocais();
+  const mergeNumeracoesWithSnapshots = (
+    lista: RegistroNumeracao[],
+    prevLista?: RegistroNumeracao[],
+    extraSnaps?: Record<string, Partial<RegistroNumeracao>>,
+    cloudMinutas?: RegistroNumeracao[]
+  ): RegistroNumeracao[] => {
+    const localSnaps = loadDocSnapshotsMap();
+    const snaps: Record<string, Partial<RegistroNumeracao>> = extraSnaps
+      ? { ...extraSnaps, ...localSnaps }
+      : { ...localSnaps };
+
+    // Garante que snapshots do servidor com conteúdo mais rico ou mais edições prevaleçam quando local não tem conteúdo
+    if (extraSnaps) {
+      for (const [k, sVal] of Object.entries(extraSnaps)) {
+        const lVal = snaps[k];
+        if (!lVal || (!lVal.conteudo && sVal.conteudo) || Number(sVal.totalEdicoes || 0) > Number(lVal.totalEdicoes || 0)) {
+          snaps[k] = { ...(lVal || {}), ...sVal };
+        }
+      }
+    }
+
+    // Preserva conteúdo já existente em memória/bm_numeracoes para nunca perder texto durante sync com GAS legado
+    if (Array.isArray(prevLista) && prevLista.length > 0) {
+      prevLista.forEach(prevItem => {
+        if (!prevItem.conteudo || !prevItem.conteudo.trim()) return;
+        const pKey = getDocSnapshotKey(prevItem);
+        const existingSnap = snaps[pKey];
+        if (!existingSnap || !existingSnap.conteudo) {
+          snaps[pKey] = { ...(existingSnap || {}), ...prevItem };
+        }
+      });
+    }
 
     const hydrated = lista.map(item => {
-      const snap = snaps[getDocSnapshotKey(item)];
+      const snap = findDocSnapshot(item, snaps);
       if (!snap) return item;
       const snapEdicoes = Number(snap.totalEdicoes || 0);
       const itemEdicoes = Number(item.totalEdicoes || 0);
@@ -618,10 +721,37 @@ export default function App() {
         segundoCargo: item.segundoCargo || snap.segundoCargo,
         segundaSecretaria: item.segundaSecretaria || snap.segundaSecretaria,
         segundaMatricula: item.segundaMatricula || snap.segundaMatricula,
+        dataDocumentoExtenso: item.dataDocumentoExtenso || snap.dataDocumentoExtenso,
+        membrosComissao: (item.membrosComissao && item.membrosComissao.length > 0) ? item.membrosComissao : snap.membrosComissao,
+        formatoVisual: item.formatoVisual || snap.formatoVisual,
+        origemImportacao: item.origemImportacao || snap.origemImportacao,
       };
     });
 
-    // Preserva minutas não numeradas (AGUARDANDO_APROVACAO / DEVOLVIDO) mesmo após sync com Google Sheets
+    // Se o backend GAS v4.6+ retornou minutasChefia (array oficial da nuvem), usa a nuvem como fonte da verdade entre PCs
+    if (Array.isArray(cloudMinutas)) {
+      const normalizedCloudMinutas: RegistroNumeracao[] = cloudMinutas
+        .filter(m => m && m.minutaId)
+        .map(m => {
+          const rawStatus = String(m.statusFluxo || 'AGUARDANDO_APROVACAO').toUpperCase();
+          const statusNorm: RegistroNumeracao['statusFluxo'] =
+            rawStatus === 'DEVOLVIDO'
+              ? 'DEVOLVIDO'
+              : 'AGUARDANDO_APROVACAO';
+          return {
+            ...m,
+            numero: m.numero && m.numero !== 'MINUTA' ? m.numero : `MINUTA (${m.minutaId})`,
+            statusFluxo: statusNorm,
+          };
+        });
+      saveMinutasChefiaLocais(normalizedCloudMinutas);
+      const existingMinutaIds = new Set(hydrated.map(d => d.minutaId).filter(Boolean));
+      const cloudToAdd = normalizedCloudMinutas.filter(m => m.minutaId && !existingMinutaIds.has(m.minutaId));
+      return cloudToAdd.length > 0 ? [...cloudToAdd, ...hydrated] : hydrated;
+    }
+
+    // Retrocompatibilidade GAS v4.5: preserva minutas locais não numeradas
+    const minutasLocais = loadMinutasChefiaLocais();
     const existingMinutaIds = new Set(hydrated.map(d => d.minutaId).filter(Boolean));
     const missingMinutas = minutasLocais.filter(m => m.minutaId && !existingMinutaIds.has(m.minutaId));
     return missingMinutas.length > 0 ? [...missingMinutas, ...hydrated] : hydrated;
@@ -636,6 +766,25 @@ export default function App() {
       return INITIAL_NUMERACOES;
     }
   });
+
+  // Retrato exato retornado pela planilha Google (sem mescla local) para auditar pendências de nuvem
+  const [cloudNumeracaoSnapshot, setCloudNumeracaoSnapshot] = useState<RegistroNumeracao[] | null>(null);
+  const [cloudMinutasSnapshot, setCloudMinutasSnapshot] = useState<RegistroNumeracao[]>([]);
+
+  // Estados do Modal "Salvar na Nuvem" no Livro de Numeração
+  const [isSyncNuvemModalOpen, setIsSyncNuvemModalOpen] = useState(false);
+  const [isScanningNuvem, setIsScanningNuvem] = useState(false);
+  const [isSavingNuvemBatch, setIsSavingNuvemBatch] = useState(false);
+  const [syncNuvemScanError, setSyncNuvemScanError] = useState<string | null>(null);
+  const [syncNuvemLastCheckedAt, setSyncNuvemLastCheckedAt] = useState<string | null>(null);
+  const [syncNuvemTotalLocais, setSyncNuvemTotalLocais] = useState(0);
+  const [syncNuvemTotalJaNaPlanilha, setSyncNuvemTotalJaNaPlanilha] = useState(0);
+  const [syncNuvemPendentes, setSyncNuvemPendentes] = useState<PendenciaNuvemItem[]>([]);
+  const [syncNuvemSelectedIds, setSyncNuvemSelectedIds] = useState<string[]>([]);
+  const [syncNuvemItemStatus, setSyncNuvemItemStatus] = useState<
+    Record<string, { status: ItemSyncStatus; message?: string }>
+  >({});
+  const [syncNuvemProgress, setSyncNuvemProgress] = useState<{ current: number; total: number } | null>(null);
 
   const [configNumeracao, setConfigNumeracao] = useState<ConfigNumeracaoMunicipal>(() => {
     try {
@@ -1086,52 +1235,88 @@ export default function App() {
     const anoAtual = String(new Date().getFullYear());
 
     const isTipoGlobal = isTipoSequenciaGlobal(tipoDoc, configNumeracao);
+    const conteudoImportado = (item.modoTexto === 'modelo' ? item.textoModelo : item.textoOriginal) || '';
+    const excedeLimitePlanilha = conteudoImportado.length > 45000;
+    const processoSeiExtraido = extractProcessoSeiFromText(`${item.referencia || ''} ${item.assunto || ''} ${conteudoImportado.slice(0, 4000)}`) || '';
+    const origemImportacaoMeta: OrigemImportacaoDocumento = {
+      arquivoOriginal: item.fileName || undefined,
+      formatoOriginal: item.formatoOriginal || undefined,
+      ocrAplicado: Boolean(item.ocrAplicado),
+      assinaturaDigitalDetectada: isAssinado,
+      padraoAssinatura: item.assinaturaDigital?.padrao || undefined,
+      hashSha256: item.assinaturaDigital?.hashSha256 || undefined,
+      signatariosDigitais: item.assinaturaDigital?.signatarios?.trim() || undefined,
+      linkArquivoOriginal: linkOrig || undefined,
+      baseLegal: item.baseLegal?.trim() || undefined,
+      resumoCatalogacao: item.resumoCatalogacao?.trim() ? item.resumoCatalogacao.trim().slice(0, 800) : undefined,
+    };
+    const dataExtensoImport = item.dataDocumento?.trim() || undefined;
+    const signatarioImport = item.assinaturaDigital?.signatarios
+      ? item.assinaturaDigital.signatarios.split(/[;,|]/)[0]?.trim() || undefined
+      : undefined;
+    const metaImportBase: Partial<RegistroNumeracao> = {
+      referenciaDoc: item.referencia?.trim() || undefined,
+      estiloId: item.estiloClonadoId || undefined,
+      dataDocumentoExtenso: dataExtensoImport,
+      elaboradoPor: servidorIdentificado,
+      elaboradoPorMatricula: currentUser?.matricula || undefined,
+      ...(signatarioImport ? { assinadoPor: signatarioImport } : {}),
+      origemImportacao: origemImportacaoMeta,
+    };
+    const metadadosImportJson = buildDocumentMetadadosJson(metaImportBase);
 
     if (!usarNumeroOriginal && useRealApi) {
-      try {
-        const response = await fetchWithTimeout(realApiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'GERAR_NUMERO',
-            tipoDocumento: tipoDoc,
-            assunto: assuntoFinal,
-            destinatario: destinatarioFinal,
-            secretaria: secAlvo,
-            departamento: deptoAlvo,
-            servidor: servidorIdentificado,
-            sigla: siglaAlvo,
-            incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
-            sequenciaGlobal: isTipoGlobal,
-            usuarioLogado: servidorIdentificado,
-            token: currentUser?.token || '',
-          }),
-        }, 8000);
-        const json = JSON.parse(await response.text());
-        if (json?.success && json?.numeroGerado) {
-          const novoReg: RegistroNumeracao = {
-            dataHora: json.dataHora || new Date().toISOString(),
-            tipoDocumento: tipoDoc,
-            numero: json.numeroGerado,
-            assunto: assuntoFinal,
-            usuario: servidorIdentificado,
-            servidor: servidorIdentificado,
-            destinatario: destinatarioFinal,
-            secretaria: json.secretaria || secAlvo,
-            departamento: json.departamento || deptoAlvo,
-            incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
-          };
-          setNumeracoes(prev => [novoReg, ...prev]);
-          showToast(
-            isAssinado
-              ? `Ato assinado digitalmente indexado no Livro (${json.numeroGerado}) com hash SHA-256 preservado!`
-              : `Documento catalogado no Livro com número oficial ${json.numeroGerado}!`
-          );
-          return true;
-        }
-      } catch (err) {
-        console.warn('Fallback local para registro no Livro:', err);
+      const gasRes = await postGasWithRetry({
+        action: 'GERAR_NUMERO',
+        tipoDocumento: tipoDoc,
+        assunto: assuntoFinal,
+        destinatario: destinatarioFinal,
+        secretaria: secAlvo,
+        departamento: deptoAlvo,
+        servidor: servidorIdentificado,
+        sigla: siglaAlvo,
+        incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+        sequenciaGlobal: isTipoGlobal,
+        processoSei: processoSeiExtraido,
+        conteudo: conteudoImportado,
+        metadadosJson: metadadosImportJson,
+        usuarioLogado: servidorIdentificado,
+        token: currentUser?.token || '',
+      });
+      if (gasRes.ok && gasRes.json?.numeroGerado) {
+        const json = gasRes.json;
+        const novoReg: RegistroNumeracao = {
+          dataHora: json.dataHora || new Date().toISOString(),
+          tipoDocumento: tipoDoc,
+          numero: json.numeroGerado,
+          assunto: assuntoFinal,
+          usuario: servidorIdentificado,
+          servidor: servidorIdentificado,
+          destinatario: destinatarioFinal,
+          secretaria: json.secretaria || secAlvo,
+          departamento: json.departamento || deptoAlvo,
+          incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+          ...(processoSeiExtraido ? { processoSei: processoSeiExtraido } : {}),
+          ...(conteudoImportado.trim() ? { conteudo: conteudoImportado.slice(0, 45000) } : {}),
+          ...metaImportBase,
+        };
+        saveDocSnapshot(novoReg);
+        setNumeracoes(prev => [novoReg, ...prev]);
+        showToast(
+          excedeLimitePlanilha
+            ? `Catalogado no Google Sheets (${json.numeroGerado}) com os primeiros 45.000 caracteres. Recomendamos anexar o link do arquivo original para a íntegra.`
+            : isAssinado
+              ? `Ato assinado digitalmente indexado no Google Sheets (${json.numeroGerado}) com hash SHA-256 preservado!`
+              : `Documento catalogado no Google Sheets com número oficial ${json.numeroGerado} — acessível em qualquer dispositivo!`
+        );
+        return true;
       }
+      showToast(
+        `Não foi possível confirmar o número oficial na planilha Google (${gasRes.error || 'sem resposta'}). Nenhum número duplicado foi gerado — aguarde alguns segundos e tente novamente.`,
+        'Falha ao Confirmar Número',
+        true
+      );
+      return false;
     }
 
     const numeroFinal = usarNumeroOriginal && item.numeroOriginal.trim()
@@ -1141,9 +1326,49 @@ export default function App() {
           return formatNumeroOficialSequencial(proximoSeq, anoAtual, incluirSiglaNoNumero, siglaAlvo, isTipoGlobal);
         })();
 
-    const nowIso = item.dataDocumento.trim() || new Date().toISOString();
+    let dataHoraSalva = item.dataDocumento.trim() || new Date().toISOString();
+    let catalogadoNaNuvem = false;
+    let enriqueceuExistente = false;
+    let avisoGasLegado = false;
+
+    if (usarNumeroOriginal && useRealApi) {
+      const gasCat = await postGasWithRetry({
+        action: 'CATALOGAR_DOCUMENTO',
+        numeroOriginal: numeroFinal,
+        tipoDocumento: tipoDoc,
+        assunto: assuntoFinal,
+        destinatario: destinatarioFinal,
+        secretaria: secAlvo,
+        departamento: deptoAlvo,
+        servidor: servidorIdentificado,
+        processoSei: processoSeiExtraido,
+        conteudo: conteudoImportado,
+        metadadosJson: metadadosImportJson,
+        usuarioLogado: servidorIdentificado,
+        token: currentUser?.token || '',
+      });
+
+      if (gasCat.ok) {
+        catalogadoNaNuvem = true;
+        enriqueceuExistente = Boolean(gasCat.json?.atualizadoExistente);
+        if (gasCat.json?.dataHora) dataHoraSalva = gasCat.json.dataHora;
+      } else if (gasCat.error && /não reconhecida|desconhecida/i.test(gasCat.error)) {
+        avisoGasLegado = true;
+      } else if (gasCat.error && /acesso negado|já existe um registro catalogado/i.test(gasCat.error)) {
+        showToast(gasCat.error, 'Catalogação Bloqueada', true);
+        return false;
+      } else {
+        showToast(
+          `Não foi possível gravar o documento catalogado no Google Sheets (${gasCat.error || 'sem resposta'}). Aguarde alguns segundos e tente novamente.`,
+          'Falha na Sincronização',
+          true
+        );
+        return false;
+      }
+    }
+
     const novoReg: RegistroNumeracao = {
-      dataHora: nowIso,
+      dataHora: dataHoraSalva,
       tipoDocumento: tipoDoc,
       numero: numeroFinal,
       assunto: assuntoFinal,
@@ -1153,26 +1378,57 @@ export default function App() {
       secretaria: secAlvo,
       departamento: deptoAlvo,
       incluirSigla: incluirSiglaNoNumero,
+      ...(processoSeiExtraido ? { processoSei: processoSeiExtraido } : {}),
+      ...(conteudoImportado.trim() ? { conteudo: conteudoImportado.slice(0, 45000) } : {}),
+      ...metaImportBase,
     };
+    saveDocSnapshot(novoReg);
 
     const sigAudit = isAssinado
       ? ` | ASSINATURA DIGITAL PRESERVADA (${item.assinaturaDigital?.padrao || 'Digital'}) | SHA-256: ${item.assinaturaDigital?.hashSha256 || 'n/d'}${linkOrig ? ` | Original: ${linkOrig}` : ''}`
       : '';
 
-    setNumeracoes(prev => [novoReg, ...prev]);
+    setNumeracoes(prev => {
+      const targetKey = getDocSnapshotKey(novoReg);
+      const existsIdx = prev.findIndex(r => getDocSnapshotKey(r) === targetKey);
+      if (existsIdx !== -1) {
+        const clone = [...prev];
+        clone[existsIdx] = { ...clone[existsIdx], ...novoReg };
+        return clone;
+      }
+      return [novoReg, ...prev];
+    });
     setLogs(prev => [{
       dataHora: new Date().toISOString(),
       usuario: servidorIdentificado,
-      acao: 'CATALOGAR_LIVRO_IMPORTADO',
+      acao: 'CATALOGAR_DOCUMENTO',
       docId: numeroFinal,
-      detalhes: `Registrou ${item.formatoOriginal} "${item.fileName}" no Livro como ${tipoDoc} ${numeroFinal} | Assunto: ${assuntoBase}${sigAudit}`,
+      detalhes: `${enriqueceuExistente ? 'Enriqueceu registro existente' : 'Catalogou'} ${item.formatoOriginal} "${item.fileName}" no Livro como ${tipoDoc} ${numeroFinal} | Assunto: ${assuntoBase}${sigAudit}`,
     }, ...prev]);
 
-    showToast(
-      isAssinado
-        ? `Documento assinado indexado no Livro (${numeroFinal}) com integridade SHA-256 registrada!`
-        : `Documento registrado no Livro de Numeração (${numeroFinal})!`
-    );
+    if (avisoGasLegado) {
+      showToast(
+        `Catalogado localmente (${numeroFinal}). Atualize o Código GAS para a v4.6 para gravar documentos importados com número original no Google Sheets para todos os dispositivos.`,
+        'Atualize o GAS para v4.6',
+        true
+      );
+    } else if (excedeLimitePlanilha && catalogadoNaNuvem) {
+      showToast(
+        `Catalogado no Google Sheets (${numeroFinal}) com os primeiros 45.000 caracteres. Informe o link do arquivo original para preservar anexos extensos.`,
+        'Catalogado na Nuvem'
+      );
+    } else if (enriqueceuExistente) {
+      showToast(
+        `Registro ${tipoDoc} nº ${numeroFinal} já existia sem texto e foi enriquecido no Google Sheets com o conteúdo integral!`,
+        'Registro Enriquecido'
+      );
+    } else {
+      showToast(
+        isAssinado
+          ? `Documento assinado catalogado ${catalogadoNaNuvem ? 'no Google Sheets' : 'no Livro'} (${numeroFinal}) com integridade SHA-256 registrada!`
+          : `Documento catalogado ${catalogadoNaNuvem ? 'no Google Sheets — acessível em qualquer dispositivo' : 'no Livro de Numeração'} (${numeroFinal})!`
+      );
+    }
     return true;
   };
 
@@ -2111,6 +2367,9 @@ export default function App() {
   const [redatorMatricula, setRedatorMatricula] = useState(() => currentUser?.matricula || '');
   const [isRedatorGeneratingNumber, setIsRedatorGeneratingNumber] = useState(false);
   const [isRedatorLetterheadOpen, setIsRedatorLetterheadOpen] = useState(false);
+  const [timbradoViewVersion, setTimbradoViewVersion] = useState(0);
+  const [timbradoSemCorpoOriginal, setTimbradoSemCorpoOriginal] = useState(false);
+  const [gasBackendVersion, setGasBackendVersion] = useState<string>('');
   const [isSavingPdf, setIsSavingPdf] = useState(false);
 
   // Modo Simples vs. Avançado no Redator Oficial (padrão Simples para rotina rápida)
@@ -2639,7 +2898,8 @@ export default function App() {
     try {
       localStorage.setItem('bm_comissoes_salvas', JSON.stringify(atualizadas));
     } catch {}
-    showToast(`Comissão "${nome.trim()}" salva com sucesso!`);
+    syncConfigSistemaCloud('COMISSOES_SALVAS', atualizadas);
+    showToast(`Comissão "${nome.trim()}" salva e sincronizada com sucesso!`);
   };
 
   const handleCarregarComissao = (nome: string) => {
@@ -2654,13 +2914,24 @@ export default function App() {
   const [isModalSalvarComissaoAberto, setIsModalSalvarComissaoAberto] = useState<boolean>(false);
   const [nomeNovaComissaoSalvar, setNomeNovaComissaoSalvar] = useState<string>('');
 
-  const aplicarPerfilEstiloDocumental = (style: PerfilEstiloDocumental, silent: boolean = false) => {
+  const aplicarPerfilEstiloDocumental = (
+    style: PerfilEstiloDocumental,
+    silent: boolean = false,
+    persistirNoUsuario: boolean = true
+  ) => {
     setRedatorEstiloId(style.id);
-    saveUserActiveStyleId(currentUser?.matricula, style.id);
+    if (persistirNoUsuario) {
+      saveUserActiveStyleId(currentUser?.matricula, style.id);
+    }
     setRedatorFonte(style.fonte);
     setRedatorTamanhoFonte(style.tamanhoFonte);
     setRedatorAlinhamento(style.alinhamento);
-    handleAlterarEspacamentoLinhas(style.espacamentoLinhas || 1.5);
+    const espVal = Math.round(Math.max(1.0, Math.min(2.5, style.espacamentoLinhas || 1.5)) * 100) / 100;
+    if (persistirNoUsuario) {
+      handleAlterarEspacamentoLinhas(espVal);
+    } else {
+      setRedatorEspacamentoLinhas(espVal);
+    }
     setRedatorRecuoParagrafo(style.recuoParagrafoCm);
     setRedatorMargemSuperior(style.margens.superior);
     setRedatorMargemInferior(style.margens.inferior);
@@ -2674,10 +2945,16 @@ export default function App() {
     if (style.personalizacao) {
       const mergedPers = normalizePersonalizacaoDoc(style.personalizacao);
       setRedatorPersonalizacao(mergedPers);
-      saveUserPersonalizacao(currentUser?.matricula, mergedPers);
+      if (persistirNoUsuario) {
+        saveUserPersonalizacao(currentUser?.matricula, mergedPers);
+      }
     }
     if (style.tipografiaSecoes) {
-      handleAtualizarTipografia(style.tipografiaSecoes);
+      if (persistirNoUsuario) {
+        handleAtualizarTipografia(style.tipografiaSecoes);
+      } else {
+        setRedatorTipografia(prev => ({ ...prev, ...style.tipografiaSecoes }));
+      }
     }
     if (style.assinaturaPadrao === 'DUPLA_REFERENDO') {
       setRedatorModoAssinatura('DUPLA_REFERENDO');
@@ -2686,6 +2963,71 @@ export default function App() {
     }
     if (!silent) {
       showToast(`Modelo visual "${style.nome}" aplicado ao documento!`);
+    }
+  };
+
+  // Captura o retrato visual completo do documento no momento da emissão/salvamento (para remontagem 100% fiel em qualquer dispositivo)
+  const captureCurrentFormatoVisualSnapshot = (): FormatoVisualDocumento => ({
+    fonte: redatorFonte,
+    tamanhoFonte: redatorTamanhoFonte,
+    alinhamento: redatorAlinhamento,
+    espacamentoLinhas: redatorEspacamentoLinhas,
+    recuoParagrafoCm: redatorRecuoParagrafo,
+    recuoSegundaLinhaCm: redatorRecuoSegundaLinha,
+    margens: {
+      superior: redatorMargemSuperior,
+      inferior: redatorMargemInferior,
+      esquerda: redatorMargemEsquerda,
+      direita: redatorMargemDireita,
+    },
+    tipografiaSecoes: { ...redatorTipografia },
+    personalizacao: { ...redatorPersonalizacao },
+  });
+
+  // Aplica o formatoVisual salvo de um documento específico SOMENTE em memória (sem sobrescrever o "Meu Padrão" do servidor que está visualizando)
+  const aplicarFormatoVisualDoDocumento = (fv?: FormatoVisualDocumento) => {
+    if (!fv || typeof fv !== 'object') return;
+    if (fv.fonte === 'Times New Roman' || fv.fonte === 'Arial' || fv.fonte === 'Calibri') {
+      setRedatorFonte(fv.fonte);
+    }
+    if (fv.tamanhoFonte && ['9pt', '10pt', '11pt', '12pt', '13pt', '14pt'].includes(fv.tamanhoFonte)) {
+      setRedatorTamanhoFonte(fv.tamanhoFonte as TamanhoFonteEstilo);
+    }
+    if (fv.alinhamento === 'justify' || fv.alinhamento === 'left' || fv.alinhamento === 'center') {
+      setRedatorAlinhamento(fv.alinhamento);
+    }
+    if (typeof fv.espacamentoLinhas === 'number' && !Number.isNaN(fv.espacamentoLinhas)) {
+      setRedatorEspacamentoLinhas(Math.round(Math.max(1.0, Math.min(2.5, fv.espacamentoLinhas)) * 100) / 100);
+    }
+    if (typeof fv.recuoParagrafoCm === 'number' && !Number.isNaN(fv.recuoParagrafoCm)) {
+      setRedatorRecuoParagrafo(fv.recuoParagrafoCm);
+    }
+    if (typeof fv.recuoSegundaLinhaCm === 'number' && !Number.isNaN(fv.recuoSegundaLinhaCm)) {
+      setRedatorRecuoSegundaLinha(fv.recuoSegundaLinhaCm);
+    }
+    if (fv.margens) {
+      if (typeof fv.margens.superior === 'number') setRedatorMargemSuperior(fv.margens.superior);
+      if (typeof fv.margens.inferior === 'number') setRedatorMargemInferior(fv.margens.inferior);
+      if (typeof fv.margens.esquerda === 'number') setRedatorMargemEsquerda(fv.margens.esquerda);
+      if (typeof fv.margens.direita === 'number') setRedatorMargemDireita(fv.margens.direita);
+    }
+    if (fv.tipografiaSecoes && typeof fv.tipografiaSecoes === 'object') {
+      const t = fv.tipografiaSecoes as Partial<DocumentTypographySizes>;
+      setRedatorTipografia({
+        cabecalho: typeof t.cabecalho === 'number' ? t.cabecalho : DEFAULT_DOCUMENT_TYPOGRAPHY.cabecalho,
+        metadados: typeof t.metadados === 'number' ? t.metadados : DEFAULT_DOCUMENT_TYPOGRAPHY.metadados,
+        vocativo: typeof t.vocativo === 'number' ? t.vocativo : DEFAULT_DOCUMENT_TYPOGRAPHY.vocativo,
+        fecho: typeof t.fecho === 'number' ? t.fecho : DEFAULT_DOCUMENT_TYPOGRAPHY.fecho,
+        assinatura: typeof t.assinatura === 'number' ? t.assinatura : DEFAULT_DOCUMENT_TYPOGRAPHY.assinatura,
+        fonteCabecalho: normalizeSectionFont(t.fonteCabecalho, 'Arial'),
+        fonteMetadados: normalizeSectionFont(t.fonteMetadados, 'Arial'),
+        fonteVocativo: normalizeSectionFont(t.fonteVocativo, 'Arial'),
+        fonteFecho: normalizeSectionFont(t.fonteFecho, 'Arial'),
+        fonteAssinatura: normalizeSectionFont(t.fonteAssinatura, 'Arial'),
+      });
+    }
+    if (fv.personalizacao && typeof fv.personalizacao === 'object') {
+      setRedatorPersonalizacao(normalizePersonalizacaoDoc(fv.personalizacao as Partial<PersonalizacaoDocumentoConfig>));
     }
   };
 
@@ -2750,15 +3092,18 @@ export default function App() {
       'USUARIO',
       `USER-DEFAULT-${matKey}`
     );
-    setUserDocumentStyles(prev => {
-      const next = [perfilPadrao, ...prev.filter(s => s.id !== perfilPadrao.id)];
-      saveUserDocumentStyles(mat, next);
-      return next;
-    });
+    const nextUserStyles = [perfilPadrao, ...userDocumentStyles.filter(s => s.id !== perfilPadrao.id)];
+    setUserDocumentStyles(nextUserStyles);
+    saveUserDocumentStyles(mat, nextUserStyles);
     saveUserPersonalizacao(mat, redatorPersonalizacao);
     setRedatorEstiloId(perfilPadrao.id);
     saveUserActiveStyleId(mat, perfilPadrao.id);
-    showToast(`Padrão automático salvo para ${currentUser?.nome || 'seu usuário'}! Será carregado sempre que você entrar.`);
+    syncUserPreferenciasCloud({
+      activeStyleId: perfilPadrao.id,
+      personalizacao: redatorPersonalizacao,
+      userStyles: nextUserStyles,
+    });
+    showToast(`Padrão automático salvo para ${currentUser?.nome || 'seu usuário'}! Será carregado em qualquer computador ao entrar.`);
   };
 
   const handleSalvarModeloPessoalUsuario = () => {
@@ -2766,16 +3111,19 @@ export default function App() {
     const primeiroNome = currentUser?.nome?.split(' ')[0] || 'Servidor';
     const nomeLimpo = estiloEditNome.trim() || `Modelo de ${primeiroNome} (${getSecretariaSigla(redatorSecretaria, secretarias) || 'PMRC'})`;
     const novoPerfil = construirPerfilAtualParaSalvar(nomeLimpo, 'USUARIO');
-    setUserDocumentStyles(prev => {
-      const next = [novoPerfil, ...prev.filter(s => s.nome.toLowerCase() !== nomeLimpo.toLowerCase())];
-      saveUserDocumentStyles(mat, next);
-      return next;
-    });
+    const nextUserStyles = [novoPerfil, ...userDocumentStyles.filter(s => s.nome.toLowerCase() !== nomeLimpo.toLowerCase())];
+    setUserDocumentStyles(nextUserStyles);
+    saveUserDocumentStyles(mat, nextUserStyles);
     saveUserPersonalizacao(mat, redatorPersonalizacao);
     setRedatorEstiloId(novoPerfil.id);
     saveUserActiveStyleId(mat, novoPerfil.id);
+    syncUserPreferenciasCloud({
+      activeStyleId: novoPerfil.id,
+      personalizacao: redatorPersonalizacao,
+      userStyles: nextUserStyles,
+    });
     setIsEstiloEditorOpen(false);
-    showToast(`Modelo pessoal "${nomeLimpo}" salvo individualmente para o seu usuário!`);
+    showToast(`Modelo pessoal "${nomeLimpo}" salvo na nuvem individualmente para o seu usuário!`);
   };
 
   const handleSalvarEstiloPersonalizadoAtual = () => {
@@ -2799,16 +3147,22 @@ export default function App() {
     saveUserPersonalizacao(currentUser?.matricula, padraoLimpo);
     const nativo = getDocumentStyleById('ESTILO_PADRAO_PMRC', [], []);
     aplicarPerfilEstiloDocumental(nativo, true);
+    syncUserPreferenciasCloud({
+      activeStyleId: 'ESTILO_PADRAO_PMRC',
+      personalizacao: padraoLimpo,
+    });
     showToast('Personalização restaurada para o Padrão Oficial PMRC.');
   };
 
   const handleExcluirEstiloCustom = (styleId: string) => {
     const isUserStyle = userDocumentStyles.some(s => s.id === styleId);
     if (isUserStyle) {
-      setUserDocumentStyles(prev => {
-        const next = prev.filter(s => s.id !== styleId);
-        saveUserDocumentStyles(currentUser?.matricula, next);
-        return next;
+      const nextUserStyles = userDocumentStyles.filter(s => s.id !== styleId);
+      setUserDocumentStyles(nextUserStyles);
+      saveUserDocumentStyles(currentUser?.matricula, nextUserStyles);
+      syncUserPreferenciasCloud({
+        activeStyleId: redatorEstiloId === styleId ? 'ESTILO_PADRAO_PMRC' : redatorEstiloId,
+        userStyles: nextUserStyles,
       });
     } else {
       setCustomDocumentStyles(prev => {
@@ -4330,10 +4684,20 @@ export default function App() {
 
   // Abrir documento já salvo (ou minuta em revisão) para edição pelo elaborador ou autoridade signatária (com Auditoria)
   const handleEditarDocumentoSalvo = (doc: RegistroNumeracao) => {
-    const canEditAsAdminMinuta = currentUser?.nivel === 'ADMIN' && isMinutaPendenteOuDevolvida(doc);
-    if (!currentUser || (!isUsuarioCriadorDocumento(currentUser, doc) && !canEditAsAdminMinuta)) {
+    const ehAnuladoOuMarco = /^\[ANULADO/i.test(String(doc.assunto || '')) || /^\[MARCO ZERO/i.test(String(doc.assunto || ''));
+    const ehSignatario = Boolean(
+      currentUser &&
+      doc.assinadoPorMatricula &&
+      String(doc.assinadoPorMatricula).replace(/\D+/g, '') === String(currentUser.matricula || '').replace(/\D+/g, '')
+    );
+    const podeEditar = Boolean(
+      currentUser &&
+      !ehAnuladoOuMarco &&
+      (isUsuarioCriadorDocumento(currentUser, doc) || ehSignatario || currentUser.nivel === 'ADMIN')
+    );
+    if (!podeEditar) {
       showToast(
-        'Apenas o elaborador original ou a autoridade signatária podem editar este documento após o salvamento (registros anulados não são editáveis).',
+        'Apenas o elaborador original, a autoridade signatária ou o Administrador podem editar este documento após o salvamento (registros anulados não são editáveis).',
         'Acesso Restrito',
         true
       );
@@ -4341,7 +4705,7 @@ export default function App() {
     }
 
     const snaps = loadDocSnapshotsMap();
-    const snap = snaps[getDocSnapshotKey(doc)];
+    const snap = findDocSnapshot(doc, snaps);
     const mergedDoc: RegistroNumeracao = {
       ...doc,
       conteudo: doc.conteudo || snap?.conteudo || '',
@@ -4364,9 +4728,19 @@ export default function App() {
       minutaId: doc.minutaId || snap?.minutaId,
       notaAssessoria: doc.notaAssessoria || snap?.notaAssessoria,
       observacaoChefia: doc.observacaoChefia || snap?.observacaoChefia,
+      modoAssinatura: doc.modoAssinatura || snap?.modoAssinatura,
+      segundoSignatario: doc.segundoSignatario || snap?.segundoSignatario,
+      segundoCargo: doc.segundoCargo || snap?.segundoCargo,
+      segundaSecretaria: doc.segundaSecretaria || snap?.segundaSecretaria,
+      segundaMatricula: doc.segundaMatricula !== undefined ? doc.segundaMatricula : snap?.segundaMatricula,
+      dataDocumentoExtenso: doc.dataDocumentoExtenso || snap?.dataDocumentoExtenso,
+      membrosComissao: (doc.membrosComissao && doc.membrosComissao.length > 0) ? doc.membrosComissao : snap?.membrosComissao,
+      formatoVisual: doc.formatoVisual || snap?.formatoVisual,
+      origemImportacao: doc.origemImportacao || snap?.origemImportacao,
     };
 
     const tipoFinal = normalizeDocumentTypeCode(mergedDoc.tipoDocumento || 'MEMORANDO');
+    const tipoDef = getDocumentTypeDefinition(tipoFinal);
     const seiExtraido = mergedDoc.processoSei || extractProcessoSeiFromText(mergedDoc.assunto) || '';
     const assuntoSemTagSei = String(mergedDoc.assunto || '')
       .replace(/\s*\[SEI-\d{6}\/\d{6}\/\d{4}\]\s*/gi, ' ')
@@ -4376,6 +4750,8 @@ export default function App() {
     redatorDraftSkipNextPromptRef.current = true;
     setPendingRedatorDraft(null);
     setRedatorModoSei(false);
+    setRedatorLoteEmitido([]);
+    setRedatorEmailCc('');
     setRedatorTipo(tipoFinal);
     setRedatorNumero(isMinutaPendenteOuDevolvida(mergedDoc) ? '' : mergedDoc.numero);
     setRedatorAssunto(assuntoSemTagSei);
@@ -4386,31 +4762,41 @@ export default function App() {
     setRedatorVocativo(
       mergedDoc.vocativo !== undefined ? mergedDoc.vocativo : getDefaultVocativoForTipo(tipoFinal)
     );
-    if (mergedDoc.fecho) {
-      setRedatorFecho(mergedDoc.fecho);
+    setRedatorFecho(mergedDoc.fecho || tipoDef.defaultFecho || 'Atenciosamente,');
+    if (mergedDoc.dataDocumentoExtenso && mergedDoc.dataDocumentoExtenso.trim()) {
+      setRedatorData(mergedDoc.dataDocumentoExtenso.trim());
+    } else {
+      const dtDocEdit = parseDataHoraSegura(mergedDoc.dataHora);
+      if (dtDocEdit) {
+        const isoEdit = `${dtDocEdit.getFullYear()}-${String(dtDocEdit.getMonth() + 1).padStart(2, '0')}-${String(dtDocEdit.getDate()).padStart(2, '0')}`;
+        setRedatorData(formatarLocalDataExtenso('Rio Claro-RJ', isoEdit));
+      } else {
+        setRedatorData(formatarLocalDataExtenso('Rio Claro-RJ'));
+      }
     }
     if (mergedDoc.estiloId) {
       const styleObj = allDocumentStyles.find(s => s.id === mergedDoc.estiloId);
-      if (styleObj) aplicarPerfilEstiloDocumental(styleObj);
+      if (styleObj) aplicarPerfilEstiloDocumental(styleObj, true, false);
+    }
+    if (mergedDoc.formatoVisual) {
+      aplicarFormatoVisualDoDocumento(mergedDoc.formatoVisual);
     }
     if (mergedDoc.secretaria) {
       setRedatorSecretaria(resolveCanonicalSecretariaName(mergedDoc.secretaria, secretarias));
     }
-    if (mergedDoc.departamento) {
-      setRedatorSetorOrigem(mergedDoc.departamento);
+    setRedatorSetorOrigem(mergedDoc.departamento || '');
+    const sigEdit = resolverSignatarioDoRegistro(mergedDoc);
+    setRedatorSignatario(sigEdit.nome);
+    setRedatorCargo(sigEdit.cargo);
+    setRedatorMatricula(sigEdit.matricula);
+    setRedatorModoAssinatura(mergedDoc.modoAssinatura || 'INDIVIDUAL');
+    setRedatorSegundoSignatario(mergedDoc.segundoSignatario || '');
+    setRedatorSegundoCargo(mergedDoc.segundoCargo || '');
+    setRedatorSegundaSecretaria(mergedDoc.segundaSecretaria || '');
+    setRedatorSegundaMatricula(mergedDoc.segundaMatricula || '');
+    if (Array.isArray(mergedDoc.membrosComissao) && mergedDoc.membrosComissao.length > 0) {
+      setRedatorMembrosComissao(JSON.parse(JSON.stringify(mergedDoc.membrosComissao)));
     }
-    if (mergedDoc.assinadoPor) {
-      setRedatorSignatario(mergedDoc.assinadoPor);
-      setRedatorCargo(mergedDoc.assinadoPorCargo || '');
-      setRedatorMatricula(mergedDoc.assinadoPorMatricula || '');
-    }
-    if (mergedDoc.modoAssinatura) {
-      setRedatorModoAssinatura(mergedDoc.modoAssinatura);
-    }
-    if (mergedDoc.segundoSignatario) setRedatorSegundoSignatario(mergedDoc.segundoSignatario);
-    if (mergedDoc.segundoCargo) setRedatorSegundoCargo(mergedDoc.segundoCargo);
-    if (mergedDoc.segundaSecretaria) setRedatorSegundaSecretaria(mergedDoc.segundaSecretaria);
-    if (mergedDoc.segundaMatricula !== undefined) setRedatorSegundaMatricula(mergedDoc.segundaMatricula);
 
     const isDelegatedDoc = Boolean(mergedDoc.redigidoEmNomeDe);
     setRedatorEmNomeDe(isDelegatedDoc);
@@ -4459,6 +4845,168 @@ export default function App() {
         `${mergedDoc.tipoDocumento} nº ${mergedDoc.numero} aberto em Modo de Edição Auditada. Toda alteração será gravada nos Logs.`,
         'Edição Auditada'
       );
+    }
+  };
+
+  // Resolve signatário, cargo e matrícula diretamente do registro salvo (sem herdar memória do documento anterior)
+  const resolverSignatarioDoRegistro = (doc: RegistroNumeracao) => {
+    const rawAssinante = (doc.assinadoPor || '').trim();
+    const rawServidor = (doc.elaboradoPor || doc.servidor || doc.usuario || '').trim();
+    const matchMat = rawServidor.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+    const nomeBase = rawAssinante || (matchMat ? matchMat[1].trim() : rawServidor);
+    const matBase =
+      doc.assinadoPorMatricula !== undefined && doc.assinadoPorMatricula !== ''
+        ? String(doc.assinadoPorMatricula).trim()
+        : (doc.elaboradoPorMatricula || (matchMat ? matchMat[2].trim() : ''));
+    const usuarioMatch = usuarios.find(
+      u =>
+        (matBase && u.matricula.trim().toLowerCase() === matBase.toLowerCase()) ||
+        (nomeBase && u.nome.trim().toLowerCase() === nomeBase.toLowerCase())
+    );
+    const cargoBase =
+      (doc.assinadoPorCargo || '').trim() ||
+      (usuarioMatch ? (usuarioMatch.funcaoGratificada || usuarioMatch.cargo || '') : '');
+    return {
+      nome: nomeBase || currentUser?.nome || '',
+      cargo: cargoBase,
+      matricula: matBase,
+    };
+  };
+
+  // Abre qualquer documento salvo no Modal de Visualização Timbrada (#modal-timbrado-container)
+  // reidratando TODOS os campos do registro selecionado para eliminar memória residual de documentos anteriores.
+  const handleVisualizarDocumentoSalvoTimbrado = (doc: RegistroNumeracao, customToast?: string) => {
+    const docKey = getDocSnapshotKey(doc);
+    const liveMatch = numeracoes.find(
+      item =>
+        (doc.minutaId && item.minutaId === doc.minutaId) ||
+        getDocSnapshotKey(item) === docKey ||
+        (String(item.numero || '').trim().toUpperCase() === String(doc.numero || '').trim().toUpperCase() &&
+          normalizeDocumentTypeCode(item.tipoDocumento || 'MEMORANDO') === normalizeDocumentTypeCode(doc.tipoDocumento || 'MEMORANDO') &&
+          (!doc.secretaria || !item.secretaria || isSameSecretaria(item.secretaria, doc.secretaria, secretarias)))
+    );
+    const baseDoc: RegistroNumeracao = liveMatch ? { ...doc, ...liveMatch } : doc;
+    const snaps = loadDocSnapshotsMap();
+    const snap = findDocSnapshot(baseDoc, snaps);
+    const mergedDoc: RegistroNumeracao = {
+      ...baseDoc,
+      conteudo: (baseDoc.conteudo && baseDoc.conteudo.trim()) ? baseDoc.conteudo : (snap?.conteudo || ''),
+      referenciaDoc: baseDoc.referenciaDoc || snap?.referenciaDoc || '',
+      vocativo: baseDoc.vocativo !== undefined ? baseDoc.vocativo : snap?.vocativo,
+      fecho: baseDoc.fecho || snap?.fecho || '',
+      estiloId: baseDoc.estiloId || snap?.estiloId || '',
+      processoSei: baseDoc.processoSei || snap?.processoSei || extractProcessoSeiFromText(baseDoc.assunto) || '',
+      elaboradoPor: baseDoc.elaboradoPor || snap?.elaboradoPor,
+      elaboradoPorMatricula: baseDoc.elaboradoPorMatricula || snap?.elaboradoPorMatricula,
+      assinadoPor: baseDoc.assinadoPor || snap?.assinadoPor,
+      assinadoPorCargo: baseDoc.assinadoPorCargo || snap?.assinadoPorCargo,
+      assinadoPorMatricula: baseDoc.assinadoPorMatricula !== undefined ? baseDoc.assinadoPorMatricula : snap?.assinadoPorMatricula,
+      redigidoEmNomeDe: baseDoc.redigidoEmNomeDe ?? snap?.redigidoEmNomeDe,
+      exibirRodapeElaborador: baseDoc.exibirRodapeElaborador ?? snap?.exibirRodapeElaborador,
+      notaAssessoria: baseDoc.notaAssessoria || snap?.notaAssessoria,
+      modoAssinatura: baseDoc.modoAssinatura || snap?.modoAssinatura,
+      segundoSignatario: baseDoc.segundoSignatario || snap?.segundoSignatario,
+      segundoCargo: baseDoc.segundoCargo || snap?.segundoCargo,
+      segundaSecretaria: baseDoc.segundaSecretaria || snap?.segundaSecretaria,
+      segundaMatricula: baseDoc.segundaMatricula !== undefined ? baseDoc.segundaMatricula : snap?.segundaMatricula,
+      dataDocumentoExtenso: baseDoc.dataDocumentoExtenso || snap?.dataDocumentoExtenso,
+      membrosComissao: (baseDoc.membrosComissao && baseDoc.membrosComissao.length > 0) ? baseDoc.membrosComissao : snap?.membrosComissao,
+      formatoVisual: baseDoc.formatoVisual || snap?.formatoVisual,
+      origemImportacao: baseDoc.origemImportacao || snap?.origemImportacao,
+    };
+
+    const tipoFinal = normalizeDocumentTypeCode(mergedDoc.tipoDocumento || 'MEMORANDO');
+    const tipoDef = getDocumentTypeDefinition(tipoFinal);
+    const seiExtraido = mergedDoc.processoSei || extractProcessoSeiFromText(mergedDoc.assunto) || '';
+    const assuntoLimpo = String(mergedDoc.assunto || '')
+      .replace(/\s*\[SEI-\d{6}\/\d{6}\/\d{4}\]\s*/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const secFinal = mergedDoc.secretaria
+      ? resolveCanonicalSecretariaName(mergedDoc.secretaria, secretarias)
+      : resolveCanonicalSecretariaName(
+          activeSecretaria !== 'TODAS' ? activeSecretaria : (currentUser?.secretaria || 'Secretaria Municipal de Administração (SMA)'),
+          secretarias
+        );
+    const destLimpo =
+      mergedDoc.destinatario && mergedDoc.destinatario !== 'Não informado'
+        ? mergedDoc.destinatario
+        : 'Prefeitura Municipal';
+
+    setRedatorModoSei(false);
+    setRedatorLoteEmitido([]);
+    setRedatorEmailCc('');
+    setRedatorTipo(tipoFinal);
+    setRedatorNumero(mergedDoc.numero || '');
+    setRedatorAssunto(assuntoLimpo || 'Sem Assunto');
+    setRedatorProcessoSei(seiExtraido);
+    applyDestinatarioString(destLimpo);
+    setRedatorModoMultiDestinatario('CONJUNTO');
+    setRedatorReferenciaDoc(mergedDoc.referenciaDoc || '');
+    setRedatorVocativo(
+      mergedDoc.vocativo !== undefined ? mergedDoc.vocativo : getDefaultVocativoForTipo(tipoFinal)
+    );
+    setRedatorFecho(mergedDoc.fecho || tipoDef.defaultFecho || 'Atenciosamente,');
+
+    if (mergedDoc.dataDocumentoExtenso && mergedDoc.dataDocumentoExtenso.trim()) {
+      setRedatorData(mergedDoc.dataDocumentoExtenso.trim());
+    } else {
+      const dtDoc = parseDataHoraSegura(mergedDoc.dataHora);
+      if (dtDoc) {
+        const isoDoc = `${dtDoc.getFullYear()}-${String(dtDoc.getMonth() + 1).padStart(2, '0')}-${String(dtDoc.getDate()).padStart(2, '0')}`;
+        setRedatorData(formatarLocalDataExtenso('Rio Claro-RJ', isoDoc));
+      } else {
+        setRedatorData(formatarLocalDataExtenso('Rio Claro-RJ'));
+      }
+    }
+
+    setRedatorSecretaria(secFinal);
+    setRedatorSetorOrigem(mergedDoc.departamento || '');
+
+    const sig = resolverSignatarioDoRegistro(mergedDoc);
+    setRedatorSignatario(sig.nome);
+    setRedatorCargo(sig.cargo);
+    setRedatorMatricula(sig.matricula);
+    setRedatorModoAssinatura(mergedDoc.modoAssinatura || 'INDIVIDUAL');
+    setRedatorSegundoSignatario(mergedDoc.segundoSignatario || '');
+    setRedatorSegundoCargo(mergedDoc.segundoCargo || '');
+    setRedatorSegundaSecretaria(mergedDoc.segundaSecretaria || '');
+    setRedatorSegundaMatricula(mergedDoc.segundaMatricula || '');
+    if (Array.isArray(mergedDoc.membrosComissao) && mergedDoc.membrosComissao.length > 0) {
+      setRedatorMembrosComissao(JSON.parse(JSON.stringify(mergedDoc.membrosComissao)));
+    }
+    setRedatorEmNomeDe(Boolean(mergedDoc.redigidoEmNomeDe));
+    setRedatorExibirRodapeElaborador(mergedDoc.exibirRodapeElaborador !== false);
+    setRedatorNotaAssessoria(mergedDoc.notaAssessoria || '');
+
+    if (mergedDoc.estiloId) {
+      const styleObj = allDocumentStyles.find(s => s.id === mergedDoc.estiloId);
+      if (styleObj) aplicarPerfilEstiloDocumental(styleObj, true, false);
+    }
+    if (mergedDoc.formatoVisual) {
+      aplicarFormatoVisualDoDocumento(mergedDoc.formatoVisual);
+    }
+
+    const temCorpoSalvo = Boolean(mergedDoc.conteudo && mergedDoc.conteudo.trim());
+    setTimbradoSemCorpoOriginal(!temCorpoSalvo);
+
+    if (temCorpoSalvo) {
+      setRedatorTexto(mergedDoc.conteudo!);
+    } else {
+      const dataFmt = formatDataHoraExibicao(mergedDoc.dataHora, false);
+      const refLinha = mergedDoc.referenciaDoc ? `\nReferência: ${mergedDoc.referenciaDoc}.` : '';
+      const seiLinha = seiExtraido ? `\nProcesso SEI-RJ: ${seiExtraido}.` : '';
+      const deptoInfo = mergedDoc.departamento ? ` (${mergedDoc.departamento})` : '';
+      setRedatorTexto(
+        `Registro oficial localizado no Livro de Numeração referente ao ${tipoDef.label} nº ${mergedDoc.numero || 'S/N'}, expedido em ${dataFmt} por ${secFinal}${deptoInfo}, destinado a ${destLimpo}, com o assunto "${assuntoLimpo || 'Sem Assunto'}".${refLinha}${seiLinha}`
+      );
+    }
+
+    setEditingSavedDoc(mergedDoc);
+    setTimbradoViewVersion(v => v + 1);
+    setIsRedatorLetterheadOpen(true);
+    if (customToast !== '') {
+      showToast(customToast || `Documento ${mergedDoc.numero} aberto para visualização timbrada e impressão!`);
     }
   };
 
@@ -4524,8 +5072,15 @@ export default function App() {
   const handleConfirmarSalvarEdicaoDocumento = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!editingSavedDoc || !currentUser) return;
-    if (!isUsuarioCriadorDocumento(currentUser, editingSavedDoc)) {
-      showToast('Apenas o criador original do documento pode salvar edições.', 'Acesso Negado', true);
+    const podeEditarDoc =
+      isUsuarioCriadorDocumento(currentUser, editingSavedDoc) ||
+      currentUser.nivel === 'ADMIN' ||
+      Boolean(
+        editingSavedDoc.assinadoPorMatricula &&
+        String(editingSavedDoc.assinadoPorMatricula).replace(/\D+/g, '') === String(currentUser.matricula || '').replace(/\D+/g, '')
+      );
+    if (!podeEditarDoc) {
+      showToast('Apenas o criador original, o signatário ou o Administrador pode salvar edições.', 'Acesso Negado', true);
       return;
     }
 
@@ -4547,47 +5102,78 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const novoTotalEdicoes = Number(editingSavedDoc.totalEdicoes || 0) + 1;
 
+    const formatoVisualAtual = captureCurrentFormatoVisualSnapshot();
+    const isModoComissaoAtual =
+      redatorModoAssinatura === 'COMISSAO_PAD' ||
+      redatorModoAssinatura === 'COMISSAO_DEFESA' ||
+      redatorModoAssinatura === 'TAC_CAC' ||
+      redatorModoAssinatura === 'PERSONALIZADA';
+    const membrosComissaoAtual = isModoComissaoAtual
+      ? JSON.parse(JSON.stringify(redatorMembrosComissao))
+      : undefined;
+
+    const metadadosAtualizadosJson = buildDocumentMetadadosJson({
+      referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+      vocativo: redatorVocativo.trim(),
+      fecho: redatorFecho,
+      estiloId: activeDocumentStyle.id,
+      dataDocumentoExtenso: redatorData.trim() || undefined,
+      elaboradoPor: editingSavedDoc.elaboradoPor || editingSavedDoc.servidor,
+      elaboradoPorMatricula: editingSavedDoc.elaboradoPorMatricula,
+      assinadoPor: redatorSignatario.trim() || editingSavedDoc.assinadoPor,
+      assinadoPorCargo: redatorCargo.trim() || editingSavedDoc.assinadoPorCargo,
+      assinadoPorMatricula: redatorMatricula.trim() || editingSavedDoc.assinadoPorMatricula,
+      redigidoEmNomeDe: redatorEmNomeDe,
+      exibirRodapeElaborador: redatorExibirRodapeElaborador,
+      modoAssinatura: redatorModoAssinatura,
+      ...(redatorModoAssinatura === 'DUPLA_REFERENDO' ? {
+        segundoSignatario: redatorSegundoSignatario.trim() || undefined,
+        segundoCargo: redatorSegundoCargo.trim() || undefined,
+        segundaSecretaria: redatorSegundaSecretaria.trim() || undefined,
+        segundaMatricula: redatorSegundaMatricula.trim() || undefined,
+      } : {}),
+      ...(membrosComissaoAtual ? { membrosComissao: membrosComissaoAtual } : {}),
+      formatoVisual: formatoVisualAtual,
+      ...(editingSavedDoc.origemImportacao ? { origemImportacao: editingSavedDoc.origemImportacao } : {}),
+      ultimaEdicaoPor: servidorIdentificado,
+    });
+
     setIsSavingDocEdit(true);
     let sincronizadoSheets = false;
 
     if (useRealApi) {
-      try {
-        const response = await fetchWithTimeout(
-          realApiUrl,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-              action: 'EDITAR_DOCUMENTO',
-              numero: editingSavedDoc.numero,
-              tipoDocumento: editingSavedDoc.tipoDocumento,
-              secretaria: editingSavedDoc.secretaria || redatorSecretaria,
-              departamento: deptoFinal,
-              assunto: assuntoFinal,
-              destinatario: destinatarioFinal,
-              processoSei: processoSeiLimpo,
-              conteudo: redatorTexto,
-              motivo: motivoLimpo,
-              resumoAlteracoes,
-              usuarioLogado: servidorIdentificado,
-              usuarioNome: currentUser.nome,
-              matricula: currentUser.matricula,
-              token: currentUser.token || '',
-            }),
-          },
-          10000
+      const gasRes = await postGasWithRetry({
+        action: 'EDITAR_DOCUMENTO',
+        numero: editingSavedDoc.numero,
+        tipoDocumento: editingSavedDoc.tipoDocumento,
+        secretaria: editingSavedDoc.secretaria || redatorSecretaria,
+        departamento: deptoFinal,
+        assunto: assuntoFinal,
+        destinatario: destinatarioFinal,
+        processoSei: processoSeiLimpo,
+        conteudo: redatorTexto,
+        metadadosJson: metadadosAtualizadosJson,
+        motivo: motivoLimpo,
+        resumoAlteracoes,
+        usuarioLogado: servidorIdentificado,
+        usuarioNome: currentUser.nome,
+        matricula: currentUser.matricula,
+        token: currentUser.token || '',
+      });
+      if (gasRes.ok) {
+        sincronizadoSheets = true;
+      } else if (gasRes.error && /acesso negado|anulados/i.test(gasRes.error)) {
+        showToast(gasRes.error, 'Edição Bloqueada', true);
+        setIsSavingDocEdit(false);
+        return;
+      } else {
+        showToast(
+          `Não foi possível gravar a edição na planilha Google agora (${gasRes.error || 'sem resposta'}). Tente salvar novamente em instantes para garantir sincronização em todos os computadores.`,
+          'Falha na Sincronização',
+          true
         );
-        const textResp = await response.text();
-        const json = JSON.parse(textResp);
-        if (json.success) {
-          sincronizadoSheets = true;
-        } else if (json.error && /acesso negado|anulados/i.test(String(json.error))) {
-          showToast(String(json.error), 'Edição Bloqueada', true);
-          setIsSavingDocEdit(false);
-          return;
-        }
-      } catch (err) {
-        console.warn('Não foi possível sincronizar EDITAR_DOCUMENTO com o Apps Script (aplicando atualização + auditoria local):', err);
+        setIsSavingDocEdit(false);
+        return;
       }
     }
 
@@ -4602,6 +5188,7 @@ export default function App() {
       vocativo: redatorVocativo.trim(),
       fecho: redatorFecho,
       estiloId: activeDocumentStyle.id,
+      dataDocumentoExtenso: redatorData.trim() || undefined,
       ultimaEdicaoEm: nowIso,
       ultimaEdicaoPor: servidorIdentificado,
       totalEdicoes: novoTotalEdicoes,
@@ -4610,6 +5197,15 @@ export default function App() {
       assinadoPorMatricula: redatorMatricula.trim() || undefined,
       redigidoEmNomeDe: redatorEmNomeDe,
       exibirRodapeElaborador: redatorExibirRodapeElaborador,
+      modoAssinatura: redatorModoAssinatura,
+      ...(redatorModoAssinatura === 'DUPLA_REFERENDO' ? {
+        segundoSignatario: redatorSegundoSignatario.trim() || undefined,
+        segundoCargo: redatorSegundoCargo.trim() || undefined,
+        segundaSecretaria: redatorSegundaSecretaria.trim() || undefined,
+        segundaMatricula: redatorSegundaMatricula.trim() || undefined,
+      } : {}),
+      ...(membrosComissaoAtual ? { membrosComissao: membrosComissaoAtual } : {}),
+      formatoVisual: formatoVisualAtual,
     };
 
     const targetKey = getDocSnapshotKey(editingSavedDoc);
@@ -4619,7 +5215,7 @@ export default function App() {
     saveDocSnapshot(updatedDoc);
     setEditingSavedDoc(updatedDoc);
 
-    const logDetalhes = `Editou ${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} (Edição #${novoTotalEdicoes} pelo criador) | Motivo: ${motivoLimpo} | Alterações: ${resumoAlteracoes}`;
+    const logDetalhes = `Editou ${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} (Edição #${novoTotalEdicoes}) | Motivo: ${motivoLimpo} | Alterações: ${resumoAlteracoes}`;
     const novoLog: RegistroLog = {
       dataHora: nowIso,
       usuario: servidorIdentificado,
@@ -4635,7 +5231,7 @@ export default function App() {
     showToast(
       sincronizadoSheets
         ? `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado no Google Sheets e registrado na Auditoria (Edição #${novoTotalEdicoes})!`
-        : `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado e registrado na Auditoria local (Edição #${novoTotalEdicoes})!`,
+        : `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado no modo local (Edição #${novoTotalEdicoes})!`,
       'Edição Auditada'
     );
   };
@@ -4948,6 +5544,161 @@ export default function App() {
     }
   };
 
+  // Envio seguro ao Google Apps Script com 1 retry automático para absorver cold-starts sem gerar números duplicados
+  const postGasWithRetry = async (
+    payload: Record<string, any>,
+    opts: { timeoutMs?: number; retries?: number; retryDelayMs?: number } = {}
+  ): Promise<{ ok: boolean; json?: any; error?: string }> => {
+    const timeoutMs = opts.timeoutMs ?? 14000;
+    const retries = opts.retries ?? 1;
+    const retryDelayMs = opts.retryDelayMs ?? 1200;
+    let lastError = 'Tempo limite excedido ao conectar com a planilha Google.';
+
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const response = await fetchWithTimeout(
+          realApiUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payload),
+          },
+          timeoutMs
+        );
+        const textResp = await response.text();
+        const json = JSON.parse(textResp);
+        if (json && json.success) {
+          return { ok: true, json };
+        }
+        lastError = String(json?.error || 'A planilha Google não confirmou a operação.');
+        if (/sess[aã]o|acesso negado|obrigat[oó]ri|anulados|n[aã]o reconhecida|permiss[aã]o/i.test(lastError)) {
+          return { ok: false, json, error: lastError };
+        }
+      } catch (err: any) {
+        lastError = err?.name === 'AbortError'
+          ? 'Tempo limite excedido aguardando resposta do Google Sheets.'
+          : String(err?.message || 'Falha de comunicação com o servidor Google.');
+      }
+      if (attempt < retries) {
+        await new Promise(resolve => setTimeout(resolve, retryDelayMs));
+      }
+    }
+    return { ok: false, error: lastError };
+  };
+
+  const buildDocumentMetadadosJson = (meta: Partial<RegistroNumeracao>): string => {
+    const clean: Record<string, any> = {};
+    const keys: Array<keyof RegistroNumeracao> = [
+      'referenciaDoc', 'vocativo', 'fecho', 'estiloId', 'dataDocumentoExtenso',
+      'elaboradoPor', 'elaboradoPorMatricula', 'assinadoPor', 'assinadoPorCargo', 'assinadoPorMatricula',
+      'redigidoEmNomeDe', 'exibirRodapeElaborador', 'notaAssessoria',
+      'modoAssinatura', 'segundoSignatario', 'segundoCargo', 'segundaSecretaria', 'segundaMatricula',
+      'membrosComissao', 'formatoVisual', 'origemImportacao',
+      'ultimaEdicaoPor'
+    ];
+    keys.forEach(k => {
+      const val = meta[k];
+      if (val !== undefined && val !== '') {
+        clean[k] = val;
+      }
+    });
+    return JSON.stringify(clean);
+  };
+
+  const syncUserPreferenciasCloud = async (override?: {
+    activeStyleId?: string;
+    personalizacao?: PersonalizacaoDocumentoConfig;
+    userStyles?: PerfilEstiloDocumental[];
+  }) => {
+    if (!useRealApi || !currentUser?.token) return;
+    try {
+      const payloadPref = {
+        activeStyleId: override?.activeStyleId ?? redatorEstiloId,
+        personalizacao: override?.personalizacao ?? redatorPersonalizacao,
+        userStyles: override?.userStyles ?? userDocumentStyles,
+        tipografia: redatorTipografia,
+        fonte: redatorFonte,
+        tamanhoFonte: redatorTamanhoFonte,
+        alinhamento: redatorAlinhamento,
+        espacamentoLinhas: redatorEspacamentoLinhas,
+        recuoParagrafo: redatorRecuoParagrafo,
+        margens: {
+          superior: redatorMargemSuperior,
+          inferior: redatorMargemInferior,
+          esquerda: redatorMargemEsquerda,
+          direita: redatorMargemDireita,
+        },
+        atualizadoEm: new Date().toISOString(),
+      };
+      await postGasWithRetry(
+        {
+          action: 'SALVAR_PREFERENCIAS_USUARIO',
+          preferenciasJson: JSON.stringify(payloadPref),
+          token: currentUser.token,
+        },
+        { timeoutMs: 12000, retries: 0 }
+      );
+    } catch {}
+  };
+
+  const hydrateUserPreferenciasFromCloud = (matricula: string | undefined, rawPrefJson: unknown) => {
+    if (!matricula || !rawPrefJson) return;
+    try {
+      const parsed = typeof rawPrefJson === 'string' ? JSON.parse(rawPrefJson) : rawPrefJson;
+      if (!parsed || typeof parsed !== 'object') return;
+      const pref = parsed as any;
+      if (Array.isArray(pref.userStyles)) {
+        saveUserDocumentStyles(matricula, pref.userStyles);
+        setUserDocumentStyles(pref.userStyles);
+      }
+      if (pref.personalizacao && typeof pref.personalizacao === 'object') {
+        const normPers = normalizePersonalizacaoDoc(pref.personalizacao);
+        saveUserPersonalizacao(matricula, normPers);
+        setRedatorPersonalizacao(normPers);
+      }
+      if (typeof pref.activeStyleId === 'string' && pref.activeStyleId.trim()) {
+        saveUserActiveStyleId(matricula, pref.activeStyleId.trim());
+        setRedatorEstiloId(pref.activeStyleId.trim());
+      }
+      if (pref.tipografia && typeof pref.tipografia === 'object') {
+        handleAtualizarTipografia(pref.tipografia);
+      }
+      if (typeof pref.fonte === 'string' && pref.fonte) setRedatorFonte(pref.fonte);
+      if (typeof pref.tamanhoFonte === 'string' && pref.tamanhoFonte) setRedatorTamanhoFonte(pref.tamanhoFonte);
+      if (pref.alinhamento === 'justify' || pref.alinhamento === 'left' || pref.alinhamento === 'center') {
+        setRedatorAlinhamento(pref.alinhamento);
+      }
+      if (typeof pref.espacamentoLinhas === 'number' && pref.espacamentoLinhas >= 1) {
+        handleAlterarEspacamentoLinhas(pref.espacamentoLinhas);
+      }
+      if (typeof pref.recuoParagrafo === 'number') setRedatorRecuoParagrafo(pref.recuoParagrafo);
+      if (pref.margens && typeof pref.margens === 'object') {
+        if (typeof pref.margens.superior === 'number') setRedatorMargemSuperior(pref.margens.superior);
+        if (typeof pref.margens.inferior === 'number') setRedatorMargemInferior(pref.margens.inferior);
+        if (typeof pref.margens.esquerda === 'number') setRedatorMargemEsquerda(pref.margens.esquerda);
+        if (typeof pref.margens.direita === 'number') setRedatorMargemDireita(pref.margens.direita);
+      }
+    } catch {}
+  };
+
+  const syncConfigSistemaCloud = async (
+    chave: 'QUADRO_FUNCOES_OFICIAIS' | 'QUADRO_CARGOS_EFETIVOS' | 'COMISSOES_SALVAS',
+    valor: unknown
+  ) => {
+    if (!useRealApi || !currentUser?.token) return;
+    try {
+      await postGasWithRetry(
+        {
+          action: 'SALVAR_CONFIG_SISTEMA',
+          chave,
+          valor,
+          token: currentUser.token,
+        },
+        { timeoutMs: 12000, retries: 0 }
+      );
+    } catch {}
+  };
+
   // Atalho global Ctrl+K / Cmd+K para Busca Global Instantânea e fechamento de Modais secundários com ESC
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -5090,7 +5841,10 @@ export default function App() {
         setSkipHomeHub(shouldSkipHub);
         setActiveAppView(shouldSkipHub ? 'modelos' : 'inicio');
         syncUserScopeState(authUser, true);
-        handleSyncData(result.usuario.token);
+        if (result.usuario.preferenciasJson) {
+          hydrateUserPreferenciasFromCloud(authUser.matricula, result.usuario.preferenciasJson);
+        }
+        handleSyncData(result.usuario.token, false, authUser.matricula);
         if (sen === '123456') {
           showToast(
             `Bem-vindo(a), ${authUser.nome}! Recomendamos personalizar sua senha provisória clicando no ícone da chave (🔑) no topo.`,
@@ -5196,8 +5950,8 @@ export default function App() {
     showToast('Sessão encerrada com segurança.', 'Até logo');
   };
 
-  // Sync data com suporte ao Backend API v4.0 (Token) e fallback retroativo
-  const handleSyncData = async (tokenOverride?: string, silent = false) => {
+  // Sync data com suporte ao Backend API v4.6 (Token + Pasta da Chefia + Logs + Preferências + ConfigSistema)
+  const handleSyncData = async (tokenOverride?: string, silent = false, matriculaOverride?: string) => {
     setIsLoadingFromGas(true);
     if (useRealApi) {
       try {
@@ -5441,8 +6195,58 @@ export default function App() {
             handleLogout();
             return;
           }
+          if (json.versaoBackend || json.versao) {
+            setGasBackendVersion(String(json.versaoBackend || json.versao));
+          }
           if (json.registrosNumeracao && Array.isArray(json.registrosNumeracao)) {
-            setNumeracoes(mergeNumeracoesWithSnapshots(json.registrosNumeracao));
+            const cloudMinutas = Array.isArray(json.minutasChefia) ? json.minutasChefia : undefined;
+            setCloudNumeracaoSnapshot(json.registrosNumeracao);
+            setCloudMinutasSnapshot(Array.isArray(json.minutasChefia) ? json.minutasChefia : []);
+            setNumeracoes(prev => mergeNumeracoesWithSnapshots(json.registrosNumeracao, prev, undefined, cloudMinutas));
+          }
+          if (Array.isArray(json.registrosLogs) && json.registrosLogs.length > 0) {
+            setLogs(prev => {
+              const seen = new Set<string>();
+              const combined: RegistroLog[] = [];
+              const addLog = (l: any) => {
+                if (!l || (!l.acao && !l.detalhes)) return;
+                const item: RegistroLog = {
+                  dataHora: String(l.dataHora || '').trim(),
+                  usuario: String(l.usuario || 'Sistema').trim(),
+                  acao: String(l.acao || '').trim(),
+                  docId: String(l.docId || '').trim(),
+                  detalhes: String(l.detalhes || '').trim(),
+                };
+                const key = `${item.dataHora}|${item.acao}|${item.docId}|${item.usuario}`;
+                if (!seen.has(key)) {
+                  seen.add(key);
+                  combined.push(item);
+                }
+              };
+              json.registrosLogs.forEach(addLog);
+              prev.forEach(addLog);
+              combined.sort((a, b) => String(b.dataHora).localeCompare(String(a.dataHora)));
+              const trimmed = combined.slice(0, 400);
+              try { localStorage.setItem('bm_logs', JSON.stringify(trimmed)); } catch {}
+              return trimmed;
+            });
+          }
+          if (json.configSistema && typeof json.configSistema === 'object') {
+            if (Array.isArray(json.configSistema.funcoesOficiais) && json.configSistema.funcoesOficiais.length > 0) {
+              setFuncoesOficiais(json.configSistema.funcoesOficiais);
+              try { localStorage.setItem('bm_funcoes_oficiais', JSON.stringify(json.configSistema.funcoesOficiais)); } catch {}
+            }
+            if (Array.isArray(json.configSistema.cargosEfetivos) && json.configSistema.cargosEfetivos.length > 0) {
+              setCargosEfetivos(json.configSistema.cargosEfetivos);
+              try { localStorage.setItem('bm_cargos_efetivos', JSON.stringify(json.configSistema.cargosEfetivos)); } catch {}
+            }
+            if (Array.isArray(json.configSistema.comissoesSalvas) && json.configSistema.comissoesSalvas.length > 0) {
+              setComissoesSalvas(json.configSistema.comissoesSalvas);
+              try { localStorage.setItem('bm_comissoes_salvas', JSON.stringify(json.configSistema.comissoesSalvas)); } catch {}
+            }
+          }
+          if (json.minhasPreferenciasJson) {
+            hydrateUserPreferenciasFromCloud(matriculaOverride || currentUser?.matricula, json.minhasPreferenciasJson);
           }
           if (json.configNumeracao && Array.isArray(json.configNumeracao.tiposSequenciaGlobal)) {
             setConfigNumeracao(json.configNumeracao);
@@ -5487,6 +6291,489 @@ export default function App() {
       } finally {
         setIsLoadingFromGas(false);
       }
+    }
+  };
+
+  // =========================================================================
+  // AUDITORIA E SALVAMENTO DEFINITIVO NA NUVEM (LIVRO DE NUMERAÇÃO)
+  // =========================================================================
+  const hasRichMetadadosDoc = (d?: Partial<RegistroNumeracao>): boolean => {
+    if (!d) return false;
+    return Boolean(
+      (d.vocativo && String(d.vocativo).trim()) ||
+      (d.fecho && String(d.fecho).trim()) ||
+      (d.estiloId && String(d.estiloId).trim()) ||
+      (d.assinadoPor && String(d.assinadoPor).trim()) ||
+      (d.assinadoPorCargo && String(d.assinadoPorCargo).trim()) ||
+      (d.referenciaDoc && String(d.referenciaDoc).trim()) ||
+      (d.dataDocumentoExtenso && String(d.dataDocumentoExtenso).trim()) ||
+      d.formatoVisual ||
+      d.origemImportacao ||
+      (Array.isArray(d.membrosComissao) && d.membrosComissao.length > 0) ||
+      (d.modoAssinatura && d.modoAssinatura !== 'INDIVIDUAL')
+    );
+  };
+
+  const findMatchingCloudRecord = (
+    localDoc: RegistroNumeracao,
+    cloudList: RegistroNumeracao[]
+  ): RegistroNumeracao | undefined => {
+    const numCmp = normalizeNumeroComparacao(localDoc.numero);
+    if (!numCmp.full) return undefined;
+    const tipoNorm = normalizeDocumentTypeCode(localDoc.tipoDocumento || 'MEMORANDO');
+    const secLocal = String(localDoc.secretaria || '').trim();
+
+    for (let i = 0; i < cloudList.length; i++) {
+      const c = cloudList[i];
+      const cNumCmp = normalizeNumeroComparacao(c.numero);
+      const numMatchExact = cNumCmp.full === numCmp.full;
+      const numMatchSeqAno = Boolean(numCmp.seqAno && cNumCmp.seqAno === numCmp.seqAno);
+      if (!numMatchExact && !numMatchSeqAno) continue;
+
+      const cTipoNorm = normalizeDocumentTypeCode(c.tipoDocumento || 'MEMORANDO');
+      if (cTipoNorm !== tipoNorm) continue;
+
+      const secCloud = String(c.secretaria || '').trim();
+      const sameSec =
+        !secLocal ||
+        !secCloud ||
+        isSameSecretaria(secLocal, secCloud, secretarias);
+
+      if (sameSec || (numMatchExact && numCmp.full.includes(' - '))) {
+        return c;
+      }
+    }
+    return undefined;
+  };
+
+  const computePendenciasNuvem = (
+    cloudDocs: RegistroNumeracao[],
+    cloudMinutas: RegistroNumeracao[]
+  ): {
+    totalLocais: number;
+    totalJaNaPlanilha: number;
+    pendentes: PendenciaNuvemItem[];
+  } => {
+    if (!currentUser) {
+      return { totalLocais: 0, totalJaNaPlanilha: 0, pendentes: [] };
+    }
+    const isAdminUser = currentUser.nivel === 'ADMIN';
+    const localSnaps = loadDocSnapshotsMap();
+    const localMinutas = loadMinutasChefiaLocais();
+
+    // 1. Consolidar todos os documentos reais presentes no navegador (estado + cache de snapshots)
+    const docsMap = new Map<string, RegistroNumeracao>();
+    const addCandidate = (cand: RegistroNumeracao) => {
+      if (!cand) return;
+      if (isMinutaPendenteOuDevolvida(cand)) return;
+      const numClean = String(cand.numero || '').trim();
+      if (!numClean || /^(RASCUNHO|AGUARDANDO|MIN-)/i.test(numClean)) return;
+      const assClean = String(cand.assunto || '').trim();
+      if (/^\[ANULADO/i.test(assClean) || /^\[MARCO ZERO/i.test(assClean)) return;
+
+      const secCanon = resolveCanonicalSecretariaName(
+        cand.secretaria || currentUser.secretaria || 'Secretaria Municipal de Administração (SMA)',
+        secretarias
+      );
+      if (!isAdminUser && !isUserAuthorizedForSecretaria(currentUser, secCanon, secretarias)) {
+        return;
+      }
+
+      const tipoNorm = normalizeDocumentTypeCode(cand.tipoDocumento || 'MEMORANDO');
+      const numCmp = normalizeNumeroComparacao(numClean);
+      const sigla = getSecretariaSigla(secCanon, secretarias).toUpperCase();
+      const dedupKey = `${tipoNorm}|${numCmp.full}|${sigla}`;
+      const existing = docsMap.get(dedupKey);
+
+      const candNormalized: RegistroNumeracao = {
+        ...cand,
+        secretaria: secCanon,
+      };
+
+      if (!existing) {
+        docsMap.set(dedupKey, candNormalized);
+      } else {
+        const existingLen = (existing.conteudo || '').trim().length;
+        const candLen = (candNormalized.conteudo || '').trim().length;
+        const existingEds = Number(existing.totalEdicoes || 0);
+        const candEds = Number(candNormalized.totalEdicoes || 0);
+        if (candEds > existingEds || (candLen > existingLen && candEds >= existingEds)) {
+          docsMap.set(dedupKey, { ...existing, ...candNormalized });
+        } else {
+          docsMap.set(dedupKey, { ...candNormalized, ...existing });
+        }
+      }
+    };
+
+    // Primeiro todos os registros em memória (bm_numeracoes)
+    numeracoes.forEach(addCandidate);
+
+    // Depois quaisquer snapshots salvos no cache local (bm_docs_salvos_conteudo_v1) que ainda estejam no navegador
+    Object.entries(localSnaps).forEach(([snapKey, snapVal]) => {
+      if (!snapVal || snapKey.startsWith('MINUTA|')) return;
+      const [kTipo = 'MEMORANDO', kNum = '', kSec = ''] = snapKey.split('|');
+      if (!kNum || !kNum.trim()) return;
+      // Só considera snapshots que realmente tenham texto ou metadados úteis
+      if (!String(snapVal.conteudo || '').trim() && !hasRichMetadadosDoc(snapVal)) return;
+      const autorFallback = snapVal.elaboradoPor || snapVal.ultimaEdicaoPor || `${currentUser.nome} (${currentUser.matricula})`;
+      addCandidate({
+        ...snapVal,
+        dataHora: snapVal.dataHora || snapVal.ultimaEdicaoEm || new Date().toISOString(),
+        tipoDocumento: kTipo,
+        numero: kNum,
+        assunto: snapVal.assunto || 'Documento salvo no navegador',
+        usuario: snapVal.usuario || autorFallback,
+        servidor: snapVal.servidor || autorFallback,
+        destinatario: snapVal.destinatario || 'Administração Geral',
+        secretaria: kSec || currentUser.secretaria,
+        departamento: snapVal.departamento || currentUser.departamento || 'Geral',
+      });
+    });
+
+    const pendentes: PendenciaNuvemItem[] = [];
+    let totalLocais = 0;
+    let totalJaNaPlanilha = 0;
+
+    docsMap.forEach((localDoc, dedupKey) => {
+      const cloudDoc = findMatchingCloudRecord(localDoc, cloudDocs);
+      const localBody = String(localDoc.conteudo || '').replace(/\r\n/g, '\n').trim();
+      const cloudBody = String(cloudDoc?.conteudo || '').replace(/\r\n/g, '\n').trim();
+      const localRichMeta = hasRichMetadadosDoc(localDoc);
+      const cloudRichMeta = hasRichMetadadosDoc(cloudDoc);
+
+      // Só contabiliza documentos que possuam conteúdo ou metadados locais relevantes, ou que estejam ausentes da planilha
+      const temDadosLocais = Boolean(localBody || localRichMeta || !cloudDoc);
+      if (!temDadosLocais) return;
+      totalLocais += 1;
+
+      if (!cloudDoc) {
+        pendentes.push({
+          id: `DOC|${dedupKey}`,
+          motivo: 'AUSENTE_NA_PLANILHA',
+          doc: localDoc,
+          podeSalvar: true,
+        });
+        return;
+      }
+
+      if (localBody && !cloudBody) {
+        pendentes.push({
+          id: `DOC|${dedupKey}`,
+          motivo: 'SEM_CONTEUDO_NA_PLANILHA',
+          doc: localDoc,
+          cloudDoc,
+          podeSalvar: true,
+        });
+        return;
+      }
+
+      if (localRichMeta && !cloudRichMeta) {
+        pendentes.push({
+          id: `DOC|${dedupKey}`,
+          motivo: 'SEM_METADADOS_NA_PLANILHA',
+          doc: localDoc,
+          cloudDoc,
+          podeSalvar: true,
+        });
+        return;
+      }
+
+      const localEds = Number(localDoc.totalEdicoes || 0);
+      const cloudEds = Number(cloudDoc.totalEdicoes || 0);
+      const bodyDiffers = Boolean(localBody && cloudBody && localBody !== cloudBody);
+      const podeEditarDoc =
+        isAdminUser ||
+        isUsuarioCriadorDocumento(currentUser, localDoc) ||
+        isUsuarioSignatarioDocumento(currentUser, localDoc);
+
+      if (localEds > cloudEds || (bodyDiffers && podeEditarDoc)) {
+        pendentes.push({
+          id: `DOC|${dedupKey}`,
+          motivo: 'EDICAO_LOCAL_MAIS_RECENTE',
+          doc: localDoc,
+          cloudDoc,
+          podeSalvar: podeEditarDoc,
+          motivoBloqueio: podeEditarDoc
+            ? undefined
+            : 'Apenas o criador original, o signatário ou o Administrador pode sobrescrever edições já salvas na planilha.',
+        });
+        return;
+      }
+
+      totalJaNaPlanilha += 1;
+    });
+
+    // 2. Verificar Minutas da Chefia salvas apenas no navegador
+    const cloudMinutaIdsSet = new Set(
+      cloudMinutas.map(m => String(m.minutaId || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const allLocalMinutasMap = new Map<string, RegistroNumeracao>();
+    [...localMinutas, ...numeracoes.filter(isMinutaPendenteOuDevolvida)].forEach(m => {
+      if (!m.minutaId) return;
+      const mId = String(m.minutaId).trim().toUpperCase();
+      if (!isAdminUser && !isUserAuthorizedForSecretaria(currentUser, m.secretaria, secretarias)) return;
+      allLocalMinutasMap.set(mId, m);
+    });
+
+    allLocalMinutasMap.forEach((minutaDoc, mId) => {
+      totalLocais += 1;
+      if (!cloudMinutaIdsSet.has(mId)) {
+        pendentes.push({
+          id: `MINUTA|${mId}`,
+          motivo: 'MINUTA_LOCAL',
+          doc: minutaDoc,
+          podeSalvar: true,
+        });
+      } else {
+        totalJaNaPlanilha += 1;
+      }
+    });
+
+    // Ordenar: mais recentes primeiro
+    pendentes.sort((a, b) => String(b.doc.dataHora || '').localeCompare(String(a.doc.dataHora || '')));
+
+    return { totalLocais, totalJaNaPlanilha, pendentes };
+  };
+
+  // Contagem passiva de pendências para o selo do botão "Salvar na Nuvem" no Livro de Numeração
+  const pendentesNuvemPassivoCount = useMemo(() => {
+    if (!useRealApi || !currentUser || cloudNumeracaoSnapshot === null) return 0;
+    try {
+      const res = computePendenciasNuvem(cloudNumeracaoSnapshot, cloudMinutasSnapshot);
+      return res.pendentes.filter(p => p.podeSalvar).length;
+    } catch {
+      return 0;
+    }
+  }, [useRealApi, currentUser, cloudNumeracaoSnapshot, cloudMinutasSnapshot, numeracoes, secretarias]);
+
+  const handleAbrirVerificacaoNuvem = async () => {
+    if (!currentUser) {
+      showToast('Faça login para verificar e salvar documentos na nuvem.', 'Acesso Restrito', true);
+      return;
+    }
+    if (!useRealApi) {
+      showToast('A sincronização em nuvem requer a integração com o Google Sheets ativada.', 'Modo Local', true);
+      return;
+    }
+
+    setIsSyncNuvemModalOpen(true);
+    setIsScanningNuvem(true);
+    setSyncNuvemScanError(null);
+    setSyncNuvemItemStatus({});
+    setSyncNuvemProgress(null);
+
+    try {
+      const token = currentUser.token || '';
+      let json: any = null;
+      try {
+        const res = await fetchWithTimeout(
+          realApiUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'CARREGAR', token }),
+          },
+          10000
+        );
+        const text = await res.text();
+        json = JSON.parse(text);
+      } catch {
+        const res = await fetchWithTimeout(
+          `${realApiUrl}?action=CARREGAR&token=${encodeURIComponent(token)}&t=${Date.now()}`,
+          {},
+          9000
+        );
+        json = await res.json();
+      }
+
+      if (!json || !json.success) {
+        throw new Error(json?.error || 'A planilha não respondeu à verificação. Verifique a conexão e a implantação do GAS v4.7.');
+      }
+
+      const liveCloudDocs: RegistroNumeracao[] = Array.isArray(json.registrosNumeracao)
+        ? json.registrosNumeracao
+        : [];
+      const liveCloudMinutas: RegistroNumeracao[] = Array.isArray(json.minutasChefia)
+        ? json.minutasChefia
+        : [];
+
+      setCloudNumeracaoSnapshot(liveCloudDocs);
+      setCloudMinutasSnapshot(liveCloudMinutas);
+      setNumeracoes(prev => mergeNumeracoesWithSnapshots(liveCloudDocs, prev, undefined, liveCloudMinutas));
+
+      const audit = computePendenciasNuvem(liveCloudDocs, liveCloudMinutas);
+      setSyncNuvemTotalLocais(audit.totalLocais);
+      setSyncNuvemTotalJaNaPlanilha(audit.totalJaNaPlanilha);
+      setSyncNuvemPendentes(audit.pendentes);
+      setSyncNuvemSelectedIds(audit.pendentes.filter(p => p.podeSalvar).map(p => p.id));
+      setSyncNuvemLastCheckedAt(
+        new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      );
+    } catch (err: any) {
+      setSyncNuvemScanError(err?.message || 'Erro de comunicação ao consultar a planilha Google.');
+    } finally {
+      setIsScanningNuvem(false);
+    }
+  };
+
+  const handleSalvarPendenciasNaNuvem = async () => {
+    if (!currentUser || !useRealApi) return;
+    const alvos = syncNuvemPendentes.filter(
+      item =>
+        item.podeSalvar &&
+        syncNuvemSelectedIds.includes(item.id) &&
+        syncNuvemItemStatus[item.id]?.status !== 'SALVO'
+    );
+    if (alvos.length === 0) return;
+
+    setIsSavingNuvemBatch(true);
+    setSyncNuvemProgress({ current: 0, total: alvos.length });
+
+    let salvosComSucesso = 0;
+    let falhas = 0;
+    const servidorIdent = `${currentUser.nome} (${currentUser.matricula})`;
+
+    for (let idx = 0; idx < alvos.length; idx++) {
+      const item = alvos[idx];
+      setSyncNuvemProgress({ current: idx + 1, total: alvos.length });
+      setSyncNuvemItemStatus(prev => ({
+        ...prev,
+        [item.id]: { status: 'SALVANDO' },
+      }));
+
+      try {
+        const d = item.doc;
+        const metadadosJson = buildDocumentMetadadosJson(d);
+        let res: { ok: boolean; data?: any; error?: string };
+
+        if (item.motivo === 'MINUTA_LOCAL') {
+          res = await postGasWithRetry(
+            {
+              action: 'SALVAR_MINUTA',
+              minuta: { ...d, metadadosJson },
+              token: currentUser.token || '',
+            },
+            { timeoutMs: 14000, retries: 1 }
+          );
+        } else if (item.motivo === 'EDICAO_LOCAL_MAIS_RECENTE') {
+          res = await postGasWithRetry(
+            {
+              action: 'EDITAR_DOCUMENTO',
+              numero: d.numero,
+              tipoDocumento: d.tipoDocumento,
+              secretaria: d.secretaria || currentUser.secretaria,
+              departamento: d.departamento || currentUser.departamento || 'Geral',
+              assunto: d.assunto || 'Sem assunto informado',
+              destinatario: d.destinatario || 'Administração Geral',
+              processoSei: d.processoSei || '',
+              conteudo: d.conteudo || '',
+              metadadosJson,
+              motivo: 'Sincronização definitiva de edição salva no navegador para a planilha oficial',
+              resumoAlteracoes: 'Envio em lote pelo botão Salvar na Nuvem (Livro de Numeração)',
+              usuarioLogado: servidorIdent,
+              usuarioNome: currentUser.nome,
+              matricula: currentUser.matricula,
+              token: currentUser.token || '',
+            },
+            { timeoutMs: 15000, retries: 1 }
+          );
+        } else {
+          // AUSENTE_NA_PLANILHA, SEM_CONTEUDO_NA_PLANILHA ou SEM_METADADOS_NA_PLANILHA
+          res = await postGasWithRetry(
+            {
+              action: 'CATALOGAR_DOCUMENTO',
+              numeroOriginal: d.numero,
+              tipoDocumento: d.tipoDocumento,
+              assunto: d.assunto || 'Documento salvo no navegador',
+              destinatario: d.destinatario || 'Administração Geral',
+              secretaria: d.secretaria || currentUser.secretaria,
+              departamento: d.departamento || currentUser.departamento || 'Geral',
+              servidor: d.servidor || servidorIdent,
+              dataHoraOriginal: d.dataHora || undefined,
+              processoSei: d.processoSei || '',
+              conteudo: d.conteudo || '',
+              metadadosJson,
+              apenasEnriquecerAusentes: item.motivo !== 'AUSENTE_NA_PLANILHA',
+              usuarioLogado: servidorIdent,
+              token: currentUser.token || '',
+            },
+            { timeoutMs: 15000, retries: 1 }
+          );
+
+          // Fallback automático: se o GAS implantado ainda rejeitar por já existir conteúdo, tenta EDITAR_DOCUMENTO
+          if (!res.ok && item.motivo !== 'AUSENTE_NA_PLANILHA' && /já existe/i.test(res.error || '')) {
+            res = await postGasWithRetry(
+              {
+                action: 'EDITAR_DOCUMENTO',
+                numero: d.numero,
+                tipoDocumento: d.tipoDocumento,
+                secretaria: d.secretaria || currentUser.secretaria,
+                departamento: d.departamento || currentUser.departamento || 'Geral',
+                assunto: d.assunto || 'Sem assunto informado',
+                destinatario: d.destinatario || 'Administração Geral',
+                processoSei: d.processoSei || '',
+                conteudo: d.conteudo || '',
+                metadadosJson,
+                motivo: 'Enriquecimento de teor integral e metadados via Salvar na Nuvem',
+                resumoAlteracoes: 'Sincronização de campos ausentes na planilha oficial',
+                usuarioLogado: servidorIdent,
+                usuarioNome: currentUser.nome,
+                matricula: currentUser.matricula,
+                token: currentUser.token || '',
+              },
+              { timeoutMs: 15000, retries: 1 }
+            );
+          }
+        }
+
+        if (res.ok) {
+          salvosComSucesso += 1;
+          setSyncNuvemItemStatus(prev => ({
+            ...prev,
+            [item.id]: { status: 'SALVO' },
+          }));
+        } else {
+          falhas += 1;
+          setSyncNuvemItemStatus(prev => ({
+            ...prev,
+            [item.id]: { status: 'ERRO', message: res.error || 'Falha sem detalhe retornado pelo GAS' },
+          }));
+        }
+      } catch (err: any) {
+        falhas += 1;
+        setSyncNuvemItemStatus(prev => ({
+          ...prev,
+          [item.id]: { status: 'ERRO', message: err?.message || 'Erro de rede' },
+        }));
+      }
+    }
+
+    setIsSavingNuvemBatch(false);
+    setSyncNuvemProgress(null);
+
+    // Atualiza o Livro e o retrato da nuvem a partir da planilha recém-gravada
+    await handleSyncData(currentUser.token, true);
+    setSyncNuvemLastCheckedAt(
+      new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    );
+
+    if (salvosComSucesso > 0 && falhas === 0) {
+      showToast(
+        `${salvosComSucesso} documento(s) salvo(s) definitivamente na planilha Google! Agora acessíveis em qualquer dispositivo.`,
+        'Salvo na Nuvem'
+      );
+    } else if (salvosComSucesso > 0 && falhas > 0) {
+      showToast(
+        `${salvosComSucesso} salvo(s) na planilha e ${falhas} com falha. Verifique os avisos na lista.`,
+        'Sincronização Parcial',
+        true
+      );
+    } else if (falhas > 0) {
+      showToast(
+        `Não foi possível gravar os documentos na planilha (${falhas} falha(s)). Confirme se o GAS v4.7 foi implantado.`,
+        'Falha ao Salvar na Nuvem',
+        true
+      );
     }
   };
 
@@ -5720,7 +7007,18 @@ export default function App() {
 
     const isTipoGlobal = isTipoSequenciaGlobal(tipoDoc, configNumeracao);
 
+    const formatoVisualEmitido = captureCurrentFormatoVisualSnapshot();
+    const isModoComissaoEmitido =
+      redatorModoAssinatura === 'COMISSAO_PAD' ||
+      redatorModoAssinatura === 'COMISSAO_DEFESA' ||
+      redatorModoAssinatura === 'TAC_CAC' ||
+      redatorModoAssinatura === 'PERSONALIZADA';
+    const membrosComissaoEmitidos = isModoComissaoEmitido
+      ? JSON.parse(JSON.stringify(redatorMembrosComissao))
+      : undefined;
+
     const delegationMeta: Partial<RegistroNumeracao> = {
+      dataDocumentoExtenso: redatorData.trim() || undefined,
       elaboradoPor: servidorIdentificado,
       elaboradoPorMatricula: currentUser?.matricula || undefined,
       assinadoPor: signatarioLimpo,
@@ -5729,14 +7027,24 @@ export default function App() {
       redigidoEmNomeDe: isRedigidoParaTerceiro,
       exibirRodapeElaborador: isRedigidoParaTerceiro ? redatorExibirRodapeElaborador : false,
       statusFluxo: 'EMITIDO',
-      modoAssinatura: redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO' || redatorModoAssinatura === 'COMISSAO_PAD' || redatorModoAssinatura === 'TAC_CAC' ? redatorModoAssinatura : 'INDIVIDUAL',
+      modoAssinatura: redatorModoAssinatura,
       ...(redatorModoAssinatura === 'DUPLA_REFERENDO' ? {
         segundoSignatario: redatorSegundoSignatario.trim() || undefined,
         segundoCargo: redatorSegundoCargo.trim() || undefined,
         segundaSecretaria: redatorSegundaSecretaria.trim() || undefined,
         segundaMatricula: redatorSegundaMatricula.trim() || undefined,
       } : {}),
+      ...(membrosComissaoEmitidos ? { membrosComissao: membrosComissaoEmitidos } : {}),
+      formatoVisual: formatoVisualEmitido,
     };
+
+    const metadadosDocJson = buildDocumentMetadadosJson({
+      referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+      vocativo: redatorVocativo.trim(),
+      fecho: redatorFecho,
+      estiloId: activeDocumentStyle.id,
+      ...delegationMeta,
+    });
 
     // FLUXO EM LOTE INDIVIDUALIZADO: 1 número oficial sequencial por destinatário
     if (isLoteIndividual) {
@@ -5744,6 +7052,7 @@ export default function App() {
       const novosRegistros: RegistroNumeracao[] = [];
       const novosLogs: RegistroLog[] = [];
       let usadosSheets = 0;
+      let falhaLoteMsg = '';
 
       for (const destIndividual of listaDest) {
         let numeroGeradoItem = '';
@@ -5752,45 +7061,37 @@ export default function App() {
         let deptoResp = deptoAlvo;
 
         if (useRealApi) {
-          try {
-            const response = await fetchWithTimeout(realApiUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-              body: JSON.stringify({
-                action: 'GERAR_NUMERO',
-                tipoDocumento: tipoDoc,
-                assunto: assuntoFinal,
-                destinatario: destIndividual,
-                secretaria: secAlvo,
-                departamento: deptoAlvo,
-                servidor: servidorIdentificado,
-                elaboradoPor: servidorIdentificado,
-                assinadoPor: signatarioLimpo,
-                redigidoEmNomeDe: isRedigidoParaTerceiro,
-                sigla: siglaAlvo,
-                incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
-                sequenciaGlobal: isTipoGlobal,
-                processoSei: processoSeiLimpo,
-                conteudo: redatorTexto,
-                usuarioLogado: servidorIdentificado,
-                token: currentUser?.token || ''
-              })
-            }, 8000);
-            const textResp = await response.text();
-            const json = JSON.parse(textResp);
-            if (json.success && json.numeroGerado) {
-              numeroGeradoItem = json.numeroGerado;
-              dataHoraItem = json.dataHora || dataHoraItem;
-              secResp = json.secretaria || secAlvo;
-              deptoResp = json.departamento || deptoAlvo;
-              usadosSheets += 1;
-            }
-          } catch (err) {
-            console.warn('Falha no Sheets durante emissão em lote; aplicando contingência local para:', destIndividual, err);
+          const gasRes = await postGasWithRetry({
+            action: 'GERAR_NUMERO',
+            tipoDocumento: tipoDoc,
+            assunto: assuntoFinal,
+            destinatario: destIndividual,
+            secretaria: secAlvo,
+            departamento: deptoAlvo,
+            servidor: servidorIdentificado,
+            elaboradoPor: servidorIdentificado,
+            assinadoPor: signatarioLimpo,
+            redigidoEmNomeDe: isRedigidoParaTerceiro,
+            sigla: siglaAlvo,
+            incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+            sequenciaGlobal: isTipoGlobal,
+            processoSei: processoSeiLimpo,
+            conteudo: redatorTexto,
+            metadadosJson: metadadosDocJson,
+            usuarioLogado: servidorIdentificado,
+            token: currentUser?.token || ''
+          });
+          if (gasRes.ok && gasRes.json?.numeroGerado) {
+            numeroGeradoItem = gasRes.json.numeroGerado;
+            dataHoraItem = gasRes.json.dataHora || dataHoraItem;
+            secResp = gasRes.json.secretaria || secAlvo;
+            deptoResp = gasRes.json.departamento || deptoAlvo;
+            usadosSheets += 1;
+          } else {
+            falhaLoteMsg = `Falha ao confirmar numeração na planilha Google para "${destIndividual}" (${gasRes.error || 'sem resposta'}).`;
+            break;
           }
-        }
-
-        if (!numeroGeradoItem) {
+        } else {
           const proximoSeqItem = getNextSequentialForSecretaria(listaBaseNumeracoes, tipoDoc, secAlvo, anoAtual, secretarias, configNumeracao);
           numeroGeradoItem = formatNumeroOficialSequencial(proximoSeqItem, anoAtual, incluirSiglaNoNumero, siglaAlvo, isTipoGlobal);
         }
@@ -5827,6 +7128,16 @@ export default function App() {
         });
       }
 
+      if (novosRegistros.length === 0) {
+        showToast(
+          `${falhaLoteMsg} Seu texto permanece salvo no editor — aguarde alguns segundos e tente novamente.`,
+          'Lote Não Confirmado',
+          true
+        );
+        setIsRedatorGeneratingNumber(false);
+        return false;
+      }
+
       const loteFormatado = novosRegistros.map(r => ({
         numero: r.numero,
         destinatario: r.destinatario,
@@ -5848,6 +7159,15 @@ export default function App() {
       setRedatorDestinatariosExtras([]);
       setEditingSavedDoc(loteFormatado[0].registro);
 
+      if (useRealApi && editingSavedDoc?.minutaId && currentUser?.token) {
+        postGasWithRetry({
+          action: 'EXCLUIR_MINUTA',
+          minutaId: editingSavedDoc.minutaId,
+          motivo: `Convertida em lote oficial (${loteFormatado[0].numero})`,
+          token: currentUser.token,
+        }, { retries: 0 }).catch(() => {});
+      }
+
       setSugestoes(prev => {
         const destSet = new Set(prev.destinatarios);
         const assSet = new Set(prev.assuntos);
@@ -5861,100 +7181,114 @@ export default function App() {
 
       limparRascunhoRedator();
       const faixa = `${loteFormatado[0].numero} → ${loteFormatado[loteFormatado.length - 1].numero}`;
-      showToast(
-        `Lote emitido com sucesso: ${loteFormatado.length} vias sequenciais (${faixa})${usadosSheets > 0 ? ' gravadas no Google Sheets' : ''}! Clique em "Imprimir / Salvar PDF do Lote" para baixar todas as vias juntas.`,
-        'Emissão em Lote Concluída'
-      );
+      if (falhaLoteMsg) {
+        showToast(
+          `Lote parcial: ${loteFormatado.length}/${listaDest.length} vias confirmadas (${faixa}). ${falhaLoteMsg}`,
+          'Lote Parcial',
+          true
+        );
+      } else {
+        showToast(
+          `Lote emitido com sucesso: ${loteFormatado.length} vias sequenciais (${faixa})${usadosSheets > 0 ? ' gravadas no Google Sheets' : ''}! Clique em "Imprimir / Salvar PDF do Lote" para baixar todas as vias juntas.`,
+          'Emissão em Lote Concluída'
+        );
+      }
       setIsRedatorGeneratingNumber(false);
-      return;
+      return true;
     }
 
     if (useRealApi) {
-      try {
-        const response = await fetchWithTimeout(realApiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'GERAR_NUMERO',
-            tipoDocumento: tipoDoc,
-            assunto: assuntoFinal,
-            destinatario: destinatarioFinal,
-            secretaria: secAlvo,
-            departamento: deptoAlvo,
-            servidor: servidorIdentificado,
-            elaboradoPor: servidorIdentificado,
-            assinadoPor: signatarioLimpo,
-            redigidoEmNomeDe: isRedigidoParaTerceiro,
-            sigla: siglaAlvo,
-            incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
-            sequenciaGlobal: isTipoGlobal,
-            processoSei: processoSeiLimpo,
-            conteudo: redatorTexto,
-            usuarioLogado: servidorIdentificado,
-            token: currentUser?.token || ''
-          })
-        }, 8000);
-        const textResp = await response.text();
-        const json = JSON.parse(textResp);
-        if (json.success && json.numeroGerado) {
-          setRedatorNumero(json.numeroGerado);
-          showToast(
-            isRedigidoParaTerceiro
-              ? `Número ${json.numeroGerado} emitido em nome de ${signatarioLimpo} e gravado no Google Sheets!`
-              : `Número ${json.numeroGerado} gerado e gravado no Google Sheets!`
-          );
-          const novoReg: RegistroNumeracao = {
-            dataHora: json.dataHora || new Date().toISOString(),
-            tipoDocumento: tipoDoc,
-            numero: json.numeroGerado,
-            assunto: assuntoFinal,
-            usuario: servidorIdentificado,
-            servidor: servidorIdentificado,
-            destinatario: destinatarioFinal,
-            secretaria: json.secretaria || secAlvo,
-            departamento: json.departamento || deptoAlvo,
-            incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
-            ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
-            conteudo: redatorTexto,
-            referenciaDoc: redatorReferenciaDoc.trim() || undefined,
-            vocativo: redatorVocativo.trim(),
-            fecho: redatorFecho,
-            estiloId: activeDocumentStyle.id,
-            ...delegationMeta,
-          };
-          saveDocSnapshot(novoReg);
-          setNumeracoes(prev => {
-            const withoutOldMinuta = editingSavedDoc?.minutaId
-              ? prev.filter(item => item.minutaId !== editingSavedDoc.minutaId)
-              : prev;
-            const next = [novoReg, ...withoutOldMinuta];
-            saveMinutasChefiaLocais(next);
-            return next;
-          });
-          setLogs(prev => [{
-            dataHora: novoReg.dataHora,
-            usuario: servidorIdentificado,
-            acao: isRedigidoParaTerceiro ? 'EMITIR_POR_ASSESSORIA' : 'GERAR_NUMERO',
-            docId: json.numeroGerado,
-            detalhes: isRedigidoParaTerceiro
-              ? `Elaborado por ${servidorIdentificado} em nome de ${signatarioLimpo} (${cargoSignatarioLimpo || 'Chefia'}) • ${tipoDoc} ${json.numeroGerado} (${secAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
-              : `Emitiu ${tipoDoc} ${json.numeroGerado} (${secAlvo} - ${deptoAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
-          }, ...prev]);
-          setEditingSavedDoc(novoReg);
-          limparRascunhoRedator();
-          setIsRedatorGeneratingNumber(false);
-          return;
-        } else {
-          console.warn('Google Sheets retornou aviso. Acionando contingência local:', json.error);
-          showToast('Google Sheets indisponível no momento. Gerando número no modo de contingência local...', 'Contingência');
+      const gasRes = await postGasWithRetry({
+        action: 'GERAR_NUMERO',
+        tipoDocumento: tipoDoc,
+        assunto: assuntoFinal,
+        destinatario: destinatarioFinal,
+        secretaria: secAlvo,
+        departamento: deptoAlvo,
+        servidor: servidorIdentificado,
+        elaboradoPor: servidorIdentificado,
+        assinadoPor: signatarioLimpo,
+        redigidoEmNomeDe: isRedigidoParaTerceiro,
+        sigla: siglaAlvo,
+        incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+        sequenciaGlobal: isTipoGlobal,
+        processoSei: processoSeiLimpo,
+        conteudo: redatorTexto,
+        metadadosJson: metadadosDocJson,
+        usuarioLogado: servidorIdentificado,
+        token: currentUser?.token || ''
+      });
+      if (gasRes.ok && gasRes.json?.numeroGerado) {
+        const json = gasRes.json;
+        setRedatorNumero(json.numeroGerado);
+        showToast(
+          isRedigidoParaTerceiro
+            ? `Número ${json.numeroGerado} emitido em nome de ${signatarioLimpo} e gravado no Google Sheets!`
+            : `Número ${json.numeroGerado} gerado e gravado no Google Sheets!`
+        );
+        const novoReg: RegistroNumeracao = {
+          dataHora: json.dataHora || new Date().toISOString(),
+          tipoDocumento: tipoDoc,
+          numero: json.numeroGerado,
+          assunto: assuntoFinal,
+          usuario: servidorIdentificado,
+          servidor: servidorIdentificado,
+          destinatario: destinatarioFinal,
+          secretaria: json.secretaria || secAlvo,
+          departamento: json.departamento || deptoAlvo,
+          incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+          ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
+          conteudo: redatorTexto,
+          referenciaDoc: redatorReferenciaDoc.trim() || undefined,
+          vocativo: redatorVocativo.trim(),
+          fecho: redatorFecho,
+          estiloId: activeDocumentStyle.id,
+          ...delegationMeta,
+        };
+        saveDocSnapshot(novoReg);
+        const oldMinutaId = editingSavedDoc?.minutaId;
+        setNumeracoes(prev => {
+          const withoutOldMinuta = oldMinutaId
+            ? prev.filter(item => item.minutaId !== oldMinutaId)
+            : prev;
+          const next = [novoReg, ...withoutOldMinuta];
+          saveMinutasChefiaLocais(next);
+          return next;
+        });
+        if (oldMinutaId && currentUser?.token) {
+          postGasWithRetry({
+            action: 'EXCLUIR_MINUTA',
+            minutaId: oldMinutaId,
+            motivo: `Convertida em documento oficial nº ${json.numeroGerado}`,
+            token: currentUser.token,
+          }, { retries: 0 }).catch(() => {});
         }
-      } catch (err: any) {
-        console.warn('Falha de conexão com Google Sheets. Acionando contingência local:', err);
-        showToast('Google Sheets indisponível no momento. Gerando número no modo de contingência local...', 'Contingência');
+        setLogs(prev => [{
+          dataHora: novoReg.dataHora,
+          usuario: servidorIdentificado,
+          acao: isRedigidoParaTerceiro ? 'EMITIR_POR_ASSESSORIA' : 'GERAR_NUMERO',
+          docId: json.numeroGerado,
+          detalhes: isRedigidoParaTerceiro
+            ? `Elaborado por ${servidorIdentificado} em nome de ${signatarioLimpo} (${cargoSignatarioLimpo || 'Chefia'}) • ${tipoDoc} ${json.numeroGerado} (${secAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
+            : `Emitiu ${tipoDoc} ${json.numeroGerado} (${secAlvo} - ${deptoAlvo}) | Dest: ${destinatarioFinal} | Assunto: ${assuntoFinal}`
+        }, ...prev]);
+        setEditingSavedDoc(novoReg);
+        limparRascunhoRedator();
+        setIsRedatorGeneratingNumber(false);
+        return true;
       }
+
+      // Em produção (useRealApi === true), NUNCA gera número oficial local sem confirmação do Google Sheets (previne duplicidade entre secretarias)
+      showToast(
+        `Não foi possível confirmar o número oficial na planilha Google (${gasRes.error || 'sem resposta'}). Seu texto continua salvo no editor — aguarde alguns segundos e tente novamente.`,
+        'Planilha Não Confirmou',
+        true
+      );
+      setIsRedatorGeneratingNumber(false);
+      return false;
     }
 
-    // Geração no modo de contingência / simulação local garantida
+    // Modo Demonstração / Offline explícito (useRealApi === false)
     await new Promise(resolve => setTimeout(resolve, 150));
     const proximoSeq = getNextSequentialForSecretaria(numeracoes, tipoDoc, secAlvo, anoAtual, secretarias, configNumeracao);
     const nextNum = formatNumeroOficialSequencial(proximoSeq, anoAtual, incluirSiglaNoNumero, siglaAlvo, isTipoGlobal);
@@ -6022,10 +7356,11 @@ export default function App() {
         : `Número oficial ${nextNum} gerado com sucesso para ${secAlvo}!`
     );
     setIsRedatorGeneratingNumber(false);
+    return true;
   };
 
-  // Modo Conferência (Sem Queimar Número): envia minuta(s) para a Pasta da Chefia aprovar/assinar
-  const handleEnviarMinutaParaChefia = () => {
+  // Modo Conferência (Sem Queimar Número): envia minuta(s) para a Pasta da Chefia aprovar/assinar (sincronizada na nuvem GAS v4.6)
+  const handleEnviarMinutaParaChefia = async () => {
     if (!currentUser) return;
     if (!redatorTexto.trim() && !redatorAssunto.trim()) {
       showToast('Preencha pelo menos o assunto e o texto do documento antes de enviar para conferência da chefia.', 'Minuta Vazia', true);
@@ -6055,6 +7390,16 @@ export default function App() {
     const isReenvio = !isLoteMinutas && Boolean(editingSavedDoc?.minutaId && isMinutaPendenteOuDevolvida(editingSavedDoc));
     const baseStamp = String(Date.now()).slice(-5);
 
+    const formatoVisualMinuta = captureCurrentFormatoVisualSnapshot();
+    const isModoComissaoMinuta =
+      redatorModoAssinatura === 'COMISSAO_PAD' ||
+      redatorModoAssinatura === 'COMISSAO_DEFESA' ||
+      redatorModoAssinatura === 'TAC_CAC' ||
+      redatorModoAssinatura === 'PERSONALIZADA';
+    const membrosComissaoMinuta = isModoComissaoMinuta
+      ? JSON.parse(JSON.stringify(redatorMembrosComissao))
+      : undefined;
+
     const destinosAEnviar = isLoteMinutas ? listaDest : [listaDest.join('; ') || 'Não informado'];
     const novasMinutas: RegistroNumeracao[] = destinosAEnviar.map((destItem, idx) => {
       const minutaIdItem = isReenvio && idx === 0
@@ -6078,6 +7423,7 @@ export default function App() {
         vocativo: redatorVocativo.trim(),
         fecho: redatorFecho,
         estiloId: activeDocumentStyle.id,
+        dataDocumentoExtenso: redatorData.trim() || undefined,
         elaboradoPor: editingSavedDoc?.elaboradoPor || servidorIdentificado,
         elaboradoPorMatricula: editingSavedDoc?.elaboradoPorMatricula || currentUser.matricula,
         assinadoPor: signatarioLimpo,
@@ -6091,13 +7437,15 @@ export default function App() {
         observacaoChefia: undefined,
         devolvidoEm: undefined,
         devolvidoPor: undefined,
-        modoAssinatura: redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO' || redatorModoAssinatura === 'COMISSAO_PAD' || redatorModoAssinatura === 'TAC_CAC' ? redatorModoAssinatura : 'INDIVIDUAL',
+        modoAssinatura: redatorModoAssinatura,
         ...(redatorModoAssinatura === 'DUPLA_REFERENDO' ? {
           segundoSignatario: redatorSegundoSignatario.trim() || undefined,
           segundoCargo: redatorSegundoCargo.trim() || undefined,
           segundaSecretaria: redatorSegundaSecretaria.trim() || undefined,
           segundaMatricula: redatorSegundaMatricula.trim() || undefined,
         } : {}),
+        ...(membrosComissaoMinuta ? { membrosComissao: membrosComissaoMinuta } : {}),
+        formatoVisual: formatoVisualMinuta,
       };
       saveDocSnapshot(minutaObj);
       return minutaObj;
@@ -6127,10 +7475,32 @@ export default function App() {
     limparRascunhoRedator();
     setEditingSavedDoc(novasMinutas[0]);
     setIsRedatorModalOpen(false);
+
+    let sincronizadasNuvem = 0;
+    if (useRealApi && currentUser.token) {
+      for (const m of novasMinutas) {
+        const res = await postGasWithRetry({
+          action: 'SALVAR_MINUTA',
+          minuta: {
+            ...m,
+            metadadosJson: buildDocumentMetadadosJson(m),
+          },
+          token: currentUser.token,
+        }, { timeoutMs: 12000, retries: 1 });
+        if (res.ok) sincronizadasNuvem += 1;
+      }
+    }
+
+    const sufixoNuvem = useRealApi
+      ? (sincronizadasNuvem === novasMinutas.length
+          ? ' e sincronizada na nuvem entre computadores!'
+          : ' (salva localmente — atualize o Código GAS para v4.6 para sincronizar entre computadores).')
+      : '.';
+
     showToast(
       novasMinutas.length > 1
-        ? `${novasMinutas.length} minutas individuais enviadas para a Pasta de Conferência de ${signatarioLimpo} (nenhum número oficial foi consumido ainda).`
-        : `Minuta ${novasMinutas[0].minutaId} enviada para a Pasta de Conferência de ${signatarioLimpo} (nenhum número oficial foi consumido ainda).`,
+        ? `${novasMinutas.length} minutas enviadas para a Pasta de Conferência de ${signatarioLimpo}${sufixoNuvem}`
+        : `Minuta ${novasMinutas[0].minutaId} enviada para a Pasta de Conferência de ${signatarioLimpo}${sufixoNuvem}`,
       'Enviado para Chefia'
     );
   };
@@ -6154,44 +7524,45 @@ export default function App() {
         ? `${currentUser.nome} (${currentUser.matricula})`
         : currentUser.nome;
       const nowIso = new Date().toISOString();
+      const metadadosMinutaJson = buildDocumentMetadadosJson({
+        ...doc,
+        assinadoPor: doc.assinadoPor || currentUser.nome,
+        redigidoEmNomeDe: true,
+      });
 
       let numeroFinal = '';
       if (useRealApi) {
-        try {
-          const response = await fetchWithTimeout(realApiUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-              action: 'GERAR_NUMERO',
-              tipoDocumento: tipoDoc,
-              assunto: doc.assunto,
-              destinatario: doc.destinatario || 'Não informado',
-              secretaria: secAlvo,
-              departamento: deptoAlvo,
-              servidor: doc.elaboradoPor || doc.servidor || aprovadorIdentificado,
-              elaboradoPor: doc.elaboradoPor || doc.servidor || aprovadorIdentificado,
-              assinadoPor: doc.assinadoPor || currentUser.nome,
-              redigidoEmNomeDe: true,
-              sigla: siglaAlvo,
-              incluirSigla: usarSigla && !isTipoGlobal,
-              sequenciaGlobal: isTipoGlobal,
-              processoSei: doc.processoSei || '',
-              conteudo: doc.conteudo || '',
-              usuarioLogado: aprovadorIdentificado,
-              token: currentUser.token || ''
-            })
-          }, 8000);
-          const textResp = await response.text();
-          const json = JSON.parse(textResp);
-          if (json.success && json.numeroGerado) {
-            numeroFinal = json.numeroGerado;
-          }
-        } catch (err) {
-          console.warn('Fallback local ao numerar minuta aprovada:', err);
+        const gasRes = await postGasWithRetry({
+          action: 'GERAR_NUMERO',
+          tipoDocumento: tipoDoc,
+          assunto: doc.assunto,
+          destinatario: doc.destinatario || 'Não informado',
+          secretaria: secAlvo,
+          departamento: deptoAlvo,
+          servidor: doc.elaboradoPor || doc.servidor || aprovadorIdentificado,
+          elaboradoPor: doc.elaboradoPor || doc.servidor || aprovadorIdentificado,
+          assinadoPor: doc.assinadoPor || currentUser.nome,
+          redigidoEmNomeDe: true,
+          sigla: siglaAlvo,
+          incluirSigla: usarSigla && !isTipoGlobal,
+          sequenciaGlobal: isTipoGlobal,
+          processoSei: doc.processoSei || '',
+          conteudo: doc.conteudo || '',
+          metadadosJson: metadadosMinutaJson,
+          usuarioLogado: aprovadorIdentificado,
+          token: currentUser.token || ''
+        });
+        if (gasRes.ok && gasRes.json?.numeroGerado) {
+          numeroFinal = gasRes.json.numeroGerado;
+        } else {
+          showToast(
+            `Não foi possível confirmar o número oficial na planilha Google (${gasRes.error || 'sem resposta'}). A minuta permanece intacta na Pasta da Chefia — tente aprovar novamente em instantes.`,
+            'Planilha Não Confirmou',
+            true
+          );
+          return;
         }
-      }
-
-      if (!numeroFinal) {
+      } else {
         const proximoSeq = getNextSequentialForSecretaria(numeracoes, tipoDoc, secAlvo, anoAtual, secretarias, configNumeracao);
         numeroFinal = formatNumeroOficialSequencial(proximoSeq, anoAtual, usarSigla, siglaAlvo, isTipoGlobal);
       }
@@ -6220,6 +7591,15 @@ export default function App() {
         return next;
       });
 
+      if (useRealApi && doc.minutaId && currentUser.token) {
+        postGasWithRetry({
+          action: 'EXCLUIR_MINUTA',
+          minutaId: doc.minutaId,
+          motivo: `Aprovada e numerada oficialmente como ${tipoDoc} ${numeroFinal}`,
+          token: currentUser.token,
+        }, { retries: 0 }).catch(() => {});
+      }
+
       setLogs(prev => [{
         dataHora: nowIso,
         usuario: aprovadorIdentificado,
@@ -6239,27 +7619,15 @@ export default function App() {
       );
 
       if (abrirTimbradoDepois) {
-        setRedatorTipo(tipoDoc);
-        setRedatorNumero(numeroFinal);
-        setRedatorAssunto(docAprovado.assunto);
-        applyDestinatarioString(docAprovado.destinatario || '');
-        if (docAprovado.conteudo) setRedatorTexto(docAprovado.conteudo);
-        if (docAprovado.assinadoPor) setRedatorSignatario(docAprovado.assinadoPor);
-        if (docAprovado.assinadoPorCargo) setRedatorCargo(docAprovado.assinadoPorCargo);
-        setRedatorMatricula(docAprovado.assinadoPorMatricula || '');
-        setRedatorSecretaria(secAlvo);
-        setRedatorSetorOrigem(deptoAlvo);
-        setRedatorEmNomeDe(Boolean(docAprovado.redigidoEmNomeDe));
-        setRedatorExibirRodapeElaborador(docAprovado.exibirRodapeElaborador !== false);
-        setIsRedatorLetterheadOpen(true);
+        handleVisualizarDocumentoSalvoTimbrado(docAprovado, '');
       }
     } finally {
       setIsProcessingApproval(false);
     }
   };
 
-  // Devolução pela Chefia com observação para a secretária/assessor ajustar
-  const handleDevolverMinutaParaAjuste = (doc: RegistroNumeracao, observacao: string) => {
+  // Devolução pela Chefia com observação para a secretária/assessor ajustar (sincronizada na nuvem GAS v4.6)
+  const handleDevolverMinutaParaAjuste = async (doc: RegistroNumeracao, observacao: string) => {
     if (!currentUser) return;
     const obsLimpa = observacao.trim();
     if (!obsLimpa) return;
@@ -6300,14 +7668,26 @@ export default function App() {
       setIsRedatorModalOpen(false);
     }
 
+    if (useRealApi && currentUser.token && doc.minutaId) {
+      await postGasWithRetry({
+        action: 'ATUALIZAR_STATUS_MINUTA',
+        minutaId: doc.minutaId,
+        statusFluxo: 'DEVOLVIDO',
+        observacaoChefia: obsLimpa,
+        devolvidoEm: nowIso,
+        devolvidoPor: chefiaIdentificada,
+        token: currentUser.token,
+      }, { retries: 1 });
+    }
+
     showToast(
       `Minuta devolvida para ${doc.elaboradoPor || 'a assessoria'} com sua observação.`,
       'Devolvida para Ajuste'
     );
   };
 
-  // Descartar minuta não numerada (sem impacto na sequência)
-  const handleExcluirMinuta = (doc: RegistroNumeracao) => {
+  // Descartar minuta não numerada (sem impacto na sequência; remove também da nuvem GAS v4.6)
+  const handleExcluirMinuta = async (doc: RegistroNumeracao) => {
     if (!isMinutaPendenteOuDevolvida(doc)) return;
     const servidorIdentificado = currentUser
       ? (currentUser.matricula ? `${currentUser.nome} (${currentUser.matricula})` : currentUser.nome)
@@ -6334,26 +7714,39 @@ export default function App() {
       setEditingSavedDoc(null);
       setRedatorNumero('');
     }
+
+    if (useRealApi && currentUser?.token && doc.minutaId) {
+      await postGasWithRetry({
+        action: 'EXCLUIR_MINUTA',
+        minutaId: doc.minutaId,
+        motivo: `Descartada por ${servidorIdentificado}`,
+        token: currentUser.token,
+      }, { retries: 1 });
+    }
+
     showToast('Minuta descartada com sucesso (nenhum número oficial foi consumido).');
   };
 
   const handleFinalizarDocumentoRedator = async () => {
-    if (editingSavedDoc && redatorNumero && !isMinutaPendenteOuDevolvida(editingSavedDoc) && isUsuarioCriadorDocumento(currentUser, editingSavedDoc)) {
+    if (editingSavedDoc && redatorNumero && !isMinutaPendenteOuDevolvida(editingSavedDoc) && (isUsuarioCriadorDocumento(currentUser, editingSavedDoc) || currentUser?.nivel === 'ADMIN')) {
       const alteracoes = computeSavedDocChanges();
       if (alteracoes.length > 0) {
         setIsEditAuditConfirmOpen(true);
         return;
       }
+      setTimbradoSemCorpoOriginal(false);
       setIsRedatorLetterheadOpen(true);
       return;
     }
     const eraLote = isModoLoteIndividualAtivo && !redatorNumero;
     if (!redatorNumero) {
-      await handleGerarNumeroNoRedator();
+      const ok = await handleGerarNumeroNoRedator();
+      if (!ok) return;
     }
     if (!eraLote) {
       showToast('Documento oficial registrado no Livro de Numeração!');
     }
+    setTimbradoSemCorpoOriginal(false);
     setIsRedatorLetterheadOpen(true);
   };
 
@@ -8500,6 +9893,36 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     cleanupPdfOverlays();
     setIsSavingPdf(false);
     setIsRedatorLetterheadOpen(false);
+    if (!isRedatorModalOpen) {
+      const mat = currentUser?.matricula;
+      const loadedPers = loadUserPersonalizacao(mat) ?? { ...DEFAULT_PERSONALIZACAO_DOC };
+      const loadedStyleId = loadUserActiveStyleId(mat);
+      const targetStyle = getDocumentStyleById(loadedStyleId, customDocumentStyles, userDocumentStyles);
+      aplicarPerfilEstiloDocumental(targetStyle, true, false);
+      setRedatorPersonalizacao(loadedPers);
+      try {
+        const savedEsp = parseFloat(localStorage.getItem('bm_redator_espacamento_linhas') || '');
+        if (!Number.isNaN(savedEsp) && savedEsp >= 1 && savedEsp <= 2.5) {
+          setRedatorEspacamentoLinhas(savedEsp);
+        }
+        const savedTip = localStorage.getItem('bm_redator_tipografia_v1');
+        if (savedTip) {
+          const parsedTip = JSON.parse(savedTip) as Partial<DocumentTypographySizes>;
+          setRedatorTipografia({
+            cabecalho: typeof parsedTip.cabecalho === 'number' ? parsedTip.cabecalho : DEFAULT_DOCUMENT_TYPOGRAPHY.cabecalho,
+            metadados: typeof parsedTip.metadados === 'number' ? parsedTip.metadados : DEFAULT_DOCUMENT_TYPOGRAPHY.metadados,
+            vocativo: typeof parsedTip.vocativo === 'number' ? parsedTip.vocativo : DEFAULT_DOCUMENT_TYPOGRAPHY.vocativo,
+            fecho: typeof parsedTip.fecho === 'number' ? parsedTip.fecho : DEFAULT_DOCUMENT_TYPOGRAPHY.fecho,
+            assinatura: typeof parsedTip.assinatura === 'number' ? parsedTip.assinatura : DEFAULT_DOCUMENT_TYPOGRAPHY.assinatura,
+            fonteCabecalho: normalizeSectionFont(parsedTip.fonteCabecalho, 'Arial'),
+            fonteMetadados: normalizeSectionFont(parsedTip.fonteMetadados, 'Arial'),
+            fonteVocativo: normalizeSectionFont(parsedTip.fonteVocativo, 'Arial'),
+            fonteFecho: normalizeSectionFont(parsedTip.fonteFecho, 'Arial'),
+            fonteAssinatura: normalizeSectionFont(parsedTip.fonteAssinatura, 'Arial'),
+          });
+        }
+      } catch {}
+    }
   };
 
   // Exportação oficial para PDF (utiliza html2pdf.js com resolução nítida, isolamento A4 de 794px, normalização oklch e download direto do arquivo .pdf)
@@ -8714,57 +10137,67 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       : (currentUser?.departamento?.trim() || (siglaAlvo === 'SMA' ? 'Departamento de Recursos Humanos (DRH)' : 'Gabinete'));
 
     const isTipoGlobal = isTipoSequenciaGlobal(tipoDoc, configNumeracao);
+    const metaModeloBase: Partial<RegistroNumeracao> = {
+      estiloId: activeDocumentStyle.id,
+      dataDocumentoExtenso: formatarLocalDataExtenso('Rio Claro-RJ'),
+      elaboradoPor: servidorIdentificado,
+      elaboradoPorMatricula: currentUser?.matricula || undefined,
+      assinadoPor: currentUser?.nome || undefined,
+      assinadoPorCargo: getCargoAssinaturaPreferencial(currentUser) || undefined,
+      assinadoPorMatricula: currentUser?.matricula || undefined,
+      formatoVisual: captureCurrentFormatoVisualSnapshot(),
+    };
+    const metadadosModeloJson = buildDocumentMetadadosJson(metaModeloBase);
 
     if (useRealApi) {
-      try {
-        const response = await fetchWithTimeout(realApiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'GERAR_NUMERO',
-            tipoDocumento: tipoDoc,
-            assunto: assuntoDigitado,
-            destinatario: destinatarioDigitado,
-            secretaria: secAlvo,
-            departamento: deptoAlvo,
-            servidor: servidorIdentificado,
-            sigla: siglaAlvo,
-            incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
-            sequenciaGlobal: isTipoGlobal,
-            usuarioLogado: servidorIdentificado,
-            token: currentUser?.token || ''
-          })
-        }, 8000);
-        const text = await response.text();
-        const json = JSON.parse(text);
-        if (json.success && json.numeroGerado) {
-          setFormVariables(prev => ({ ...prev, [variableTag]: json.numeroGerado }));
-          showToast(`Número ${json.numeroGerado} gerado com sucesso no Google Sheets!`);
-          
-          // Add to local state as well
-          const novoReg: RegistroNumeracao = {
-            dataHora: json.dataHora || new Date().toISOString(),
-            tipoDocumento: tipoDoc,
-            numero: json.numeroGerado,
-            assunto: assuntoDigitado,
-            usuario: servidorIdentificado,
-            servidor: servidorIdentificado,
-            destinatario: destinatarioDigitado,
-            secretaria: secAlvo,
-            departamento: deptoAlvo,
-            incluirSigla: incluirSiglaNoNumero && !isTipoGlobal
-          };
-          setNumeracoes(prev => [novoReg, ...prev]);
-          setIsGeneratingNumber(false);
-          return;
-        } else {
-          console.warn('Google Sheets retornou aviso. Acionando contingência local:', json.error);
-          showToast('Google Sheets indisponível no momento. Gerando número no modo de contingência local...', 'Contingência');
-        }
-      } catch (err: any) {
-        console.warn('Falha ao comunicar com Google Sheets. Acionando contingência local:', err);
-        showToast('Google Sheets indisponível no momento. Gerando número no modo de contingência local...', 'Contingência');
+      const gasRes = await postGasWithRetry({
+        action: 'GERAR_NUMERO',
+        tipoDocumento: tipoDoc,
+        assunto: assuntoDigitado,
+        destinatario: destinatarioDigitado,
+        secretaria: secAlvo,
+        departamento: deptoAlvo,
+        servidor: servidorIdentificado,
+        sigla: siglaAlvo,
+        incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+        sequenciaGlobal: isTipoGlobal,
+        conteudo: previewText,
+        metadadosJson: metadadosModeloJson,
+        usuarioLogado: servidorIdentificado,
+        token: currentUser?.token || ''
+      });
+      if (gasRes.ok && gasRes.json?.numeroGerado) {
+        const json = gasRes.json;
+        setFormVariables(prev => ({ ...prev, [variableTag]: json.numeroGerado }));
+        showToast(`Número ${json.numeroGerado} gerado com sucesso no Google Sheets!`);
+        const conteudoComNumero = previewText ? previewText.split(variableTag).join(json.numeroGerado) : '';
+
+        const novoReg: RegistroNumeracao = {
+          dataHora: json.dataHora || new Date().toISOString(),
+          tipoDocumento: tipoDoc,
+          numero: json.numeroGerado,
+          assunto: assuntoDigitado,
+          usuario: servidorIdentificado,
+          servidor: servidorIdentificado,
+          destinatario: destinatarioDigitado,
+          secretaria: secAlvo,
+          departamento: deptoAlvo,
+          incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+          ...(conteudoComNumero.trim() ? { conteudo: conteudoComNumero } : {}),
+          ...metaModeloBase,
+        };
+        saveDocSnapshot(novoReg);
+        setNumeracoes(prev => [novoReg, ...prev]);
+        setIsGeneratingNumber(false);
+        return;
       }
+      showToast(
+        `Não foi possível confirmar o número oficial na planilha Google (${gasRes.error || 'sem resposta'}). Seus campos preenchidos continuam salvos — aguarde alguns segundos e tente novamente.`,
+        'Planilha Não Confirmou',
+        true
+      );
+      setIsGeneratingNumber(false);
+      return;
     }
 
     // Geração no modo de contingência / simulação local garantida
@@ -8772,6 +10205,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     const proximoSeq = getNextSequentialForSecretaria(numeracoes, tipoDoc, secAlvo, anoAtual, secretarias, configNumeracao);
     const nextNum = formatNumeroOficialSequencial(proximoSeq, anoAtual, incluirSiglaNoNumero, siglaAlvo, isTipoGlobal);
     const nowIso = new Date().toISOString();
+    const conteudoLocalComNumero = previewText ? previewText.split(variableTag).join(nextNum) : '';
 
     // 1. Gravação Principal na aba "Numeração"
     const novoRegistroNumeracao: RegistroNumeracao = {
@@ -8784,8 +10218,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       destinatario: destinatarioDigitado,
       secretaria: secAlvo,
       departamento: deptoAlvo,
-      incluirSigla: incluirSiglaNoNumero && !isTipoGlobal
+      incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
+      ...(conteudoLocalComNumero.trim() ? { conteudo: conteudoLocalComNumero } : {}),
+      ...metaModeloBase,
     };
+    saveDocSnapshot(novoRegistroNumeracao);
 
     // 2. Gravação de Segurança e Rastreabilidade na aba "Logs_Auditoria"
     const novoRegistroLog: RegistroLog = {
@@ -9220,12 +10657,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       ? `MINUTA||${String(n.minutaId).trim()}`
       : `${String(n.dataHora || '').trim()}||${String(n.tipoDocumento || '').trim().toUpperCase()}||${String(n.numero || '').trim()}||${String(n.secretaria || '').trim()}`;
 
-  // Persistência do Quadro Oficial Editável de Cargos e Funções (Anexos I, II e Efetivos)
+  // Persistência do Quadro Oficial Editável de Cargos e Funções (Anexos I, II e Efetivos — sincronizado na nuvem GAS v4.6)
   const handleSaveFuncoesOficiais = (novaLista: CargoComissionadoOuFG[]) => {
     setFuncoesOficiais(novaLista);
     try {
       localStorage.setItem('bm_funcoes_oficiais', JSON.stringify(novaLista));
     } catch {}
+    syncConfigSistemaCloud('QUADRO_FUNCOES_OFICIAIS', novaLista);
   };
 
   const handleSaveCargosEfetivos = (novaLista: string[]) => {
@@ -9233,6 +10671,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     try {
       localStorage.setItem('bm_cargos_efetivos', JSON.stringify(novaLista));
     } catch {}
+    syncConfigSistemaCloud('QUADRO_CARGOS_EFETIVOS', novaLista);
   };
 
   // Abrir modal de Higienização (Excluir) ou Anulação de Numeração (Exclusivo ADMIN)
@@ -11255,7 +12694,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     onChange={(e) => {
                       const val = e.target.value;
                       setSelectedComboDocNum(val);
-                      const doc = numeracoesFiltradas.find(n => n.numero === val);
+                      const doc = numeracoesFiltradas.find(n => getDocSnapshotKey(n) === val);
                       setInspectedDocFromCombo(doc || null);
                     }}
                     className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-sm truncate"
@@ -11264,7 +12703,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       Selecione para consultar um documento do seu escopo ({numeracoesFiltradas.length} registros em {activeSecretaria === 'TODAS' ? 'Auditoria Geral' : getSecretariaSigla(activeSecretaria, secretarias)})...
                     </option>
                     {numeracoesFiltradas.map((item, idx) => (
-                      <option key={idx} value={item.numero}>
+                      <option key={`${getDocSnapshotKey(item)}-${idx}`} value={getDocSnapshotKey(item)}>
                         [{item.numero}] {item.tipoDocumento} — {item.assunto} | Dest: {item.destinatario} ({formatDataHoraExibicao(item.dataHora, false)})
                       </option>
                     ))}
@@ -11280,15 +12719,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <div className="flex items-center flex-wrap gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => {
-                        setRedatorTipo((inspectedDocFromCombo.tipoDocumento as any) || 'MEMORANDO');
-                        setRedatorNumero(inspectedDocFromCombo.numero);
-                        applyDestinatarioString(inspectedDocFromCombo.destinatario || 'Prefeitura Municipal');
-                        setRedatorAssunto(inspectedDocFromCombo.assunto || 'Sem Assunto');
-                        if (inspectedDocFromCombo.conteudo) setRedatorTexto(inspectedDocFromCombo.conteudo);
-                        setIsRedatorLetterheadOpen(true);
-                        showToast(`Documento ${inspectedDocFromCombo.numero} aberto para visualização timbrada e impressão!`);
-                      }}
+                      onClick={() => handleVisualizarDocumentoSalvoTimbrado(inspectedDocFromCombo)}
                       className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded font-semibold text-[10px] flex items-center space-x-1 shadow-xs cursor-pointer"
                       title="Visualizar documento em papel timbrado oficial para reimpressão"
                     >
@@ -17974,7 +19405,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                       <button
                         type="button"
-                        onClick={() => setIsRedatorLetterheadOpen(true)}
+                        onClick={() => {
+                          setTimbradoSemCorpoOriginal(false);
+                          setIsRedatorLetterheadOpen(true);
+                        }}
                         className="p-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
                         title="Abrir tela de visualização completa e impressão"
                         aria-label="Visualizar e imprimir"
@@ -18065,7 +19499,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                 <button
                   type="button"
-                  onClick={() => setIsRedatorLetterheadOpen(true)}
+                  onClick={() => {
+                    setTimbradoSemCorpoOriginal(false);
+                    setIsRedatorLetterheadOpen(true);
+                  }}
                   className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   title="Visualizar em folha timbrada A4 e imprimir"
                 >
@@ -18807,6 +20244,91 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               </div>
             </div>
 
+            {editingSavedDoc?.origemImportacao && (
+              <div className="no-print px-4 py-2.5 bg-indigo-50 border-b border-indigo-200 text-indigo-950 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 flex-1">
+                  <span className="font-bold text-indigo-900 inline-flex items-center gap-1">
+                    <FileCheck2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    Catalogado via Importação{editingSavedDoc.origemImportacao.formatoOriginal ? ` (${editingSavedDoc.origemImportacao.formatoOriginal}${editingSavedDoc.origemImportacao.ocrAplicado ? ' + OCR' : ''})` : ''}
+                  </span>
+                  {editingSavedDoc.origemImportacao.arquivoOriginal && (
+                    <span className="text-indigo-800 truncate max-w-[260px]" title={editingSavedDoc.origemImportacao.arquivoOriginal}>
+                      Arquivo: <strong>{editingSavedDoc.origemImportacao.arquivoOriginal}</strong>
+                    </span>
+                  )}
+                  {editingSavedDoc.origemImportacao.assinaturaDigitalDetectada && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-semibold border border-emerald-300">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                      Assinatura Digital ({editingSavedDoc.origemImportacao.padraoAssinatura || 'Preservada'})
+                    </span>
+                  )}
+                  {editingSavedDoc.origemImportacao.hashSha256 && (
+                    <span className="font-mono text-[11px] text-indigo-800/90" title={`SHA-256: ${editingSavedDoc.origemImportacao.hashSha256}`}>
+                      SHA-256: {editingSavedDoc.origemImportacao.hashSha256.slice(0, 20)}…
+                    </span>
+                  )}
+                </div>
+                {editingSavedDoc.origemImportacao.linkArquivoOriginal && /^https?:\/\/\S+$/i.test(editingSavedDoc.origemImportacao.linkArquivoOriginal.trim()) && (
+                  <a
+                    href={editingSavedDoc.origemImportacao.linkArquivoOriginal.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-md bg-indigo-700 hover:bg-indigo-800 text-white font-semibold inline-flex items-center gap-1 shrink-0 transition-colors"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>Abrir Arquivo Original</span>
+                  </a>
+                )}
+              </div>
+            )}
+
+            {timbradoSemCorpoOriginal && (
+              <div className="no-print px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-950 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="leading-snug">
+                    {gasBackendVersion && parseFloat(gasBackendVersion) < 4.5 ? (
+                      <>
+                        <strong>Conteúdo integral não gravado na planilha (Apps Script v{gasBackendVersion}):</strong> a versão atual do Google Apps Script conectada ainda não grava a coluna <code>Conteudo</code> na aba Numeração. Atualize o <strong>Código GAS para a v4.6</strong> para salvar e carregar o texto completo em qualquer computador.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Registro anterior sem texto integral arquivado:</strong> este documento foi registrado antes da ativação da gravação do corpo completo na planilha. Você pode reconstituir e salvar o texto integral clicando em <strong>Recompor / Editar</strong>.
+                      </>
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {editingSavedDoc && (isUsuarioCriadorDocumento(currentUser, editingSavedDoc) || currentUser?.nivel === 'ADMIN') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRedatorLetterheadOpen(false);
+                        handleEditarDocumentoSalvo(editingSavedDoc);
+                      }}
+                      className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <FilePen className="w-3.5 h-3.5" />
+                      <span>Recompor / Editar</span>
+                    </button>
+                  )}
+                  {currentUser?.nivel === 'ADMIN' && gasBackendVersion && parseFloat(gasBackendVersion) < 4.6 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRedatorLetterheadOpen(false);
+                        setShowDevHub(true);
+                        setActiveTab('codigo-gas');
+                      }}
+                      className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold cursor-pointer transition-colors"
+                    >
+                      Abrir Código GAS v4.6
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Folha A4 Oficial */}
             <div 
               id="print-area-content" 
@@ -18824,7 +20346,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
               {/* Conteúdo: Distinção entre Solene, Judicial, Notificação, Jurídico PGM e Correspondência */}
               {getDocumentTypeDefinition(redatorTipo).layout === 'SOLENE' ? (
-                <div>
+                <div key={`timbrado-body-${timbradoViewVersion}-${redatorTipo}-${redatorNumero}`}>
                   <div className="text-center mb-6 pb-2 border-b-2" style={{ borderColor: `${activeDocumentStyle.corPrimaria}4D`, fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
@@ -18879,7 +20401,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JUDICIAL' ? (
-                <div>
+                <div key={`timbrado-body-${timbradoViewVersion}-${redatorTipo}-${redatorNumero}`}>
                   <div className="flex justify-between items-baseline mb-5 pb-2 border-b border-slate-200 font-sans text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <span className="font-bold uppercase text-rose-900">{getDocumentoPrefixo(redatorTipo, redatorNumero)}</span>
                     <span>{redatorData}</span>
@@ -18902,7 +20424,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'NOTIFICACAO' ? (
-                <div>
+                <div key={`timbrado-body-${timbradoViewVersion}-${redatorTipo}-${redatorNumero}`}>
                   <div className="text-center mb-5 pb-2 border-b-2 border-rose-700/40" style={{ fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <h3 className="font-black text-rose-900 tracking-wider uppercase" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
@@ -18933,7 +20455,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JURIDICO' ? (
-                <div>
+                <div key={`timbrado-body-${timbradoViewVersion}-${redatorTipo}-${redatorNumero}`}>
                   <div className="text-center mb-5 pb-2 border-b-2" style={{ borderColor: `${activeDocumentStyle.corPrimaria}4D`, fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <h3 className="font-black tracking-wider uppercase" style={{ color: activeDocumentStyle.corPrimaria, fontSize: ptToScreenFontSize(redatorTipografia.metadados + 1.5, 'print') }}>
                       {getDocumentoPrefixo(redatorTipo, redatorNumero)}
@@ -18963,7 +20485,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 </div>
               ) : (
-                <div>
+                <div key={`timbrado-body-${timbradoViewVersion}-${redatorTipo}-${redatorNumero}`}>
                   {/* Número e Data */}
                   <div className="flex justify-between items-baseline mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
                     <div>
@@ -19266,7 +20788,31 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {useRealApi && currentUser && (
+                        <button
+                          type="button"
+                          onClick={handleAbrirVerificacaoNuvem}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 border transition-all cursor-pointer shadow-xs ${
+                            pendentesNuvemPassivoCount > 0
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-600'
+                              : 'bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-300 dark:border-blue-700'
+                          }`}
+                          title={
+                            pendentesNuvemPassivoCount > 0
+                              ? `Há ${pendentesNuvemPassivoCount} documento(s) salvo(s) neste navegador pendente(s) de gravação definitiva na planilha Google. Clique para verificar e salvar.`
+                              : 'Verificar se há documentos salvos neste navegador que ainda não foram gravados na planilha Google'
+                          }
+                        >
+                          <Cloud className="w-3.5 h-3.5" />
+                          <span>Salvar na Nuvem</span>
+                          {pendentesNuvemPassivoCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-white/25 text-white font-mono text-[10px] leading-none">
+                              {pendentesNuvemPassivoCount}
+                            </span>
+                          )}
+                        </button>
+                      )}
                       <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-md bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-slate-700">
                         {numeracoesFiltradas.length} visíveis
                       </span>
@@ -19738,21 +21284,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setRedatorTipo((n.tipoDocumento as any) || 'MEMORANDO');
-                                    setRedatorNumero(n.numero);
-                                    applyDestinatarioString(n.destinatario || 'Prefeitura Municipal');
-                                    setRedatorAssunto(n.assunto || 'Sem Assunto');
-                                    if (n.conteudo) setRedatorTexto(n.conteudo);
-                                    if (n.assinadoPor) setRedatorSignatario(n.assinadoPor);
-                                    if (n.assinadoPorCargo) setRedatorCargo(n.assinadoPorCargo);
-                                    if (n.assinadoPorMatricula !== undefined) setRedatorMatricula(n.assinadoPorMatricula || '');
-                                    setRedatorEmNomeDe(Boolean(n.redigidoEmNomeDe));
-                                    setRedatorExibirRodapeElaborador(n.exibirRodapeElaborador !== false);
-                                    setEditingSavedDoc(n);
-                                    setIsRedatorLetterheadOpen(true);
-                                    showToast(`Documento ${n.numero} aberto para visualização timbrada e impressão!`);
-                                  }}
+                                  onClick={() => handleVisualizarDocumentoSalvoTimbrado(n)}
                                   className="flex-1 py-1.5 px-2 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900 text-blue-700 dark:text-blue-300 rounded-lg text-xs font-semibold border border-blue-200 dark:border-blue-800 flex items-center justify-center gap-1 cursor-pointer transition-colors"
                                   title="Visualizar em papel timbrado oficial da Prefeitura"
                                 >
@@ -20040,21 +21572,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                     <div className="flex items-center justify-center space-x-1.5">
                                       <button
                                         type="button"
-                                        onClick={() => {
-                                          setRedatorTipo((n.tipoDocumento as any) || 'MEMORANDO');
-                                          setRedatorNumero(n.numero);
-                                          applyDestinatarioString(n.destinatario || 'Prefeitura Municipal');
-                                          setRedatorAssunto(n.assunto || 'Sem Assunto');
-                                          if (n.conteudo) setRedatorTexto(n.conteudo);
-                                          if (n.assinadoPor) setRedatorSignatario(n.assinadoPor);
-                                          if (n.assinadoPorCargo) setRedatorCargo(n.assinadoPorCargo);
-                                          if (n.assinadoPorMatricula !== undefined) setRedatorMatricula(n.assinadoPorMatricula || '');
-                                          setRedatorEmNomeDe(Boolean(n.redigidoEmNomeDe));
-                                          setRedatorExibirRodapeElaborador(n.exibirRodapeElaborador !== false);
-                                          setEditingSavedDoc(n);
-                                          setIsRedatorLetterheadOpen(true);
-                                          showToast(`Documento ${n.numero} aberto para visualização timbrada e impressão!`);
-                                        }}
+                                        onClick={() => handleVisualizarDocumentoSalvoTimbrado(n)}
                                         className="px-2 py-1 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900 text-blue-700 dark:text-blue-300 rounded text-[10px] font-semibold border border-blue-200 dark:border-blue-800 flex items-center gap-1 cursor-pointer transition-colors"
                                         title="Visualizar em papel timbrado oficial da Prefeitura"
                                       >
@@ -20817,21 +22335,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           onAprovarENumerar={(doc) => handleAprovarENumerarMinuta(doc, true)}
           onDevolverParaAjuste={handleDevolverMinutaParaAjuste}
           onAbrirNoRedator={handleEditarDocumentoSalvo}
-          onVisualizarTimbrado={(doc) => {
-            setRedatorTipo((doc.tipoDocumento as any) || 'MEMORANDO');
-            setRedatorNumero(doc.numero);
-            applyDestinatarioString(doc.destinatario || 'Prefeitura Municipal');
-            setRedatorAssunto(doc.assunto || 'Sem Assunto');
-            if (doc.conteudo) setRedatorTexto(doc.conteudo);
-            if (doc.assinadoPor) setRedatorSignatario(doc.assinadoPor);
-            if (doc.assinadoPorCargo) setRedatorCargo(doc.assinadoPorCargo);
-            setRedatorMatricula(doc.assinadoPorMatricula || '');
-            setRedatorEmNomeDe(Boolean(doc.redigidoEmNomeDe));
-            setRedatorExibirRodapeElaborador(doc.exibirRodapeElaborador !== false);
-            setEditingSavedDoc(doc);
-            setIsRedatorLetterheadOpen(true);
-            showToast(`Documento ${doc.numero} aberto em papel timbrado!`);
-          }}
+          onVisualizarTimbrado={(doc) =>
+            handleVisualizarDocumentoSalvoTimbrado(doc, `Documento ${doc.numero} aberto em papel timbrado!`)
+          }
           onExcluirMinuta={handleExcluirMinuta}
           onNovaRedacaoParaChefe={() => handleAbrirRedatorComTipo(undefined, true)}
         />
@@ -20927,6 +22433,38 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           </div>
         </div>
       )}
+
+      {/* Modal Salvar na Nuvem (Auditoria e Sincronização Definitiva do Navegador para Planilha) */}
+      <SincronizarNuvemModal
+        isOpen={isSyncNuvemModalOpen}
+        onClose={() => {
+          if (!isSavingNuvemBatch) setIsSyncNuvemModalOpen(false);
+        }}
+        isScanning={isScanningNuvem}
+        isSyncing={isSavingNuvemBatch}
+        scanError={syncNuvemScanError}
+        lastCheckedAt={syncNuvemLastCheckedAt}
+        totalLocaisVerificados={syncNuvemTotalLocais}
+        totalJaNaPlanilha={syncNuvemTotalJaNaPlanilha}
+        pendentes={syncNuvemPendentes}
+        selectedIds={syncNuvemSelectedIds}
+        onToggleSelect={id => {
+          setSyncNuvemSelectedIds(prev =>
+            prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+          );
+        }}
+        onToggleSelectAll={() => {
+          const elegiveisIds = syncNuvemPendentes
+            .filter(p => p.podeSalvar && syncNuvemItemStatus[p.id]?.status !== 'SALVO')
+            .map(p => p.id);
+          const allSel = elegiveisIds.length > 0 && elegiveisIds.every(id => syncNuvemSelectedIds.includes(id));
+          setSyncNuvemSelectedIds(allSel ? [] : elegiveisIds);
+        }}
+        itemStatusMap={syncNuvemItemStatus}
+        progress={syncNuvemProgress}
+        onReverificar={handleAbrirVerificacaoNuvem}
+        onSalvarSelecionados={handleSalvarPendenciasNaNuvem}
+      />
 
       {/* Indicador de Conexão Offline */}
       <OfflineIndicator />

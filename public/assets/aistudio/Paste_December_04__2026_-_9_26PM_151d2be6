@@ -1,0 +1,2848 @@
+// =================================================================
+//   Prefeitura Municipal de Rio Claro – RJ
+//   Banco Mestre Administrativo Municipal — Backend API v4.6 (GAS)
+//   Versão Produção: Livro Completo + Pasta da Chefia em Nuvem + Delegações + Preferências + Auditoria + ConfigSistema
+//
+//   Resumo das Melhorias e Correções Integradas:
+//   1. Autenticação 100% Retrocompatível (confereSenha Híbrida):
+//      - Reconhece o padrão v3.6 (sha256$UUID$HASH).
+//      - Reconhece o padrão v3.7 (sha256$HASH com salt fixo).
+//      - Reconhece texto puro / legados numéricos (.0) com migração automática.
+//   2. Comparação Resiliente de Matrícula:
+//      - Busca exata normalizada e case-insensitive, prevenindo bloqueio
+//        por formatação de texto ou número no Google Sheets.
+//   3. Estrutura Canônica na aba 'Numeração' + Self-Healing:
+//      A: DataHora | B: TipoDocumento | C: Numero | D: Assunto
+//      E: Servidor | F: Destinatario | G: Secretaria | H: Departamento
+//      + ProcessoSEI | Conteudo | UltimaEdicao | TotalEdicoes | MetadadosJSON
+//   4. Pasta da Chefia em Nuvem (aba 'MinutasChefia'):
+//      Sincronização entre computadores com validação de sessão, elaboração, devolução e aprovação.
+//   5. Isolamento Estrito no Servidor por Secretaria, Departamento e Acessibilidade:
+//      - Sigla canônica sem colisão (SMAS != SMA, SMS != SMAS, SEGOV = GP).
+//      - Suporte às colunas 'AcessibilidadeDocs', 'DelegacoesAutoridades' e 'PreferenciasJSON' em Usuarios.
+//      - CARREGAR filtra Numeração, MinutasChefia, Logs_Auditoria, Sugestões e Servidores conforme sessão.
+//      - GERAR_NUMERO valida permissão de Secretaria e fixa Departamento conforme escopo.
+//      - Sequencial independente por pasta (001/ano) e proteção do histórico SEAD/SMA.
+//   6. Configurações Institucionais na Nuvem (aba 'ConfigSistema'):
+//      Persiste Quadro Oficial de Cargos/Funções (ADMIN) e Comissões Salvas entre computadores.
+//   7. Suporte Universal a Requisições (POST / GET Fallback) e Trava de Concorrência (LockService).
+//   8. Autoatendimento: Servidor pode atualizar seu próprio nome, senha e Preferências Pessoais.
+// =================================================================
+
+const VERSAO = '4.6';
+const TZ = 'America/Sao_Paulo';
+const SESSAO_SEG = 12 * 3600; // 12 horas
+const MAX_FALHAS = 5;
+const SALT_FIXO_PADRAO = 'RioClaro_SGEP_Doc_2026';
+const PROP_TIPOS_GLOBAIS = 'SGEP_TIPOS_SEQUENCIA_GLOBAL';
+const DEFAULT_TIPOS_GLOBAIS = ['DECRETO', 'PORTARIA'];
+
+function getConfigNumeracaoGlobal() {
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty(PROP_TIPOS_GLOBAIS);
+    if (!raw) return DEFAULT_TIPOS_GLOBAIS.slice();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.map(function(t) { return normTipo(t); }).filter(Boolean);
+    }
+  } catch (e) {}
+  return DEFAULT_TIPOS_GLOBAIS.slice();
+}
+
+function salvarConfigNumeracaoGlobal(tipos) {
+  const clean = Array.isArray(tipos)
+    ? tipos.map(function(t) { return normTipo(t); }).filter(Boolean)
+    : DEFAULT_TIPOS_GLOBAIS.slice();
+  PropertiesService.getScriptProperties().setProperty(PROP_TIPOS_GLOBAIS, JSON.stringify(clean));
+  return clean;
+}
+
+// -------------------------------------------------------------
+// Resposta pré-voo para requisições CORS
+// -------------------------------------------------------------
+function doOptions(e) {
+  return ContentService.createTextOutput('').setMimeType(ContentService.MimeType.JSON);
+}
+
+// -------------------------------------------------------------
+// Utilitários de Normalização de Texto e Datas
+// -------------------------------------------------------------
+function norm(str) {
+  return String(str == null ? '' : str)
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function normTipo(str) {
+  return norm(str).toUpperCase();
+}
+
+function pad3(num) {
+  const n = parseInt(num, 10);
+  if (isNaN(n)) return String(num || '');
+  return n < 1000 ? ('000' + n).slice(-3) : String(n);
+}
+
+function textoNumero(v) {
+  if (v instanceof Date) {
+    const diaOuMes = v.getDate() === 1 ? v.getMonth() + 1 : v.getDate();
+    return pad3(diaOuMes) + '/' + v.getFullYear();
+  }
+  return String(v == null ? '' : v).trim();
+}
+
+function textoData(v) {
+  if (v instanceof Date) {
+    return Utilities.formatDate(v, TZ, "yyyy-MM-dd'T'HH:mm:ss");
+  }
+  return String(v == null ? '' : v).trim();
+}
+
+function extrairSiglaSecretaria(sec) {
+  if (!sec) return 'SMA';
+  const str = String(sec).trim();
+  const matchParen = str.match(/\(([^)]+)\)/);
+  if (matchParen) {
+    const paren = norm(matchParen[1]).toUpperCase();
+    if (paren === 'SEAD' || paren === 'DRH') return 'SMA';
+    if (paren === 'SMASC' || paren === 'SMASDH') return 'SMAS';
+    if (paren === 'SMPS' || paren === 'FUNPREV') return 'IPRC';
+    if (paren === 'SMMAA') return 'SMMA';
+    if (paren === 'SEGOV') return 'GP';
+    return paren;
+  }
+  const n = norm(str);
+  if (n === 'todas' || n === 'todas as secretarias') return 'TODAS';
+  if (n.indexOf('assistencia') !== -1 || n.indexOf('social') !== -1 || n.indexOf('cidadania') !== -1 || n.indexOf('direitos humanos') !== -1 || /\bsmas\b|\bsmasc\b|\bsmasdh\b/.test(n)) return 'SMAS';
+  if (n.indexOf('saude') !== -1 || /\bsms\b/.test(n)) return 'SMS';
+  if (n.indexOf('educacao') !== -1 || /\bsme\b/.test(n)) return 'SME';
+  if (n.indexOf('fazenda') !== -1 || n.indexOf('financas') !== -1 || /\bsmf\b/.test(n)) return 'SMF';
+  if (n.indexOf('obras') !== -1 || n.indexOf('planejamento urbano') !== -1 || /\bsmosp\b/.test(n)) return 'SMOSP';
+  if (n.indexOf('meio ambiente') !== -1 || n.indexOf('agricultura') !== -1 || /\bsmma\b|\bsmmaa\b/.test(n)) return 'SMMA';
+  if (n.indexOf('desenvolvimento economico') !== -1 || n.indexOf('cultura') !== -1 || n.indexOf('turismo') !== -1 || /\bsmdec\b/.test(n)) return 'SMDEC';
+  if (n.indexOf('ordem publica') !== -1 || n.indexOf('guarda civil') !== -1 || /\bsmop\b/.test(n)) return 'SMOP';
+  if (n.indexOf('previdencia') !== -1 || n.indexOf('funprev') !== -1 || /\biprc\b|\bsmps\b/.test(n)) return 'IPRC';
+  if (n.indexOf('procuradoria') !== -1 || /\bpgm\b/.test(n)) return 'PGM';
+  if (n.indexOf('controladoria') !== -1 || /\bcgm\b/.test(n)) return 'CGM';
+  if (n.indexOf('gabinete') !== -1 || n.indexOf('prefeito') !== -1 || n.indexOf('governo') !== -1 || /\bgp\b|\bsegov\b/.test(n)) return 'GP';
+  if (/\bsma\b|\bsead\b/.test(n) || n.indexOf('administracao') !== -1 || n === 'departamento de recursos humanos') return 'SMA';
+  return str.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || 'SMA';
+}
+
+function mesmaSecretaria(secA, secB) {
+  if (!secA || !secB) return false;
+  return extrairSiglaSecretaria(secA) === extrairSiglaSecretaria(secB);
+}
+
+function mesmoDepartamento(depA, depB) {
+  const a = norm(depA);
+  const b = norm(depB);
+  if (!a || !b) return false;
+  return a === b;
+}
+
+function usuarioAutorizadoParaSecretaria(sessao, secAlvo) {
+  if (!sessao) return false;
+  if (normTipo(sessao.nivel) === 'ADMIN') return true;
+  const lista = [];
+  if (sessao.secretaria) lista.push(sessao.secretaria);
+  if (Array.isArray(sessao.secretarias)) {
+    sessao.secretarias.forEach(function(s) { if (s) lista.push(s); });
+  }
+  const expandida = [];
+  lista.forEach(function(item) {
+    String(item).split(/[,;]/).forEach(function(p) {
+      if (p && p.trim()) expandida.push(p.trim());
+    });
+  });
+  if (expandida.length === 0) return false;
+  return expandida.some(function(secUser) {
+    return mesmaSecretaria(secUser, secAlvo);
+  });
+}
+
+function parseFiltroAcessibilidadeGas(raw, nivel, departamento) {
+  const niv = normTipo(nivel || 'PADRAO');
+  if (niv === 'ADMIN') {
+    return { acessarSecretaria: true, acessarDepartamento: true, acessarProprios: true };
+  }
+  if (raw && typeof raw === 'object') {
+    return {
+      acessarSecretaria: Boolean(raw.acessarSecretaria),
+      acessarDepartamento: Boolean(raw.acessarDepartamento),
+      acessarProprios: Boolean(raw.acessarProprios)
+    };
+  }
+  const str = String(raw || '').trim();
+  if (str) {
+    try {
+      const parsed = JSON.parse(str);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          acessarSecretaria: Boolean(parsed.acessarSecretaria),
+          acessarDepartamento: Boolean(parsed.acessarDepartamento),
+          acessarProprios: Boolean(parsed.acessarProprios)
+        };
+      }
+    } catch (e) {}
+  }
+  if (niv === 'EDITOR') {
+    return { acessarSecretaria: true, acessarDepartamento: true, acessarProprios: true };
+  }
+  const dep = norm(departamento);
+  if (dep && dep !== 'todos' && dep !== 'todas' && dep !== 'geral' && dep !== 'nao informado') {
+    return { acessarSecretaria: false, acessarDepartamento: true, acessarProprios: true };
+  }
+  return { acessarSecretaria: true, acessarDepartamento: true, acessarProprios: true };
+}
+
+function usuarioRestritoADepartamento(sessao) {
+  if (!sessao) return false;
+  if (normTipo(sessao.nivel || 'PADRAO') === 'ADMIN') return false;
+  const dep = norm(sessao.departamento);
+  if (!dep || dep === 'todos' || dep === 'todas' || dep === 'geral' || dep === 'nao informado') return false;
+  const filtro = parseFiltroAcessibilidadeGas(sessao.filtroAcessibilidade, sessao.nivel, sessao.departamento);
+  return !filtro.acessarSecretaria;
+}
+
+function registroDoProprioServidor(sessao, servStr) {
+  if (!sessao || !servStr) return false;
+  const docUser = norm(servStr);
+  const mat = norm(sessao.matricula);
+  const nome = norm(sessao.nome);
+  if (mat && docUser.indexOf(mat) !== -1) return true;
+  if (nome && nome.length >= 3 && docUser.indexOf(nome) !== -1) return true;
+  return false;
+}
+
+function usuarioPodeVisualizarNumeracao(sessao, secStr, deptoStr, servStr) {
+  if (!sessao) return false;
+  if (normTipo(sessao.nivel) === 'ADMIN') return true;
+  if (!usuarioAutorizadoParaSecretaria(sessao, secStr)) return false;
+
+  const filtro = parseFiltroAcessibilidadeGas(sessao.filtroAcessibilidade, sessao.nivel, sessao.departamento);
+  if (filtro.acessarSecretaria) return true;
+
+  const depSessao = norm(sessao.departamento);
+  const temDeptoEspecifico = Boolean(depSessao && depSessao !== 'todos' && depSessao !== 'todas' && depSessao !== 'geral' && depSessao !== 'nao informado');
+  const mesmoDepto = filtro.acessarDepartamento && temDeptoEspecifico && mesmoDepartamento(deptoStr, sessao.departamento);
+  const proprio = filtro.acessarProprios && registroDoProprioServidor(sessao, servStr);
+
+  return mesmoDepto || proprio;
+}
+
+// -------------------------------------------------------------
+// Localizador Resiliente de Colunas (Exato Primeiro, Parcial Depois)
+// -------------------------------------------------------------
+function findColumnIndex(headers, possibleNames) {
+  const cleanHeaders = headers.map(norm);
+  const searchTerms = possibleNames.map(norm);
+
+  // 1ª Passagem: Correspondência exata (evita que 'id' case com 'matricula' ou vice-versa)
+  for (let i = 0; i < searchTerms.length; i++) {
+    const idx = cleanHeaders.indexOf(searchTerms[i]);
+    if (idx !== -1) return idx;
+  }
+
+  // 2ª Passagem: Correspondência parcial
+  for (let i = 0; i < searchTerms.length; i++) {
+    const term = searchTerms[i];
+    const idx = cleanHeaders.findIndex(function(h) { return h.indexOf(term) !== -1; });
+    if (idx !== -1) return idx;
+  }
+
+  return -1;
+}
+
+function createJsonResponse(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+// -------------------------------------------------------------
+// Criptografia e Verificação Híbrida de Senhas (v3.6 + v3.7 + Texto)
+// -------------------------------------------------------------
+function hashSenha(senha, sal) {
+  sal = sal || Utilities.getUuid().replace(/-/g, '');
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    sal + ':' + senha,
+    Utilities.Charset.UTF_8
+  );
+  const hex = digest.map(function(b) {
+    return ('0' + (b & 0xff).toString(16)).slice(-2);
+  }).join('');
+  return 'sha256$' + sal + '$' + hex;
+}
+
+function confereSenha(armazenada, informada) {
+  const arm = String(armazenada == null ? '' : armazenada).trim();
+  const inf = String(informada == null ? '' : informada).trim();
+
+  // Senha já migrada com hash SHA-256
+  if (arm.indexOf('sha256$') === 0) {
+    const partes = arm.split('$');
+    // Padrão com Salt Dinâmico (v3.6 e v3.8) -> sha256$SALT$HASH
+    if (partes.length >= 3) {
+      return hashSenha(inf, partes[1]) === arm;
+    }
+    // Padrão com Salt Fixo (v3.7) -> sha256$HASH
+    if (partes.length === 2) {
+      const digest = Utilities.computeDigest(
+        Utilities.DigestAlgorithm.SHA_256,
+        SALT_FIXO_PADRAO + inf,
+        Utilities.Charset.UTF_8
+      );
+      const hex = digest.map(function(b) {
+        return ('0' + (b & 0xff).toString(16)).slice(-2);
+      }).join('');
+      return ('sha256$' + hex) === arm;
+    }
+  }
+
+  // Senha legada em texto puro (remove formatação .0 do Sheets se houver)
+  let senSheet = arm.endsWith('.0') ? arm.slice(0, -2) : arm;
+  let senComp = inf.endsWith('.0') ? inf.slice(0, -2) : inf;
+
+  return senSheet === senComp;
+}
+
+// -------------------------------------------------------------
+// Gerenciamento de Sessão por Token (CacheService)
+// -------------------------------------------------------------
+function criarSessao(usuario) {
+  const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  const cache = CacheService.getScriptCache();
+  cache.put('sess_' + token, JSON.stringify(usuario), SESSAO_SEG);
+  return token;
+}
+
+function validarSessao(token) {
+  if (!token) return null;
+  const cache = CacheService.getScriptCache();
+  const raw = cache.get('sess_' + token);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    return null;
+  }
+}
+
+// -------------------------------------------------------------
+// Gravação Padronizada em Logs_Auditoria
+// -------------------------------------------------------------
+function registrarLog(usuario, acao, idDoc, detalhes) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    let sheetLogs = ss.getSheetByName('Logs_Auditoria');
+    if (!sheetLogs) {
+      sheetLogs = ss.insertSheet('Logs_Auditoria');
+      sheetLogs.appendRow(['DataHora', 'Usuario', 'Acao', 'DocID_Numero', 'Detalhes']);
+      sheetLogs.getRange('A1:E1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+    }
+    const dataHoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+    sheetLogs.appendRow([dataHoraIso, usuario || 'Sistema', acao, String(idDoc || ''), String(detalhes || '')]);
+  } catch (e) {
+    Logger.log('Erro ao registrar log de auditoria: ' + e);
+  }
+}
+
+// -------------------------------------------------------------
+// Autenticação Centralizada de Servidores Municipais
+// -------------------------------------------------------------
+function autenticarServidor(ss, matriculaInformada, senhaInformada) {
+  let sheet = ss.getSheetByName('Usuarios');
+  if (!sheet) {
+    sheet = ss.insertSheet('Usuarios');
+    sheet.appendRow(['ID', 'Nome', 'Matricula', 'Senha', 'NivelAcesso', 'Secretaria', 'Departamento', 'Ativo']);
+    sheet.getRange('A1:H1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+    sheet.appendRow(['USR-001', 'Augusto Lourenço da Silva Júnior', '20851', hashSenha('123456'), 'ADMIN', 'Secretaria Municipal de Administração (SMA)', 'Departamento de Recursos Humanos (DRH)', true]);
+  }
+
+  const matInput = String(matriculaInformada || '').trim();
+  const senInput = String(senhaInformada || '').trim();
+
+  if (!matInput) throw new Error('Matrícula funcional não informada.');
+  if (!senInput) throw new Error('Senha de acesso não informada.');
+
+  // Verificação de bloqueio por tentativas excessivas (Brute Force Protection)
+  const cache = CacheService.getScriptCache();
+  const chaveBloqueio = 'lock_mat_' + norm(matInput);
+  const bloqueadoAte = cache.get(chaveBloqueio);
+  if (bloqueadoAte) {
+    const segundosRestantes = Math.max(1, Math.round((parseInt(bloqueadoAte, 10) - Date.now()) / 1000));
+    const minutos = Math.ceil(segundosRestantes / 60);
+    throw new Error('Matrícula temporariamente bloqueada por segurança (' + minutos + ' min restantes após erros consecutivos).');
+  }
+
+  const data = sheet.getDataRange().getValues();
+  if (data.length <= 1) {
+    throw new Error("Nenhum registro encontrado na aba 'Usuarios'.");
+  }
+
+  const headers = data[0].map(function(h) { return String(h).trim(); });
+
+  const idxMatricula = findColumnIndex(headers, ['matricula', 'mat', 'login']);
+  const idxSenha = findColumnIndex(headers, ['senha', 'password', 'pass']);
+  const idxAtivo = findColumnIndex(headers, ['ativo', 'status', 'situacao']);
+  const idxNome = findColumnIndex(headers, ['nome', 'servidor', 'funcionario']);
+  const idxNivel = findColumnIndex(headers, ['nivelacesso', 'nivel', 'perfil', 'role', 'acesso']);
+  const idxSec = findColumnIndex(headers, ['secretaria', 'secretarias', 'setor', 'lotacao', 'orgao']);
+  const idxDepto = findColumnIndex(headers, ['departamento', 'depto', 'divisao', 'setorinterno']);
+  const idxCargo = findColumnIndex(headers, ['cargo', 'cargoefetivo', 'funcao']);
+  const idxFuncao = findColumnIndex(headers, ['funcaogratificada', 'funcao_gratificada', 'cargocomissao', 'cargo_comissao', 'comissao', 'fg']);
+  const idxAcess = findColumnIndex(headers, ['acessibilidadedocs', 'acessibilidade', 'filtrodocs', 'permissoesdocs']);
+  const idxDeleg = findColumnIndex(headers, ['delegacoesautoridades', 'delegacoes', 'assessorias']);
+  const idxPref = findColumnIndex(headers, ['preferenciasjson', 'preferencias', 'meupadrao']);
+
+  if (idxMatricula === -1) throw new Error("Coluna 'Matrícula' não encontrada na aba 'Usuarios'.");
+  if (idxSenha === -1) throw new Error("Coluna 'Senha' não encontrada na aba 'Usuarios'.");
+
+  let matriculaLocalizada = false;
+  let usuarioInativo = false;
+
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    const rawMat = row[idxMatricula];
+    if (rawMat === undefined || rawMat === null || rawMat === '') continue;
+
+    let matSheet = String(rawMat).trim();
+    if (matSheet.endsWith('.0')) matSheet = matSheet.slice(0, -2);
+
+    let matComp = matInput;
+    if (matComp.endsWith('.0')) matComp = matComp.slice(0, -2);
+
+    // Comparação normalizada (elimina falhas por case-sensitive ou acentuação)
+    if (norm(matSheet) === norm(matComp)) {
+      matriculaLocalizada = true;
+
+      if (idxAtivo !== -1) {
+        const valAtivo = String(row[idxAtivo]).trim().toUpperCase();
+        if (valAtivo === 'FALSE' || valAtivo === 'INATIVO' || valAtivo === 'NÃO' || valAtivo === 'NAO' || valAtivo === '0') {
+          usuarioInativo = true;
+          break;
+        }
+      }
+
+      const rawSen = row[idxSenha];
+
+      if (confereSenha(rawSen, senInput)) {
+        cache.remove('falhas_mat_' + norm(matInput));
+
+        const nomeUsuario = (idxNome !== -1 && row[idxNome]) ? String(row[idxNome]).trim() : 'Servidor Municipal';
+        const nivelAcesso = (idxNivel !== -1 && row[idxNivel]) ? String(row[idxNivel]).trim().toUpperCase() : 'PADRAO';
+        const secBruta = (idxSec !== -1 && row[idxSec]) ? String(row[idxSec]).trim() : 'Secretaria Municipal de Administração (SMA)';
+        const depto = (idxDepto !== -1 && row[idxDepto]) ? String(row[idxDepto]).trim() : 'Departamento de Recursos Humanos (DRH)';
+        const cargo = (idxCargo !== -1 && row[idxCargo]) ? String(row[idxCargo]).trim() : '';
+        const funcaoGratificada = (idxFuncao !== -1 && row[idxFuncao]) ? String(row[idxFuncao]).trim() : '';
+        const rawAcess = (idxAcess !== -1 && row[idxAcess]) ? String(row[idxAcess]).trim() : '';
+        const filtroAcessibilidade = rawAcess ? parseFiltroAcessibilidadeGas(rawAcess, nivelAcesso, depto) : undefined;
+        const rawDeleg = (idxDeleg !== -1 && row[idxDeleg]) ? String(row[idxDeleg]).trim() : '';
+        let delegacoesAutoridades = [];
+        if (rawDeleg) {
+          try {
+            const parsedDeleg = JSON.parse(rawDeleg);
+            if (Array.isArray(parsedDeleg)) {
+              delegacoesAutoridades = parsedDeleg.map(function(d) { return String(d || '').trim(); }).filter(Boolean);
+            }
+          } catch (errDeleg) {
+            delegacoesAutoridades = rawDeleg.split(/[,;]/).map(function(d) { return d.trim(); }).filter(Boolean);
+          }
+        }
+        const rawPref = (idxPref !== -1 && row[idxPref]) ? String(row[idxPref]).trim() : '';
+
+        const secretariasList = secBruta.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+        const secretariaPrincipal = secretariasList[0] || 'Secretaria Municipal de Administração (SMA)';
+
+        // Migração suave: se a senha estava em texto puro ou no salt fixo antigo, atualiza para o hash dinâmico
+        const senhaStr = String(rawSen || '').trim();
+        if (senhaStr.indexOf('sha256$') !== 0 || senhaStr.split('$').length < 3) {
+          try {
+            sheet.getRange(i + 1, idxSenha + 1).setNumberFormat('@').setValue(hashSenha(senInput));
+          } catch (e) {
+            Logger.log('Não foi possível gravar o novo hash no Sheets: ' + e);
+          }
+        }
+
+        const usuarioObj = {
+          nome: nomeUsuario,
+          matricula: matComp,
+          nivel: nivelAcesso,
+          secretaria: secretariaPrincipal,
+          secretarias: secretariasList,
+          departamento: depto,
+          cargo: cargo,
+          funcaoGratificada: funcaoGratificada,
+          acessibilidadeDocs: rawAcess,
+          filtroAcessibilidade: filtroAcessibilidade,
+          delegacoesAutoridades: delegacoesAutoridades
+        };
+
+        const token = criarSessao(usuarioObj);
+        usuarioObj.token = token;
+        if (rawPref) {
+          usuarioObj.preferenciasJson = rawPref;
+        }
+
+        registrarLog(nomeUsuario, 'LOGIN', matComp, 'Autenticação bem-sucedida (' + secretariaPrincipal + ')');
+
+        return createJsonResponse({
+          success: true,
+          usuario: usuarioObj,
+          token: token
+        });
+      } else {
+        const chaveFalhas = 'falhas_mat_' + norm(matInput);
+        let falhas = parseInt(cache.get(chaveFalhas) || '0', 10) + 1;
+        cache.put(chaveFalhas, String(falhas), 15 * 60);
+
+        registrarLog(matInput, 'LOGIN_FALHA', matInput, 'Senha incorreta (Tentativa ' + falhas + '/' + MAX_FALHAS + ')');
+
+        if (falhas >= MAX_FALHAS) {
+          cache.put(chaveBloqueio, String(Date.now() + 15 * 60 * 1000), 15 * 60);
+          throw new Error('Limite de 5 tentativas atingido. Matrícula bloqueada temporariamente por 15 minutos.');
+        }
+
+        throw new Error('Senha incorreta para a matrícula ' + matInput + '. Tentativa ' + falhas + ' de ' + MAX_FALHAS + '.');
+      }
+    }
+  }
+
+  if (usuarioInativo) {
+    throw new Error('A matrícula ' + matInput + ' está desativada no sistema municipal.');
+  }
+
+  if (!matriculaLocalizada) {
+    throw new Error('Matrícula ' + matInput + ' não cadastrada na base de servidores da Prefeitura.');
+  }
+}
+
+// -------------------------------------------------------------
+// Endpoint GET: Modelos, Histórico, Sugestões e Fallback de Login
+// -------------------------------------------------------------
+function doGet(e) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    // Suporte a LOGIN via GET (compatibilidade com browsers locais file://)
+    if (e && e.parameter && String(e.parameter.action).toUpperCase() === 'LOGIN') {
+      return autenticarServidor(ss, e.parameter.matricula, e.parameter.senha);
+    }
+
+    const token = (e && e.parameter && e.parameter.token) ? String(e.parameter.token).trim() : '';
+    const sessao = token ? validarSessao(token) : null;
+    const sessaoExpirada = Boolean(token && !sessao);
+    const podeLerNumeracao = Boolean(sessao);
+    const filtrarPorSessao = Boolean(sessao && normTipo(sessao.nivel) !== 'ADMIN');
+
+    // 1. Carregar Modelos Documentais Ativos (Aba 'Modelos')
+    const sheetModelos = ss.getSheetByName('Modelos') || ss.getSheets()[0];
+    const dataModelos = sheetModelos.getDataRange().getValues();
+    const records = [];
+
+    if (dataModelos.length > 1) {
+      const headers = dataModelos[0].map(function(h) { return String(h).trim(); });
+
+      for (let i = 1; i < dataModelos.length; i++) {
+        const row = dataModelos[i];
+        if (!row[0]) continue;
+
+        const record = {};
+        headers.forEach(function(header, index) {
+          let val = row[index];
+          if (val === 'TRUE' || val === true) val = true;
+          else if (val === 'FALSE' || val === false) val = false;
+          record[header] = val !== undefined ? val : '';
+        });
+
+        // Filtro estrito: apenas modelos ativos
+        if (record.Ativo !== false && String(record.Ativo).toUpperCase() !== 'FALSE') {
+          records.push(record);
+        }
+      }
+    }
+
+    // 2. Extrair Histórico e Sugestões da Aba 'Numeração' (filtrado pelo escopo da sessão)
+    const sugestoes = {
+      destinatarios: [],
+      assuntos: [],
+      secretarias: [
+        'Secretaria Municipal de Governo (SEGOV)',
+        'Secretaria Municipal de Administração (SMA)',
+        'Secretaria Municipal de Finanças (SMF)',
+        'Secretaria Municipal de Previdência Social (IPRC)',
+        'Secretaria Municipal de Educação (SME)',
+        'Secretaria Municipal de Assistência Social e Direitos Humanos (SMAS)',
+        'Secretaria Municipal de Planejamento Urbano, Obras e Serviços Públicos (SMOSP)',
+        'Secretaria Municipal de Meio Ambiente e Agricultura (SMMA)',
+        'Secretaria Municipal de Desenvolvimento Econômico, Cultura, Turismo, Eventos, Esporte e Lazer (SMDEC)',
+        'Secretaria Municipal de Ordem Pública (SMOP)',
+        'Secretaria Municipal de Saúde (SMS)',
+        'Procuradoria-Geral do Município (PGM)',
+        'Controladoria-Geral do Município (CGM)'
+      ],
+      departamentos: [
+        'Gabinete',
+        'Departamento de Recursos Humanos (DRH)',
+        'Divisão de Treinamento e Desenvolvimento',
+        'Coordenação de Folha de Pagamento',
+        'Departamento de Compras e Licitações',
+        'Setor de Protocolo e Arquivo Geral'
+      ],
+      servidores: []
+    };
+
+    const registrosNumeracao = [];
+    const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
+    if (sheetNum && podeLerNumeracao) {
+      const dataNum = sheetNum.getDataRange().getValues();
+      if (dataNum.length > 1) {
+        const numHeaders = dataNum[0].map(function(h) { return String(h).trim(); });
+        const idxDataHora = findColumnIndex(numHeaders, ['datahora', 'data_hora', 'data', 'hora']);
+        const idxTipo = findColumnIndex(numHeaders, ['tipodocumento', 'tipo_documento', 'tipo', 'documento']);
+        const idxNumero = findColumnIndex(numHeaders, ['numero', 'num', 'numeracao']);
+        const idxAssunto = findColumnIndex(numHeaders, ['assunto', 'ementa', 'titulo']);
+        const idxServidor = findColumnIndex(numHeaders, ['servidor', 'usuario', 'autor', 'responsavel']);
+        const idxDestinatario = findColumnIndex(numHeaders, ['destinatario', 'destino', 'orgao', 'para']);
+        const idxSecretaria = findColumnIndex(numHeaders, ['secretaria', 'secretariaorigem', 'lotacao', 'orgao']);
+        const idxDepartamento = findColumnIndex(numHeaders, ['departamento', 'depto', 'divisao', 'setorinterno', 'setor']);
+        const idxProcessoSei = findColumnIndex(numHeaders, ['processosei', 'processo_sei', 'sei']);
+        const idxConteudo = findColumnIndex(numHeaders, ['conteudo', 'texto', 'corpo']);
+        const idxUltimaEdicao = findColumnIndex(numHeaders, ['ultimaedicao', 'ultima_edicao', 'editadoem']);
+        const idxTotalEdicoes = findColumnIndex(numHeaders, ['totaledicoes', 'total_edicoes', 'edicoes']);
+        const idxMetadados = findColumnIndex(numHeaders, ['metadadosjson', 'metadados', 'metadata']);
+
+        const destSet = new Set();
+        const assSet = new Set();
+        const secSet = new Set(sugestoes.secretarias);
+        const depSet = new Set(sugestoes.departamentos);
+
+        for (let i = 1; i < dataNum.length; i++) {
+          const row = dataNum[i];
+          const rawData = idxDataHora !== -1 ? row[idxDataHora] : row[0];
+          const rawTipo = idxTipo !== -1 ? row[idxTipo] : row[1];
+          const rawNum = idxNumero !== -1 ? row[idxNumero] : row[2];
+          const rawAss = idxAssunto !== -1 ? row[idxAssunto] : row[3];
+          const rawServ = idxServidor !== -1 ? row[idxServidor] : (row.length > 4 ? row[4] : '');
+          const rawDest = idxDestinatario !== -1 ? row[idxDestinatario] : (row.length > 5 ? row[5] : '');
+          const rawSec = idxSecretaria !== -1 ? row[idxSecretaria] : (row.length > 6 ? row[6] : '');
+          const rawDepto = idxDepartamento !== -1 ? row[idxDepartamento] : (row.length > 7 ? row[7] : '');
+          const rawSei = idxProcessoSei !== -1 ? row[idxProcessoSei] : '';
+          const rawConteudo = idxConteudo !== -1 ? row[idxConteudo] : '';
+          const rawUltEdicao = idxUltimaEdicao !== -1 ? row[idxUltimaEdicao] : '';
+          const rawTotEdicoes = idxTotalEdicoes !== -1 ? row[idxTotalEdicoes] : 0;
+          const rawMeta = idxMetadados !== -1 ? row[idxMetadados] : '';
+
+          let dataHoraStr = '';
+          if (rawData instanceof Date) {
+            dataHoraStr = Utilities.formatDate(rawData, TZ, "dd/MM/yyyy HH:mm");
+          } else {
+            dataHoraStr = String(rawData || '').trim();
+          }
+
+          const tipoStr = String(rawTipo || 'MEMORANDO').trim().toUpperCase();
+          const numStr = textoNumero(rawNum);
+          if (!numStr) continue;
+
+          const assStr = String(rawAss || '').trim();
+          const servStr = String(rawServ || '').trim() || 'Servidor Municipal';
+          const destStr = String(rawDest || '').trim();
+          const secStr = String(rawSec || '').trim() || 'Secretaria Municipal de Administração (SMA)';
+          const deptoStr = String(rawDepto || '').trim() || (mesmaSecretaria(secStr, 'SMA') ? 'Departamento de Recursos Humanos (DRH)' : 'Gabinete');
+          const seiStr = String(rawSei || '').trim();
+          const conteudoStr = String(rawConteudo || '');
+          const ultEdicaoStr = rawUltEdicao instanceof Date
+            ? Utilities.formatDate(rawUltEdicao, TZ, "yyyy-MM-dd'T'HH:mm:ss")
+            : String(rawUltEdicao || '').trim();
+          const totEdicoesNum = parseInt(rawTotEdicoes, 10) || 0;
+
+          // Isolamento estrito por Secretaria, Departamento e Filtro de Acessibilidade no servidor
+          if (filtrarPorSessao) {
+            if (!usuarioPodeVisualizarNumeracao(sessao, secStr, deptoStr, servStr)) continue;
+          }
+
+          if (destStr && destStr !== 'Não informado') destSet.add(destStr);
+          if (assStr && assStr !== 'Sem assunto' && assStr !== 'Sem Assunto') assSet.add(assStr);
+          if (secStr) secSet.add(secStr);
+          if (deptoStr) depSet.add(deptoStr);
+
+          const itemReg = {
+            dataHora: dataHoraStr,
+            tipoDocumento: tipoStr,
+            numero: numStr,
+            assunto: assStr,
+            usuario: servStr,
+            servidor: servStr,
+            destinatario: destStr,
+            secretaria: secStr,
+            departamento: deptoStr
+          };
+          if (seiStr) itemReg.processoSei = seiStr;
+          if (conteudoStr) itemReg.conteudo = conteudoStr;
+          if (ultEdicaoStr) itemReg.ultimaEdicaoEm = ultEdicaoStr;
+          if (totEdicoesNum > 0) itemReg.totalEdicoes = totEdicoesNum;
+          if (rawMeta) {
+            try {
+              const metaObj = JSON.parse(String(rawMeta));
+              if (metaObj && typeof metaObj === 'object') {
+                const camposPermitidos = [
+                  'referenciaDoc', 'vocativo', 'fecho', 'estiloId', 'dataDocumentoExtenso',
+                  'elaboradoPor', 'elaboradoPorMatricula', 'assinadoPor', 'assinadoPorCargo', 'assinadoPorMatricula',
+                  'redigidoEmNomeDe', 'exibirRodapeElaborador', 'notaAssessoria',
+                  'modoAssinatura', 'segundoSignatario', 'segundoCargo', 'segundaSecretaria', 'segundaMatricula',
+                  'membrosComissao', 'formatoVisual', 'origemImportacao',
+                  'ultimaEdicaoPor'
+                ];
+                camposPermitidos.forEach(function(k) {
+                  if (metaObj[k] !== undefined && metaObj[k] !== '') {
+                    itemReg[k] = metaObj[k];
+                  }
+                });
+              }
+            } catch (errMeta) {}
+          }
+          registrosNumeracao.push(itemReg);
+        }
+        sugestoes.destinatarios = Array.from(destSet).filter(Boolean).sort();
+        sugestoes.assuntos = Array.from(assSet).filter(Boolean).sort();
+        if (!filtrarPorSessao) {
+          sugestoes.secretarias = Array.from(secSet).filter(Boolean).sort();
+          sugestoes.departamentos = Array.from(depSet).filter(Boolean).sort();
+        }
+      }
+    }
+
+    // 3. Extrair Lista Central de Servidores para Autocomplete do Login / Signatários (Sem Senhas)
+    let minhasPreferenciasJson = '';
+    const sheetUsers = ss.getSheetByName('Usuarios');
+    if (sheetUsers) {
+      const dataUsers = sheetUsers.getDataRange().getValues();
+      if (dataUsers.length > 1) {
+        const uHeaders = dataUsers[0].map(function(h) { return String(h).trim(); });
+        const idxM = findColumnIndex(uHeaders, ['matricula', 'mat', 'login']);
+        const idxN = findColumnIndex(uHeaders, ['nome', 'servidor', 'funcionario']);
+        const idxS = findColumnIndex(uHeaders, ['secretaria', 'secretarias', 'setor', 'lotacao', 'orgao']);
+        const idxD = findColumnIndex(uHeaders, ['departamento', 'depto', 'divisao']);
+        const idxC = findColumnIndex(uHeaders, ['cargo', 'cargoefetivo', 'funcao']);
+        const idxF = findColumnIndex(uHeaders, ['funcaogratificada', 'funcao_gratificada', 'cargocomissao', 'cargo_comissao', 'comissao', 'fg']);
+        const idxL = findColumnIndex(uHeaders, ['nivelacesso', 'nivel', 'perfil', 'role', 'acesso']);
+        const idxA = findColumnIndex(uHeaders, ['ativo', 'status', 'situacao']);
+        const idxAc = findColumnIndex(uHeaders, ['acessibilidadedocs', 'acessibilidade', 'filtrodocs', 'permissoesdocs']);
+        const idxDel = findColumnIndex(uHeaders, ['delegacoesautoridades', 'delegacoes', 'assessorias']);
+        const idxPrf = findColumnIndex(uHeaders, ['preferenciasjson', 'preferencias', 'meupadrao']);
+
+        const isSessaoAdmin = Boolean(sessao && String(sessao.nivel || '').toUpperCase() === 'ADMIN');
+
+        if (idxM !== -1) {
+          for (let u = 1; u < dataUsers.length; u++) {
+            const uRow = dataUsers[u];
+            let uAtivoBool = true;
+            if (idxA !== -1) {
+              const uAtivoStr = String(uRow[idxA]).trim().toUpperCase();
+              if (uAtivoStr === 'FALSE' || uAtivoStr === 'INATIVO' || uAtivoStr === 'NÃO' || uAtivoStr === 'NAO' || uAtivoStr === '0') {
+                uAtivoBool = false;
+              }
+            }
+            // Administradores visualizam também servidores inativos/pendentes de autorização
+            if (!uAtivoBool && !isSessaoAdmin) continue;
+
+            let uMat = String(uRow[idxM] !== undefined ? uRow[idxM] : '').trim();
+            if (uMat.endsWith('.0')) uMat = uMat.slice(0, -2);
+            if (!uMat) continue;
+
+            // Preferências pessoais são estritamente isoladas ao próprio servidor autenticado
+            if (sessao && idxPrf !== -1 && norm(uMat) === norm(sessao.matricula)) {
+              const rawPrefRow = uRow[idxPrf];
+              if (rawPrefRow) minhasPreferenciasJson = String(rawPrefRow).trim();
+            }
+
+            const uNome = (idxN !== -1 && uRow[idxN]) ? String(uRow[idxN]).trim() : '';
+            const uSec = (idxS !== -1 && uRow[idxS]) ? String(uRow[idxS]).trim() : '';
+            const uDepto = (idxD !== -1 && uRow[idxD]) ? String(uRow[idxD]).trim() : '';
+            const uCargo = (idxC !== -1 && uRow[idxC]) ? String(uRow[idxC]).trim() : '';
+            const uFuncao = (idxF !== -1 && uRow[idxF]) ? String(uRow[idxF]).trim() : '';
+            const uNivel = (idxL !== -1 && uRow[idxL]) ? String(uRow[idxL]).trim().toUpperCase() : 'PADRAO';
+            const uAcessRaw = (idxAc !== -1 && uRow[idxAc]) ? String(uRow[idxAc]).trim() : '';
+            const uFiltro = uAcessRaw ? parseFiltroAcessibilidadeGas(uAcessRaw, uNivel, uDepto) : undefined;
+            const uDelegRaw = (idxDel !== -1 && uRow[idxDel]) ? String(uRow[idxDel]).trim() : '';
+            let uDelegArr = [];
+            if (uDelegRaw) {
+              try {
+                const parsedD = JSON.parse(uDelegRaw);
+                if (Array.isArray(parsedD)) {
+                  uDelegArr = parsedD.map(function(d) { return String(d || '').trim(); }).filter(Boolean);
+                }
+              } catch (eD) {
+                uDelegArr = uDelegRaw.split(/[,;]/).map(function(d) { return d.trim(); }).filter(Boolean);
+              }
+            }
+
+            // Quando autenticado como não-ADMIN, filtra signatários para o mesmo escopo
+            if (filtrarPorSessao) {
+              const uSecLista = uSec.split(/[,;]/).map(function(p) { return p.trim(); }).filter(Boolean);
+              const uAutorizado = uSecLista.some(function(s) { return usuarioAutorizadoParaSecretaria(sessao, s); });
+              if (!uAutorizado) continue;
+              if (usuarioRestritoADepartamento(sessao) && !mesmoDepartamento(uDepto, sessao.departamento)) continue;
+            }
+
+            sugestoes.servidores.push({
+              matricula: uMat,
+              nome: uNome,
+              secretaria: uSec,
+              departamento: uDepto,
+              cargo: uCargo,
+              funcaoGratificada: uFuncao,
+              nivel: uNivel,
+              ativo: uAtivoBool,
+              acessibilidadeDocs: uAcessRaw,
+              filtroAcessibilidade: uFiltro,
+              delegacoesAutoridades: uDelegArr
+            });
+          }
+        }
+      }
+    }
+
+    // 4. Carregar Fila de Solicitações de Novos Cadastros e Redefinição de Senha (somente para ADMIN)
+    let pedidosAcesso = [];
+    if (sessao && String(sessao.nivel || '').toUpperCase() === 'ADMIN') {
+      const sheetPedidos = ss.getSheetByName('PedidosAcesso');
+      if (sheetPedidos) {
+        const dataPed = sheetPedidos.getDataRange().getValues();
+        if (dataPed.length > 1) {
+          const pHeaders = dataPed[0].map(function(h) { return String(h).trim(); });
+          const pIdxId = findColumnIndex(pHeaders, ['id']);
+          const pIdxData = findColumnIndex(pHeaders, ['datahora', 'data']);
+          const pIdxMat = findColumnIndex(pHeaders, ['matricula', 'mat']);
+          const pIdxNome = findColumnIndex(pHeaders, ['nome', 'servidor']);
+          const pIdxCargo = findColumnIndex(pHeaders, ['cargo', 'funcao']);
+          const pIdxSec = findColumnIndex(pHeaders, ['secretaria', 'lotacao']);
+          const pIdxDepto = findColumnIndex(pHeaders, ['departamento', 'depto', 'setor']);
+          const pIdxContato = findColumnIndex(pHeaders, ['contato', 'telefone', 'whatsapp']);
+          const pIdxTipo = findColumnIndex(pHeaders, ['tipo']);
+          const pIdxStatus = findColumnIndex(pHeaders, ['status', 'situacao']);
+          const pIdxResEm = findColumnIndex(pHeaders, ['resolvidoem']);
+          const pIdxResPor = findColumnIndex(pHeaders, ['resolvidopor']);
+          const pIdxSenhaProv = findColumnIndex(pHeaders, ['senhaprovisoria']);
+
+          for (let p = dataPed.length - 1; p >= 1; p--) {
+            const pr = dataPed[p];
+            let pMat = pIdxMat !== -1 ? String(pr[pIdxMat] == null ? '' : pr[pIdxMat]).trim() : '';
+            if (pMat.endsWith('.0')) pMat = pMat.slice(0, -2);
+            if (!pMat) continue;
+            pedidosAcesso.push({
+              id: (pIdxId !== -1 && pr[pIdxId]) ? String(pr[pIdxId]).trim() : ('ped-' + p),
+              dataHora: (pIdxData !== -1 && pr[pIdxData]) ? String(pr[pIdxData]).trim() : '',
+              matricula: pMat,
+              nome: (pIdxNome !== -1 && pr[pIdxNome]) ? String(pr[pIdxNome]).trim() : '',
+              cargo: (pIdxCargo !== -1 && pr[pIdxCargo]) ? String(pr[pIdxCargo]).trim() : '',
+              secretaria: (pIdxSec !== -1 && pr[pIdxSec]) ? String(pr[pIdxSec]).trim() : '',
+              departamento: (pIdxDepto !== -1 && pr[pIdxDepto]) ? String(pr[pIdxDepto]).trim() : '',
+              contato: (pIdxContato !== -1 && pr[pIdxContato]) ? String(pr[pIdxContato]).trim() : '',
+              tipo: (pIdxTipo !== -1 && pr[pIdxTipo]) ? String(pr[pIdxTipo]).trim().toUpperCase() : 'REDEFINICAO',
+              status: (pIdxStatus !== -1 && pr[pIdxStatus]) ? String(pr[pIdxStatus]).trim().toUpperCase() : 'PENDENTE',
+              resolvidoEm: (pIdxResEm !== -1 && pr[pIdxResEm]) ? String(pr[pIdxResEm]).trim() : '',
+              resolvidoPor: (pIdxResPor !== -1 && pr[pIdxResPor]) ? String(pr[pIdxResPor]).trim() : '',
+              senhaProvisoria: (pIdxSenhaProv !== -1 && pr[pIdxSenhaProv]) ? String(pr[pIdxSenhaProv]).trim() : ''
+            });
+          }
+        }
+      }
+    }
+
+    // 5. Carregar Pasta da Chefia em Nuvem (Aba 'MinutasChefia') — estritamente filtrado pela sessão
+    const minutasChefia = [];
+    if (sessao) {
+      const sheetMin = ss.getSheetByName('MinutasChefia');
+      if (sheetMin && sheetMin.getLastRow() > 1) {
+        const dataMin = sheetMin.getDataRange().getValues();
+        const mH = dataMin[0].map(function(h) { return String(h).trim(); });
+        const mIdxId = findColumnIndex(mH, ['minutaid', 'id']);
+        const mIdxData = findColumnIndex(mH, ['datahora', 'data']);
+        const mIdxStatus = findColumnIndex(mH, ['statusfluxo', 'status']);
+        const mIdxTipo = findColumnIndex(mH, ['tipodocumento', 'tipo']);
+        const mIdxAssunto = findColumnIndex(mH, ['assunto']);
+        const mIdxDest = findColumnIndex(mH, ['destinatario']);
+        const mIdxSec = findColumnIndex(mH, ['secretaria']);
+        const mIdxDepto = findColumnIndex(mH, ['departamento']);
+        const mIdxElab = findColumnIndex(mH, ['elaboradopor']);
+        const mIdxElabMat = findColumnIndex(mH, ['elaboradopormatricula']);
+        const mIdxAss = findColumnIndex(mH, ['assinadopor']);
+        const mIdxAssCargo = findColumnIndex(mH, ['assinadoporcargo']);
+        const mIdxAssMat = findColumnIndex(mH, ['assinadopormatricula']);
+        const mIdxSei = findColumnIndex(mH, ['processosei']);
+        const mIdxCont = findColumnIndex(mH, ['conteudo']);
+        const mIdxMeta = findColumnIndex(mH, ['metadadosjson']);
+        const mIdxNota = findColumnIndex(mH, ['notaassessoria']);
+        const mIdxObs = findColumnIndex(mH, ['observacaochefia']);
+        const mIdxDevEm = findColumnIndex(mH, ['devolvidoem']);
+        const mIdxDevPor = findColumnIndex(mH, ['devolvidopor']);
+
+        const isAdminMin = normTipo(sessao.nivel) === 'ADMIN';
+        const matSessao = String(sessao.matricula || '').replace(/\D+/g, '').trim();
+        const nomeSessao = norm(sessao.nome || '');
+
+        for (let m = dataMin.length - 1; m >= 1; m--) {
+          const mr = dataMin[m];
+          const mid = mIdxId !== -1 ? String(mr[mIdxId] || '').trim() : '';
+          if (!mid) continue;
+          const mStatus = mIdxStatus !== -1 ? String(mr[mIdxStatus] || 'AGUARDANDO_ASSINATURA').trim().toUpperCase() : 'AGUARDANDO_ASSINATURA';
+          if (mStatus === 'APROVADO_NUMERADO' || mStatus === 'EXCLUIDO') continue;
+
+          const mElab = mIdxElab !== -1 ? String(mr[mIdxElab] || '').trim() : '';
+          const mElabMat = mIdxElabMat !== -1 ? String(mr[mIdxElabMat] || '').replace(/\D+/g, '').trim() : '';
+          const mAss = mIdxAss !== -1 ? String(mr[mIdxAss] || '').trim() : '';
+          const mAssMat = mIdxAssMat !== -1 ? String(mr[mIdxAssMat] || '').replace(/\D+/g, '').trim() : '';
+
+          if (!isAdminMin) {
+            const ehElab = (matSessao && mElabMat && matSessao === mElabMat) || (nomeSessao && nomeSessao.length >= 3 && norm(mElab).indexOf(nomeSessao) !== -1);
+            const ehAss = (matSessao && mAssMat && matSessao === mAssMat) || (nomeSessao && nomeSessao.length >= 3 && norm(mAss).indexOf(nomeSessao) !== -1);
+            if (!ehElab && !ehAss) continue;
+          }
+
+          const rawDataMin = mIdxData !== -1 ? mr[mIdxData] : '';
+          const dataMinStr = rawDataMin instanceof Date
+            ? Utilities.formatDate(rawDataMin, TZ, "dd/MM/yyyy HH:mm")
+            : String(rawDataMin || '').trim();
+
+          const itemMin = {
+            minutaId: mid,
+            numero: 'MINUTA',
+            dataHora: dataMinStr,
+            statusFluxo: mStatus,
+            tipoDocumento: mIdxTipo !== -1 ? String(mr[mIdxTipo] || 'OFICIO').trim().toUpperCase() : 'OFICIO',
+            assunto: mIdxAssunto !== -1 ? String(mr[mIdxAssunto] || '').trim() : '',
+            destinatario: mIdxDest !== -1 ? String(mr[mIdxDest] || '').trim() : '',
+            secretaria: mIdxSec !== -1 ? String(mr[mIdxSec] || '').trim() : '',
+            departamento: mIdxDepto !== -1 ? String(mr[mIdxDepto] || '').trim() : '',
+            usuario: mElab + (mElabMat ? ' (' + mElabMat + ')' : ''),
+            servidor: mElab + (mElabMat ? ' (' + mElabMat + ')' : ''),
+            elaboradoPor: mElab,
+            elaboradoPorMatricula: mElabMat,
+            assinadoPor: mAss,
+            assinadoPorCargo: mIdxAssCargo !== -1 ? String(mr[mIdxAssCargo] || '').trim() : '',
+            assinadoPorMatricula: mAssMat,
+            redigidoEmNomeDe: Boolean(mAss && norm(mAss) !== norm(mElab)),
+            processoSei: mIdxSei !== -1 ? String(mr[mIdxSei] || '').trim() : '',
+            conteudo: mIdxCont !== -1 ? String(mr[mIdxCont] || '') : '',
+            notaAssessoria: mIdxNota !== -1 ? String(mr[mIdxNota] || '').trim() : '',
+            observacaoChefia: mIdxObs !== -1 ? String(mr[mIdxObs] || '').trim() : '',
+            devolvidoEm: mIdxDevEm !== -1 ? String(mr[mIdxDevEm] || '').trim() : '',
+            devolvidoPor: mIdxDevPor !== -1 ? String(mr[mIdxDevPor] || '').trim() : ''
+          };
+
+          const rawMetaMin = mIdxMeta !== -1 ? mr[mIdxMeta] : '';
+          if (rawMetaMin) {
+            try {
+              const metaObj = JSON.parse(String(rawMetaMin));
+              if (metaObj && typeof metaObj === 'object') {
+                ['referenciaDoc', 'vocativo', 'fecho', 'estiloId', 'dataDocumentoExtenso', 'exibirRodapeElaborador', 'modoAssinatura', 'segundoSignatario', 'segundoCargo', 'segundaSecretaria', 'segundaMatricula', 'membrosComissao', 'formatoVisual', 'origemImportacao'].forEach(function(k) {
+                  if (metaObj[k] !== undefined && metaObj[k] !== '') itemMin[k] = metaObj[k];
+                });
+              }
+            } catch (eMetaMin) {}
+          }
+          minutasChefia.push(itemMin);
+        }
+      }
+    }
+
+    // 6. Carregar Logs de Auditoria (últimos 250 registros, filtrados por escopo para não-ADMIN)
+    const registrosLogs = [];
+    if (sessao) {
+      const sheetLogs = ss.getSheetByName('Logs_Auditoria');
+      if (sheetLogs && sheetLogs.getLastRow() > 1) {
+        const lastLogRow = sheetLogs.getLastRow();
+        const totalDataRows = lastLogRow - 1;
+        const maxRows = Math.min(totalDataRows, 400);
+        const startRow = lastLogRow - maxRows + 1;
+        const dataLogs = sheetLogs.getRange(startRow, 1, maxRows, Math.min(sheetLogs.getLastColumn(), 5)).getValues();
+        const isAdminLog = normTipo(sessao.nivel) === 'ADMIN';
+        const matSessaoLog = norm(sessao.matricula || '');
+        const nomeSessaoLog = norm(sessao.nome || '');
+        const secsSessaoLog = (Array.isArray(sessao.secretarias) && sessao.secretarias.length > 0)
+          ? sessao.secretarias
+          : [sessao.secretaria || ''];
+
+        for (let l = dataLogs.length - 1; l >= 0 && registrosLogs.length < 250; l--) {
+          const lr = dataLogs[l];
+          const lDataRaw = lr[0];
+          const lDataStr = lDataRaw instanceof Date
+            ? Utilities.formatDate(lDataRaw, TZ, "yyyy-MM-dd'T'HH:mm:ss")
+            : String(lDataRaw || '').trim();
+          const lUsuario = String(lr[1] || '').trim();
+          const lAcao = String(lr[2] || '').trim();
+          const lDocId = String(lr[3] || '').trim();
+          const lDetalhes = String(lr[4] || '').trim();
+          if (!lAcao && !lDetalhes) continue;
+
+          if (!isAdminLog) {
+            const txtBusca = norm(lUsuario + ' ' + lDocId + ' ' + lDetalhes);
+            const bateUsuario = (matSessaoLog && txtBusca.indexOf(matSessaoLog) !== -1) ||
+              (nomeSessaoLog && nomeSessaoLog.length >= 3 && txtBusca.indexOf(nomeSessaoLog) !== -1);
+            const bateSec = secsSessaoLog.some(function(s) {
+              const sigla = canonicalSigla(s);
+              return sigla && (txtBusca.indexOf(norm(sigla)) !== -1 || txtBusca.indexOf(norm(s)) !== -1);
+            });
+            if (!bateUsuario && !bateSec) continue;
+          }
+
+          registrosLogs.push({
+            dataHora: lDataStr,
+            usuario: lUsuario,
+            acao: lAcao,
+            docId: lDocId,
+            detalhes: lDetalhes
+          });
+        }
+      }
+    }
+
+    // 7. Carregar Configurações Institucionais Compartilhadas (Aba 'ConfigSistema')
+    const configSistema = {};
+    if (sessao) {
+      const sheetCfg = ss.getSheetByName('ConfigSistema');
+      if (sheetCfg && sheetCfg.getLastRow() > 1) {
+        const dataCfg = sheetCfg.getDataRange().getValues();
+        for (let c = 1; c < dataCfg.length; c++) {
+          const chave = String(dataCfg[c][0] || '').trim().toUpperCase();
+          const valorRaw = String(dataCfg[c][1] || '').trim();
+          if (!chave || !valorRaw) continue;
+          try {
+            const parsedVal = JSON.parse(valorRaw);
+            if (chave === 'QUADRO_FUNCOES_OFICIAIS') configSistema.funcoesOficiais = parsedVal;
+            else if (chave === 'QUADRO_CARGOS_EFETIVOS') configSistema.cargosEfetivos = parsedVal;
+            else if (chave === 'COMISSOES_SALVAS') configSistema.comissoesSalvas = parsedVal;
+          } catch (eCfg) {}
+        }
+      }
+    }
+
+    const listaNumeracaoOrdenada = registrosNumeracao.reverse();
+
+    return createJsonResponse({
+      success: true,
+      sessaoExpirada: sessaoExpirada,
+      data: records,
+      sugestoes: sugestoes,
+      numeracoes: listaNumeracaoOrdenada,
+      registrosNumeracao: listaNumeracaoOrdenada,
+      minutasChefia: minutasChefia,
+      registrosLogs: registrosLogs,
+      configSistema: configSistema,
+      minhasPreferenciasJson: minhasPreferenciasJson,
+      pedidosAcesso: pedidosAcesso,
+      configNumeracao: {
+        tiposSequenciaGlobal: getConfigNumeracaoGlobal()
+      },
+      versao: VERSAO,
+      versaoBackend: VERSAO
+    });
+
+  } catch (error) {
+    return createJsonResponse({ success: false, error: error.message || error.toString() });
+  }
+}
+
+// -------------------------------------------------------------
+// Endpoint POST: Ações Transacionais com Trava de Concorrência
+// -------------------------------------------------------------
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000); // Trava atômica de 15 segundos
+
+  try {
+    if (!e || (!e.postData && !e.parameter)) {
+      throw new Error('Payload da requisição não fornecido.');
+    }
+
+    let req = {};
+    if (e.postData && e.postData.contents) {
+      try {
+        req = JSON.parse(e.postData.contents);
+      } catch (err) {
+        req = e.parameter || {};
+      }
+    } else if (e.parameter) {
+      req = e.parameter;
+    }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const action = req.action ? String(req.action).toUpperCase() : 'CARREGAR';
+
+    // 1. AÇÃO: LOGIN
+    if (action === 'LOGIN') {
+      return autenticarServidor(ss, req.matricula, req.senha);
+    }
+
+    // 2. AÇÃO: LOGOUT
+    if (action === 'LOGOUT') {
+      if (req.token) {
+        CacheService.getScriptCache().remove('sess_' + req.token);
+      }
+      return createJsonResponse({ success: true, message: 'Sessão encerrada com sucesso.' });
+    }
+
+    // 3. AÇÃO: CARREGAR
+    if (action === 'CARREGAR') {
+      return doGet({ parameter: { token: req.token || '' } });
+    }
+
+    // 4. AÇÃO: SALVAR_USUARIO (Gestão Administrativa de Servidores e Senhas)
+    if (action === 'SALVAR_USUARIO') {
+      // Suporte flexível ao payload
+      const u = req.usuario || req;
+      const matInput = String(u.matricula || '').trim();
+      const nomeInput = String(u.nome || '').trim();
+
+      if (!matInput || !nomeInput) {
+        throw new Error("Matrícula e nome funcional são obrigatórios.");
+      }
+
+      let sheet = ss.getSheetByName('Usuarios');
+      if (!sheet) {
+        sheet = ss.insertSheet('Usuarios');
+        sheet.appendRow(['ID', 'Nome', 'Matricula', 'Senha', 'NivelAcesso', 'Secretaria', 'Departamento', 'Ativo']);
+        sheet.getRange('A1:H1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+      }
+
+      const data = sheet.getDataRange().getValues();
+      const headers = data[0].map(function(h) { return String(h).trim(); });
+
+      const idxMat = findColumnIndex(headers, ['matricula', 'mat']);
+      const idxNome = findColumnIndex(headers, ['nome', 'servidor']);
+      const idxSenha = findColumnIndex(headers, ['senha', 'password', 'pass']);
+      const idxNivel = findColumnIndex(headers, ['nivelacesso', 'nivel', 'perfil', 'role']);
+      const idxSec = findColumnIndex(headers, ['secretaria', 'secretarias', 'lotacao']);
+      const idxDepto = findColumnIndex(headers, ['departamento', 'depto', 'setor']);
+      const idxAtivo = findColumnIndex(headers, ['ativo', 'status', 'liberado']);
+      let idxCargo = findColumnIndex(headers, ['cargo', 'cargoefetivo', 'funcao']);
+      let idxFuncao = findColumnIndex(headers, ['funcaogratificada', 'funcao_gratificada', 'cargocomissao', 'cargo_comissao', 'comissao', 'fg']);
+      let idxAcess = findColumnIndex(headers, ['acessibilidadedocs', 'acessibilidade', 'filtrodocs', 'permissoesdocs']);
+      let idxDeleg = findColumnIndex(headers, ['delegacoesautoridades', 'delegacoes', 'assessorias']);
+
+      const cargoPayload = u.cargo !== undefined ? String(u.cargo || '').trim() : undefined;
+      const funcaoPayload = u.funcaoGratificada !== undefined ? String(u.funcaoGratificada || '').trim() : undefined;
+
+      if (idxCargo === -1 && cargoPayload) {
+        const nextCol = headers.length + 1;
+        sheet.getRange(1, nextCol).setValue('Cargo').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        headers.push('Cargo');
+        idxCargo = nextCol - 1;
+      }
+
+      if (idxFuncao === -1 && funcaoPayload) {
+        const nextCol = headers.length + 1;
+        sheet.getRange(1, nextCol).setValue('FuncaoGratificada').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        headers.push('FuncaoGratificada');
+        idxFuncao = nextCol - 1;
+      }
+
+      const acessPayload = u.acessibilidadeDocs !== undefined
+        ? String(u.acessibilidadeDocs)
+        : (u.filtroAcessibilidade ? JSON.stringify(u.filtroAcessibilidade) : '');
+
+      if (idxAcess === -1 && acessPayload) {
+        const nextCol = headers.length + 1;
+        sheet.getRange(1, nextCol).setValue('AcessibilidadeDocs').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        headers.push('AcessibilidadeDocs');
+        idxAcess = nextCol - 1;
+      }
+
+      const temDelegPayload = u.delegacoesAutoridades !== undefined;
+      const delegPayload = temDelegPayload
+        ? (Array.isArray(u.delegacoesAutoridades)
+            ? JSON.stringify(u.delegacoesAutoridades.map(function(d) { return String(d || '').trim(); }).filter(Boolean))
+            : String(u.delegacoesAutoridades || '').trim())
+        : '';
+
+      if (idxDeleg === -1 && temDelegPayload && delegPayload && delegPayload !== '[]') {
+        const nextCol = headers.length + 1;
+        sheet.getRange(1, nextCol).setValue('DelegacoesAutoridades').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        headers.push('DelegacoesAutoridades');
+        idxDeleg = nextCol - 1;
+      }
+
+      let rowIndex = -1;
+      for (let i = 1; i < data.length; i++) {
+        let cellMat = String(data[i][idxMat] == null ? '' : data[i][idxMat]).trim();
+        if (cellMat.endsWith('.0')) cellMat = cellMat.slice(0, -2);
+        if (norm(cellMat) === norm(matInput)) {
+          rowIndex = i + 1;
+          break;
+        }
+      }
+
+      const secFinal = Array.isArray(u.secretarias) && u.secretarias.length > 0 
+        ? u.secretarias.join(', ') 
+        : (u.secretaria || 'Secretaria Municipal de Administração (SMA)');
+
+      const adminLogado = req.usuarioAdmin || 'Administrador';
+
+      if (rowIndex !== -1) {
+        // Atualização de Servidor Existente
+        if (idxNome !== -1 && u.nome) sheet.getRange(rowIndex, idxNome + 1).setValue(u.nome);
+        if (idxNivel !== -1 && u.nivel) sheet.getRange(rowIndex, idxNivel + 1).setValue(u.nivel);
+        if (idxSec !== -1 && secFinal) sheet.getRange(rowIndex, idxSec + 1).setValue(secFinal);
+        if (idxDepto !== -1 && u.departamento !== undefined) sheet.getRange(rowIndex, idxDepto + 1).setValue(u.departamento);
+        if (idxCargo !== -1 && cargoPayload !== undefined) sheet.getRange(rowIndex, idxCargo + 1).setValue(cargoPayload);
+        if (idxFuncao !== -1 && funcaoPayload !== undefined) sheet.getRange(rowIndex, idxFuncao + 1).setValue(funcaoPayload);
+        const ativoParsed = u.ativo === undefined
+          ? undefined
+          : (u.ativo === true || String(u.ativo).trim().toLowerCase() === 'true');
+        if (idxAtivo !== -1 && ativoParsed !== undefined) sheet.getRange(rowIndex, idxAtivo + 1).setValue(ativoParsed);
+        if (idxAcess !== -1 && (u.acessibilidadeDocs !== undefined || u.filtroAcessibilidade)) {
+          sheet.getRange(rowIndex, idxAcess + 1).setNumberFormat('@').setValue(acessPayload);
+        }
+        if (idxDeleg !== -1 && temDelegPayload) {
+          sheet.getRange(rowIndex, idxDeleg + 1).setNumberFormat('@').setValue(delegPayload);
+        }
+
+        const novaSenha = u.novaSenha || u.senha;
+        if (idxSenha !== -1 && novaSenha && String(novaSenha).trim()) {
+          sheet.getRange(rowIndex, idxSenha + 1).setNumberFormat('@').setValue(hashSenha(String(novaSenha).trim()));
+        }
+
+        registrarLog(adminLogado, 'EDITAR_SERVIDOR', matInput, 'Atualização cadastral do servidor ' + (u.nome || matInput));
+        return createJsonResponse({ success: true, message: 'Servidor atualizado com sucesso na aba Usuarios.' });
+      } else {
+        // Cadastro de Novo Servidor
+        const novoID = 'USR-' + ('000' + data.length).slice(-3);
+        const senhaDef = u.senha && String(u.senha).trim() ? hashSenha(String(u.senha).trim()) : hashSenha('123456');
+        const ativoNovo = u.ativo === undefined
+          ? true
+          : (u.ativo === true || String(u.ativo).trim().toLowerCase() === 'true');
+
+        const novaLinha = headers.map(function(h) {
+          const nh = norm(h);
+          if (nh === 'id' || nh.indexOf('id') === 0) return novoID;
+          if (nh.indexOf('nome') !== -1) return u.nome;
+          if (nh.indexOf('matricula') !== -1 || nh === 'mat') return matInput;
+          if (nh.indexOf('senha') !== -1 || nh.indexOf('password') !== -1) return senhaDef;
+          if (nh.indexOf('nivel') !== -1) return u.nivel || 'PADRAO';
+          if (nh.indexOf('secretaria') !== -1 || nh.indexOf('lotacao') !== -1) return secFinal;
+          if (nh.indexOf('departamento') !== -1 || nh.indexOf('depto') !== -1) return u.departamento || 'Gabinete';
+          if (nh.indexOf('funcaogratificada') !== -1 || nh.indexOf('cargocomissao') !== -1 || nh === 'fg') return funcaoPayload || '';
+          if (nh === 'cargo' || nh === 'cargoefetivo') return cargoPayload || '';
+          if (nh.indexOf('ativo') !== -1) return ativoNovo;
+          if (nh.indexOf('acessibilidade') !== -1 || nh.indexOf('filtrodocs') !== -1) return acessPayload;
+          if (nh.indexOf('delegacoes') !== -1 || nh.indexOf('assessorias') !== -1) return delegPayload;
+          return '';
+        });
+
+        sheet.appendRow(novaLinha);
+        sheet.getRange(sheet.getLastRow(), idxMat + 1).setNumberFormat('@').setValue(matInput);
+
+        registrarLog(adminLogado, 'CRIAR_SERVIDOR', matInput, 'Cadastro do servidor ' + (u.nome || matInput) + (ativoNovo ? ' (Ativo)' : ' (Pendente de Autorização)'));
+        return createJsonResponse({
+          success: true,
+          message: ativoNovo ? 'Novo servidor cadastrado com sucesso!' : 'Solicitação de cadastro registrada! Aguardando autorização do Administrador.',
+          novoID: novoID
+        });
+      }
+    }
+
+    // 4B. AÇÃO: CRIAR_PEDIDO_ACESSO (Solicitações de Novo Cadastro e Redefinição de Senha)
+    if (action === 'CRIAR_PEDIDO_ACESSO') {
+      const p = req.pedido || req;
+      const matPed = String(p.matricula || '').trim();
+      if (!matPed) throw new Error('Matrícula obrigatória para registrar solicitação.');
+
+      let sheetPed = ss.getSheetByName('PedidosAcesso');
+      if (!sheetPed) {
+        sheetPed = ss.insertSheet('PedidosAcesso');
+        sheetPed.appendRow(['ID', 'DataHora', 'Matricula', 'Nome', 'Cargo', 'Secretaria', 'Departamento', 'Contato', 'Tipo', 'Status', 'ResolvidoEm', 'ResolvidoPor', 'SenhaProvisoria']);
+        sheetPed.getRange('A1:M1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+      }
+
+      const idPed = String(p.id || ('ped-' + Date.now()));
+      const dataHoraPed = String(p.dataHora || Utilities.formatDate(new Date(), 'America/Sao_Paulo', 'dd/MM/yyyy HH:mm'));
+      sheetPed.appendRow([
+        idPed,
+        dataHoraPed,
+        matPed,
+        String(p.nome || ''),
+        String(p.cargo || 'Servidor Municipal'),
+        String(p.secretaria || ''),
+        String(p.departamento || ''),
+        String(p.contato || ''),
+        String(p.tipo || 'REDEFINICAO').toUpperCase(),
+        'PENDENTE',
+        '',
+        '',
+        ''
+      ]);
+      sheetPed.getRange(sheetPed.getLastRow(), 3).setNumberFormat('@').setValue(matPed);
+
+      registrarLog(p.nome || ('Matrícula ' + matPed), 'SOLICITACAO_ACESSO', matPed, 'Nova solicitação (' + (p.tipo || 'REDEFINICAO') + ') aguardando autorização do Administrador.');
+      return createJsonResponse({ success: true, id: idPed, message: 'Solicitação registrada na planilha para autorização do Administrador.' });
+    }
+
+    // 4C. AÇÃO: ATUALIZAR_PEDIDO_ACESSO (Aprovação ou Recusa pelo Administrador)
+    if (action === 'ATUALIZAR_PEDIDO_ACESSO') {
+      const sheetPed = ss.getSheetByName('PedidosAcesso');
+      if (!sheetPed) {
+        return createJsonResponse({ success: true, message: 'Aba PedidosAcesso ainda não criada.' });
+      }
+      const dataPed = sheetPed.getDataRange().getValues();
+      const idTarget = String(req.id || '').trim();
+      const matTarget = String(req.matricula || '').trim();
+      const novoStatus = String(req.status || 'ATENDIDO').toUpperCase();
+
+      for (let i = 1; i < dataPed.length; i++) {
+        const rowId = String(dataPed[i][0] || '').trim();
+        let rowMat = String(dataPed[i][2] || '').trim();
+        if (rowMat.endsWith('.0')) rowMat = rowMat.slice(0, -2);
+        const rowStatus = String(dataPed[i][9] || '').trim().toUpperCase();
+
+        if ((idTarget && rowId === idTarget) || (!idTarget && matTarget && norm(rowMat) === norm(matTarget) && rowStatus === 'PENDENTE')) {
+          sheetPed.getRange(i + 1, 10).setValue(novoStatus);
+          if (req.resolvidoEm) sheetPed.getRange(i + 1, 11).setValue(String(req.resolvidoEm));
+          if (req.resolvidoPor) sheetPed.getRange(i + 1, 12).setValue(String(req.resolvidoPor));
+          if (req.senhaProvisoria !== undefined) sheetPed.getRange(i + 1, 13).setNumberFormat('@').setValue(String(req.senhaProvisoria));
+          break;
+        }
+      }
+      return createJsonResponse({ success: true, message: 'Status da solicitação atualizado para ' + novoStatus + '.' });
+    }
+
+    // 5. AÇÃO: ALTERAR_STATUS_USUARIO
+    if (action === 'ALTERAR_STATUS_USUARIO') {
+      const sheet = ss.getSheetByName('Usuarios');
+      if (!sheet) throw new Error("Aba 'Usuarios' não configurada.");
+
+      const data = sheet.getDataRange().getValues();
+      const idxMat = findColumnIndex(data[0], ['matricula', 'mat']);
+      const idxAtivo = findColumnIndex(data[0], ['ativo', 'status', 'liberado']);
+      if (idxMat === -1 || idxAtivo === -1) throw new Error("Colunas obrigatórias não encontradas.");
+
+      const matInput = String(req.matricula || '').trim();
+      let rowIndex = -1;
+      for (let i = 1; i < data.length; i++) {
+        let cellMat = String(data[i][idxMat] == null ? '' : data[i][idxMat]).trim();
+        if (cellMat.endsWith('.0')) cellMat = cellMat.slice(0, -2);
+        if (norm(cellMat) === norm(matInput)) {
+          rowIndex = i + 1;
+          break;
+        }
+      }
+
+      if (rowIndex === -1) throw new Error("Servidor não localizado na aba Usuarios.");
+      const novoStatus = req.ativo === true || req.ativo === 'true';
+      sheet.getRange(rowIndex, idxAtivo + 1).setValue(novoStatus);
+      registrarLog(req.usuarioAdmin || 'Administrador', 'ALTERAR_STATUS', matInput, (novoStatus ? 'Ativação' : 'Desativação') + ' do servidor matrícula ' + matInput);
+      return createJsonResponse({ success: true, message: 'Status do servidor alterado para ' + (novoStatus ? 'ATIVO' : 'INATIVO') + '.' });
+    }
+
+    // 5B. AÇÃO: EXCLUIR_USUARIO (Recusar cadastro pendente / Remover servidor inativo — Exclusivo ADMIN)
+    if (action === 'EXCLUIR_USUARIO') {
+      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
+      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
+        throw new Error('Acesso negado: apenas Administradores podem recusar ou excluir cadastros de servidores.');
+      }
+
+      const matInput = String(req.matricula || '').trim();
+      if (!matInput) throw new Error('Informe a matrícula do servidor para recusa/exclusão.');
+      if (norm(matInput) === '1001') {
+        throw new Error('O administrador mestre (matrícula 1001) é protegido e não pode ser removido.');
+      }
+
+      const sheet = ss.getSheetByName('Usuarios');
+      if (!sheet) throw new Error("Aba 'Usuarios' não configurada.");
+
+      const motivo = String(req.motivo || 'Cadastro recusado pelo administrador').trim();
+      const autor = req.usuarioAdmin || (sessaoAdmin ? sessaoAdmin.nome : 'Administrador');
+
+      const lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+      try {
+        const data = sheet.getDataRange().getValues();
+        const idxMat = findColumnIndex(data[0], ['matricula', 'mat']);
+        const idxNome = findColumnIndex(data[0], ['nome', 'servidor', 'usuario']);
+        if (idxMat === -1) throw new Error("Coluna 'Matricula' não encontrada na aba Usuarios.");
+
+        let rowIndex = -1;
+        let nomeRemovido = '';
+        for (let i = data.length - 1; i >= 1; i--) {
+          let cellMat = String(data[i][idxMat] == null ? '' : data[i][idxMat]).trim();
+          if (cellMat.endsWith('.0')) cellMat = cellMat.slice(0, -2);
+          if (norm(cellMat) === norm(matInput)) {
+            rowIndex = i + 1;
+            if (idxNome !== -1) nomeRemovido = String(data[i][idxNome] || '').trim();
+            sheet.deleteRow(rowIndex);
+            break;
+          }
+        }
+
+        // Também marca eventual pedido pendente dessa matrícula como CANCELADO na aba PedidosAcesso
+        const sheetPed = ss.getSheetByName('PedidosAcesso');
+        if (sheetPed) {
+          const dataPed = sheetPed.getDataRange().getValues();
+          const dataHoraAtual = Utilities.formatDate(new Date(), TZ, 'dd/MM/yyyy HH:mm');
+          for (let j = 1; j < dataPed.length; j++) {
+            let rowMatPed = String(dataPed[j][2] || '').trim();
+            if (rowMatPed.endsWith('.0')) rowMatPed = rowMatPed.slice(0, -2);
+            const rowStatusPed = String(dataPed[j][9] || '').trim().toUpperCase();
+            if (norm(rowMatPed) === norm(matInput) && rowStatusPed === 'PENDENTE') {
+              sheetPed.getRange(j + 1, 10).setValue('CANCELADO');
+              sheetPed.getRange(j + 1, 11).setValue(dataHoraAtual);
+              sheetPed.getRange(j + 1, 12).setValue(autor);
+            }
+          }
+        }
+
+        registrarLog(
+          autor,
+          'RECUSAR_SERVIDOR',
+          matInput,
+          'Cadastro ' + (nomeRemovido ? 'de ' + nomeRemovido + ' ' : '') + '(Matrícula ' + matInput + ') recusado/removido. Motivo: ' + motivo
+        );
+
+        return createJsonResponse({
+          success: true,
+          removido: rowIndex !== -1,
+          message: rowIndex !== -1
+            ? 'Cadastro do servidor matrícula ' + matInput + ' recusado e removido da planilha.'
+            : 'Matrícula ' + matInput + ' já não constava na aba Usuarios.'
+        });
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
+    // 6. AÇÃO: SALVAR_MODELO
+    if (action === 'SALVAR_MODELO') {
+      const sheet = ss.getSheetByName('Modelos');
+      if (!sheet) throw new Error("Aba 'Modelos' não encontrada.");
+
+      const data = sheet.getDataRange().getValues();
+      const headers = data[0].map(function(h) { return String(h).trim(); });
+      const payload = req.documento || {};
+      const usuarioLogado = req.usuarioLogado || 'Sistema';
+
+      let rowIndex = -1;
+      if (payload.ID) {
+        const idCol = headers.indexOf('ID');
+        for (let i = 1; i < data.length; i++) {
+          if (String(data[i][idCol]).trim() === String(payload.ID).trim()) {
+            rowIndex = i + 1;
+            break;
+          }
+        }
+      }
+
+      if (rowIndex !== -1) {
+        headers.forEach(function(h, colIndex) {
+          if (payload[h] !== undefined && h !== 'ID') {
+            sheet.getRange(rowIndex, colIndex + 1).setValue(payload[h]);
+          }
+        });
+        registrarLog(usuarioLogado, 'EDITAR_MODELO', payload.ID, 'Edição de ' + payload.TipoDocumento + ': ' + payload.Titulo);
+        return createJsonResponse({ success: true, message: 'Modelo atualizado com sucesso.' });
+      } else {
+        let maiorId = 0;
+        const idCol = headers.indexOf('ID') !== -1 ? headers.indexOf('ID') : 0;
+        for (let i = 1; i < data.length; i++) {
+          const match = String(data[i][idCol] || '').match(/MOD-(\d+)/i);
+          if (match) {
+            const val = parseInt(match[1], 10);
+            if (val > maiorId) maiorId = val;
+          }
+        }
+
+        const novoID = 'MOD-' + ('000' + (maiorId + 1)).slice(-3);
+        payload.ID = novoID;
+        payload.Ativo = true;
+        payload.UsoFrequente = 0;
+        payload.Versao = '1.0';
+
+        const newRow = headers.map(function(h) { return payload[h] !== undefined ? payload[h] : ''; });
+        sheet.appendRow(newRow);
+
+        registrarLog(usuarioLogado, 'CRIAR_MODELO', novoID, 'Criação de ' + payload.TipoDocumento + ': ' + payload.Titulo);
+        return createJsonResponse({ success: true, message: 'Novo modelo cadastrado com sucesso.', novoID: novoID, idGerado: novoID });
+      }
+    }
+
+    // 7. AÇÃO: GERAR_NUMERO (8 Colunas Oficiais)
+    if (action === 'GERAR_NUMERO') {
+      let sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
+      if (!sheetNum) {
+        sheetNum = ss.insertSheet('Numeração');
+        sheetNum.appendRow(['DataHora', 'TipoDocumento', 'Numero', 'Assunto', 'Servidor', 'Destinatario', 'Secretaria', 'Departamento']);
+        sheetNum.getRange('A1:H1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+      }
+
+      const sessaoEmissor = req.token ? validarSessao(req.token) : null;
+
+      const rawTipo = req.tipoDocumento ? String(req.tipoDocumento).trim() : 'MEMORANDO';
+      const tipoDoc = rawTipo.toUpperCase();
+      const tipoNormalizado = normTipo(rawTipo);
+
+      let reqSecretaria = req.secretaria ? String(req.secretaria).trim() : 'Secretaria Municipal de Administração (SMA)';
+      let reqDepartamento = req.departamento ? String(req.departamento).trim() : 'Departamento de Recursos Humanos (DRH)';
+      const reqServidor = req.servidor || req.usuarioLogado ? String(req.servidor || req.usuarioLogado).trim() : 'Servidor Municipal';
+
+      if (sessaoEmissor && normTipo(sessaoEmissor.nivel) !== 'ADMIN') {
+        if (!usuarioAutorizadoParaSecretaria(sessaoEmissor, reqSecretaria)) {
+          throw new Error('Acesso negado: sua matrícula (' + sessaoEmissor.matricula + ') não possui autorização para emitir documentos pela pasta "' + reqSecretaria + '".');
+        }
+        if (usuarioRestritoADepartamento(sessaoEmissor)) {
+          reqDepartamento = String(sessaoEmissor.departamento).trim();
+        }
+      }
+
+      const reqSigla = extrairSiglaSecretaria(reqSecretaria);
+      const tiposGlobaisAtivos = getConfigNumeracaoGlobal();
+      const usarSequenciaGlobal =
+        req.sequenciaGlobal === true ||
+        req.sequenciaGlobal === 'true' ||
+        tiposGlobaisAtivos.indexOf(tipoNormalizado) !== -1;
+      const incluirSigla = !usarSequenciaGlobal && (req.incluirSigla === true || req.incluirSigla === 'true');
+
+      const isTargetSEAD = reqSigla === 'SMA';
+
+      const anoCorrente = Utilities.formatDate(new Date(), TZ, 'yyyy');
+      const numRows = sheetNum.getLastRow();
+      const numCols = Math.max(sheetNum.getLastColumn(), 8);
+      let headers = sheetNum.getRange(1, 1, 1, numCols).getValues()[0].map(function(h) { return String(h).trim(); });
+
+      const idxDataHora = findColumnIndex(headers, ['datahora', 'data_hora', 'data', 'hora']);
+      const idxTipo = findColumnIndex(headers, ['tipodocumento', 'tipo_documento', 'tipo', 'documento']);
+      const idxNumero = findColumnIndex(headers, ['numero', 'num', 'numeracao']);
+      const idxAssunto = findColumnIndex(headers, ['assunto', 'ementa', 'titulo']);
+      const idxServidor = findColumnIndex(headers, ['servidor', 'usuario', 'autor', 'responsavel']);
+      const idxDestinatario = findColumnIndex(headers, ['destinatario', 'destino', 'orgao', 'para']);
+      let idxSecretaria = findColumnIndex(headers, ['secretaria', 'secretariaorigem', 'lotacao', 'orgao']);
+      let idxDepartamento = findColumnIndex(headers, ['departamento', 'depto', 'divisao', 'setorinterno', 'setor']);
+
+      // Auto-criação / Garantia de colunas G e H
+      if (idxSecretaria === -1) {
+        const colNovaSec = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, colNovaSec).setValue('Secretaria').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxSecretaria = colNovaSec - 1;
+      }
+      if (idxDepartamento === -1) {
+        const colNovaDep = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, colNovaDep).setValue('Departamento').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxDepartamento = colNovaDep - 1;
+      }
+
+      headers = sheetNum.getRange(1, 1, 1, sheetNum.getLastColumn()).getValues()[0].map(function(h) { return String(h).trim(); });
+
+      const colTipo = idxTipo !== -1 ? idxTipo + 1 : 2;
+      const colNum = idxNumero !== -1 ? idxNumero + 1 : 3;
+      const colSec = idxSecretaria + 1;
+
+      let maiorSequencial = 0;
+      if (numRows > 1) {
+        const tiposRange = sheetNum.getRange(2, colTipo, numRows - 1, 1).getValues();
+        const numerosRange = sheetNum.getRange(2, colNum, numRows - 1, 1).getValues();
+        let secsRange = null;
+        if (sheetNum.getLastColumn() >= colSec) {
+          secsRange = sheetNum.getRange(2, colSec, numRows - 1, 1).getValues();
+        }
+
+        for (let i = 0; i < tiposRange.length; i++) {
+          const tRow = tiposRange[i][0];
+          const nRow = numerosRange[i][0];
+          const sRow = secsRange ? String(secsRange[i][0] || '').trim() : '';
+          if (!tRow || !nRow) continue;
+
+          if (!usarSequenciaGlobal) {
+            const rowIsSEAD = !sRow || mesmaSecretaria(sRow, 'SMA');
+            const matchSec = isTargetSEAD ? rowIsSEAD : mesmaSecretaria(sRow, reqSecretaria);
+            if (!matchSec) continue;
+          }
+
+          if (normTipo(tRow) === tipoNormalizado) {
+            let seq = 0;
+            let anoDoc = anoCorrente;
+
+            if (nRow instanceof Date) {
+              seq = nRow.getDate() === 1 ? nRow.getMonth() + 1 : nRow.getDate();
+              anoDoc = String(nRow.getFullYear());
+            } else {
+              const strNum = String(nRow).trim();
+              const match = strNum.match(/^(\d+)[\/-](\d{4})/);
+              if (match && match[1]) {
+                seq = parseInt(match[1], 10);
+                anoDoc = match[2];
+              } else {
+                const matchSimples = strNum.match(/^(\d+)/);
+                if (matchSimples) seq = parseInt(matchSimples[1], 10);
+              }
+            }
+
+            if (anoDoc === anoCorrente && seq > maiorSequencial) {
+              maiorSequencial = seq;
+            }
+          }
+        }
+      }
+
+      const proximoSequencial = maiorSequencial + 1;
+      const numeroFormatado = pad3(proximoSequencial);
+      const novoNumero = incluirSigla
+        ? numeroFormatado + '/' + anoCorrente + ' - ' + reqSigla
+        : numeroFormatado + '/' + anoCorrente;
+
+      const dataHoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+      const assuntoFinal = req.assunto ? String(req.assunto).trim() : 'Sem assunto informado';
+      const destinatarioFinal = req.destinatario ? String(req.destinatario).trim() : 'Administração Geral';
+
+      let idxProcessoSei = findColumnIndex(headers, ['processosei', 'processo_sei', 'sei']);
+      let idxConteudo = findColumnIndex(headers, ['conteudo', 'texto', 'corpo']);
+      let idxUltimaEdicao = findColumnIndex(headers, ['ultimaedicao', 'ultima_edicao', 'editadoem']);
+      let idxTotalEdicoes = findColumnIndex(headers, ['totaledicoes', 'total_edicoes', 'edicoes']);
+      let idxMetadados = findColumnIndex(headers, ['metadadosjson', 'metadados', 'metadata']);
+
+      const processoSeiFinal = req.processoSei ? String(req.processoSei).trim().toUpperCase() : '';
+      const conteudoFinal = req.conteudo ? String(req.conteudo).slice(0, 45000) : '';
+      const metadadosFinal = req.metadadosJson
+        ? (typeof req.metadadosJson === 'string' ? req.metadadosJson : JSON.stringify(req.metadadosJson)).slice(0, 25000)
+        : '';
+
+      if ((processoSeiFinal || conteudoFinal || metadadosFinal) && idxProcessoSei === -1) {
+        const colNovaSei = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, colNovaSei).setValue('ProcessoSEI').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxProcessoSei = colNovaSei - 1;
+      }
+      if ((conteudoFinal || metadadosFinal) && idxConteudo === -1) {
+        const colNovoCont = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, colNovoCont).setValue('Conteudo').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxConteudo = colNovoCont - 1;
+      }
+      if (metadadosFinal && idxMetadados === -1) {
+        const colNovoMeta = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, colNovoMeta).setValue('MetadadosJSON').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxMetadados = colNovoMeta - 1;
+      }
+      headers = sheetNum.getRange(1, 1, 1, sheetNum.getLastColumn()).getValues()[0].map(function(h) { return String(h).trim(); });
+
+      const totalColunas = Math.max(headers.length, 8);
+      const rowToAppend = new Array(totalColunas).fill('');
+
+      rowToAppend[idxDataHora !== -1 ? idxDataHora : 0] = dataHoraIso;
+      rowToAppend[idxTipo !== -1 ? idxTipo : 1] = tipoDoc;
+      rowToAppend[idxNumero !== -1 ? idxNumero : 2] = novoNumero;
+      rowToAppend[idxAssunto !== -1 ? idxAssunto : 3] = assuntoFinal;
+      rowToAppend[idxServidor !== -1 ? idxServidor : 4] = reqServidor;
+      rowToAppend[idxDestinatario !== -1 ? idxDestinatario : 5] = destinatarioFinal;
+      rowToAppend[idxSecretaria !== -1 ? idxSecretaria : 6] = reqSecretaria;
+      rowToAppend[idxDepartamento !== -1 ? idxDepartamento : 7] = reqDepartamento;
+      if (idxProcessoSei !== -1 && processoSeiFinal) rowToAppend[idxProcessoSei] = processoSeiFinal;
+      if (idxConteudo !== -1 && conteudoFinal) rowToAppend[idxConteudo] = conteudoFinal;
+      if (idxUltimaEdicao !== -1) rowToAppend[idxUltimaEdicao] = '';
+      if (idxTotalEdicoes !== -1) rowToAppend[idxTotalEdicoes] = 0;
+      if (idxMetadados !== -1 && metadadosFinal) rowToAppend[idxMetadados] = metadadosFinal;
+
+      sheetNum.appendRow(rowToAppend);
+
+      const ultimaLinha = sheetNum.getLastRow();
+      sheetNum.getRange(ultimaLinha, (idxNumero !== -1 ? idxNumero + 1 : 3)).setNumberFormat('@').setValue(novoNumero);
+
+      const detalhesLog = 'Emitiu ' + tipoDoc + ' nº ' + novoNumero + (usarSequenciaGlobal ? ' [Global Municipal]' : '') + ' | Pasta: ' + reqSecretaria + ' (' + reqDepartamento + ') | Dest: ' + destinatarioFinal + ' | Assunto: ' + assuntoFinal;
+      registrarLog(reqServidor, 'GERAR_NUMERO', novoNumero, detalhesLog);
+
+      return createJsonResponse({
+        success: true,
+        numeroGerado: novoNumero,
+        sequencial: proximoSequencial,
+        ano: anoCorrente,
+        tipoDocumento: tipoDoc,
+        assunto: assuntoFinal,
+        destinatario: destinatarioFinal,
+        secretaria: reqSecretaria,
+        departamento: reqDepartamento,
+        servidor: reqServidor,
+        dataHora: dataHoraIso,
+        incluirSigla: incluirSigla,
+        sequenciaGlobal: usarSequenciaGlobal,
+        processoSei: processoSeiFinal,
+        conteudo: conteudoFinal,
+        metadadosJson: metadadosFinal
+      });
+    }
+
+    // 7A. AÇÃO: CATALOGAR_DOCUMENTO (Catalogação em Nuvem de Documentos Importados/OCR mantendo Numeração Original)
+    if (action === 'CATALOGAR_DOCUMENTO') {
+      const sessaoCat = req.token ? validarSessao(req.token) : null;
+      if (!sessaoCat) {
+        throw new Error('Sessão inválida ou expirada. Faça login novamente para catalogar documentos no Livro de Numeração.');
+      }
+
+      let sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
+      if (!sheetNum) {
+        sheetNum = ss.insertSheet('Numeração');
+        sheetNum.appendRow(['DataHora', 'TipoDocumento', 'Numero', 'Assunto', 'Servidor', 'Destinatario', 'Secretaria', 'Departamento', 'ProcessoSEI', 'Conteudo', 'UltimaEdicao', 'TotalEdicoes', 'MetadadosJSON']);
+        sheetNum.getRange('A1:M1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+      }
+
+      const numeroOriginal = String(req.numeroOriginal || req.numero || '').trim().slice(0, 80);
+      if (!numeroOriginal) {
+        throw new Error('Número original do documento é obrigatório para catalogação direta.');
+      }
+
+      const rawTipo = req.tipoDocumento ? String(req.tipoDocumento).trim() : 'DOCUMENTO';
+      const tipoDoc = rawTipo.toUpperCase();
+      const tipoNormalizado = normTipo(rawTipo);
+
+      let reqSecretaria = req.secretaria ? String(req.secretaria).trim() : (sessaoCat.secretaria || 'Secretaria Municipal de Administração (SMA)');
+      let reqDepartamento = req.departamento ? String(req.departamento).trim() : (sessaoCat.departamento || 'Geral');
+      const reqServidor = req.servidor || req.usuarioLogado
+        ? String(req.servidor || req.usuarioLogado).trim()
+        : (sessaoCat.nome + ' (' + sessaoCat.matricula + ')');
+
+      if (normTipo(sessaoCat.nivel) !== 'ADMIN') {
+        if (!usuarioAutorizadoParaSecretaria(sessaoCat, reqSecretaria)) {
+          throw new Error('Acesso negado: sua matrícula (' + sessaoCat.matricula + ') não possui autorização para catalogar documentos na pasta "' + reqSecretaria + '".');
+        }
+        if (usuarioRestritoADepartamento(sessaoCat)) {
+          reqDepartamento = String(sessaoCat.departamento).trim();
+        }
+      }
+
+      const numCols = Math.max(sheetNum.getLastColumn(), 8);
+      let headers = sheetNum.getRange(1, 1, 1, numCols).getValues()[0].map(function(h) { return String(h).trim(); });
+
+      const idxDataHora = findColumnIndex(headers, ['datahora', 'data_hora', 'data', 'hora']);
+      const idxTipo = findColumnIndex(headers, ['tipodocumento', 'tipo_documento', 'tipo', 'documento']);
+      const idxNumero = findColumnIndex(headers, ['numero', 'num', 'numeracao']);
+      const idxAssunto = findColumnIndex(headers, ['assunto', 'ementa', 'titulo']);
+      const idxServidor = findColumnIndex(headers, ['servidor', 'usuario', 'autor', 'responsavel']);
+      const idxDestinatario = findColumnIndex(headers, ['destinatario', 'destino', 'orgao', 'para']);
+      let idxSecretaria = findColumnIndex(headers, ['secretaria', 'secretariaorigem', 'lotacao', 'orgao']);
+      let idxDepartamento = findColumnIndex(headers, ['departamento', 'depto', 'divisao', 'setorinterno', 'setor']);
+      let idxProcessoSei = findColumnIndex(headers, ['processosei', 'processo_sei', 'sei']);
+      let idxConteudo = findColumnIndex(headers, ['conteudo', 'texto', 'corpo']);
+      let idxUltimaEdicao = findColumnIndex(headers, ['ultimaedicao', 'ultima_edicao', 'editadoem']);
+      let idxTotalEdicoes = findColumnIndex(headers, ['totaledicoes', 'total_edicoes', 'edicoes']);
+      let idxMetadados = findColumnIndex(headers, ['metadadosjson', 'metadados', 'metadata']);
+
+      if (idxSecretaria === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('Secretaria').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxSecretaria = c - 1;
+      }
+      if (idxDepartamento === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('Departamento').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxDepartamento = c - 1;
+      }
+      if (idxProcessoSei === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('ProcessoSEI').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxProcessoSei = c - 1;
+      }
+      if (idxConteudo === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('Conteudo').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxConteudo = c - 1;
+      }
+      if (idxUltimaEdicao === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('UltimaEdicao').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxUltimaEdicao = c - 1;
+      }
+      if (idxTotalEdicoes === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('TotalEdicoes').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxTotalEdicoes = c - 1;
+      }
+      if (idxMetadados === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('MetadadosJSON').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxMetadados = c - 1;
+      }
+
+      headers = sheetNum.getRange(1, 1, 1, sheetNum.getLastColumn()).getValues()[0].map(function(h) { return String(h).trim(); });
+
+      const dataHoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+      const assuntoFinal = req.assunto ? String(req.assunto).trim().slice(0, 500) : 'Documento catalogado via importação';
+      const destinatarioFinal = req.destinatario ? String(req.destinatario).trim().slice(0, 300) : 'Administração Geral';
+      const processoSeiFinal = req.processoSei ? String(req.processoSei).trim().toUpperCase() : '';
+      const conteudoFinal = req.conteudo ? String(req.conteudo).slice(0, 45000) : '';
+      const metadadosFinal = req.metadadosJson
+        ? (typeof req.metadadosJson === 'string' ? req.metadadosJson : JSON.stringify(req.metadadosJson)).slice(0, 25000)
+        : '';
+
+      const colTipo = idxTipo !== -1 ? idxTipo : 1;
+      const colNum = idxNumero !== -1 ? idxNumero : 2;
+      const colSec = idxSecretaria;
+      const allData = sheetNum.getDataRange().getValues();
+      let existingRowIdx = -1;
+      const numAlvoNorm = numeroOriginal.toLowerCase().replace(/\s+/g, ' ').trim();
+
+      for (let r = allData.length - 1; r >= 1; r--) {
+        const rowNum = textoNumero(allData[r][colNum]).toLowerCase().replace(/\s+/g, ' ').trim();
+        const rowTipo = normTipo(allData[r][colTipo] || '');
+        const rowSec = String(allData[r][colSec] || '').trim();
+        if (rowNum === numAlvoNorm && rowTipo === tipoNormalizado && (!rowSec || mesmaSecretaria(rowSec, reqSecretaria))) {
+          existingRowIdx = r;
+          break;
+        }
+      }
+
+      if (existingRowIdx !== -1) {
+        const conteudoExistente = idxConteudo !== -1 ? String(allData[existingRowIdx][idxConteudo] || '').trim() : '';
+        if (conteudoExistente && !req.sobrescreverSeExistir) {
+          throw new Error('Já existe um registro catalogado para ' + tipoDoc + ' nº ' + numeroOriginal + ' nesta Secretaria com conteúdo salvo.');
+        }
+        // Enriquece registro legado (que existia sem corpo integral) com conteúdo e metadados completos
+        if (conteudoFinal) sheetNum.getRange(existingRowIdx + 1, idxConteudo + 1).setValue(conteudoFinal);
+        if (processoSeiFinal && !String(allData[existingRowIdx][idxProcessoSei] || '').trim()) {
+          sheetNum.getRange(existingRowIdx + 1, idxProcessoSei + 1).setValue(processoSeiFinal);
+        }
+        if (metadadosFinal) sheetNum.getRange(existingRowIdx + 1, idxMetadados + 1).setValue(metadadosFinal);
+        sheetNum.getRange(existingRowIdx + 1, idxUltimaEdicao + 1).setValue(dataHoraIso);
+
+        const detalhesEnriq = 'Enriqueceu registro existente ' + tipoDoc + ' nº ' + numeroOriginal + ' via Importação/OCR | Pasta: ' + reqSecretaria + ' | Conteúdo: ' + conteudoFinal.length + ' chars';
+        registrarLog(reqServidor, 'CATALOGAR_DOCUMENTO', numeroOriginal, detalhesEnriq);
+
+        return createJsonResponse({
+          success: true,
+          atualizadoExistente: true,
+          numeroCatalogado: numeroOriginal,
+          tipoDocumento: tipoDoc,
+          assunto: assuntoFinal,
+          destinatario: destinatarioFinal,
+          secretaria: reqSecretaria,
+          departamento: reqDepartamento,
+          servidor: reqServidor,
+          dataHora: dataHoraIso,
+          processoSei: processoSeiFinal,
+          conteudo: conteudoFinal,
+          metadadosJson: metadadosFinal
+        });
+      }
+
+      const totalColunas = Math.max(headers.length, 13);
+      const rowToAppend = new Array(totalColunas).fill('');
+      rowToAppend[idxDataHora !== -1 ? idxDataHora : 0] = dataHoraIso;
+      rowToAppend[colTipo] = tipoDoc;
+      rowToAppend[colNum] = numeroOriginal;
+      rowToAppend[idxAssunto !== -1 ? idxAssunto : 3] = assuntoFinal;
+      rowToAppend[idxServidor !== -1 ? idxServidor : 4] = reqServidor;
+      rowToAppend[idxDestinatario !== -1 ? idxDestinatario : 5] = destinatarioFinal;
+      rowToAppend[idxSecretaria] = reqSecretaria;
+      rowToAppend[idxDepartamento] = reqDepartamento;
+      if (processoSeiFinal) rowToAppend[idxProcessoSei] = processoSeiFinal;
+      if (conteudoFinal) rowToAppend[idxConteudo] = conteudoFinal;
+      rowToAppend[idxUltimaEdicao] = '';
+      rowToAppend[idxTotalEdicoes] = 0;
+      if (metadadosFinal) rowToAppend[idxMetadados] = metadadosFinal;
+
+      sheetNum.appendRow(rowToAppend);
+      const ultimaLinha = sheetNum.getLastRow();
+      sheetNum.getRange(ultimaLinha, colNum + 1).setNumberFormat('@').setValue(numeroOriginal);
+
+      const detalhesCat = 'Catalogou (Importação/OCR) ' + tipoDoc + ' nº ' + numeroOriginal + ' | Pasta: ' + reqSecretaria + ' (' + reqDepartamento + ') | Dest: ' + destinatarioFinal + ' | Assunto: ' + assuntoFinal;
+      registrarLog(reqServidor, 'CATALOGAR_DOCUMENTO', numeroOriginal, detalhesCat);
+
+      return createJsonResponse({
+        success: true,
+        atualizadoExistente: false,
+        numeroCatalogado: numeroOriginal,
+        tipoDocumento: tipoDoc,
+        assunto: assuntoFinal,
+        destinatario: destinatarioFinal,
+        secretaria: reqSecretaria,
+        departamento: reqDepartamento,
+        servidor: reqServidor,
+        dataHora: dataHoraIso,
+        processoSei: processoSeiFinal,
+        conteudo: conteudoFinal,
+        metadadosJson: metadadosFinal
+      });
+    }
+
+    // 7B. AÇÃO: DEFINIR_MARCO_ZERO (Carga Inicial de Numeração em Implantação — Exclusivo ADMIN)
+    if (action === 'DEFINIR_MARCO_ZERO') {
+      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
+      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
+        throw new Error('Acesso negado: apenas Administradores podem registrar Marco Zero de numeração.');
+      }
+
+      let sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
+      if (!sheetNum) {
+        sheetNum = ss.insertSheet('Numeração');
+        sheetNum.appendRow(['DataHora', 'TipoDocumento', 'Numero', 'Assunto', 'Servidor', 'Destinatario', 'Secretaria', 'Departamento']);
+        sheetNum.getRange('A1:H1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+      }
+
+      const rawTipo = req.tipoDocumento ? String(req.tipoDocumento).trim() : 'OFICIO';
+      const tipoDoc = rawTipo.toUpperCase();
+      const tipoNormalizado = normTipo(rawTipo);
+      const ultimoNum = parseInt(req.ultimoNumero, 10);
+      if (isNaN(ultimoNum) || ultimoNum < 1) {
+        throw new Error('Informe um número inteiro maior ou igual a 1 para o Marco Zero.');
+      }
+
+      const anoRef = (req.ano && /^\d{4}$/.test(String(req.ano).trim()))
+        ? String(req.ano).trim()
+        : Utilities.formatDate(new Date(), TZ, 'yyyy');
+
+      const reqSecretaria = req.secretaria ? String(req.secretaria).trim() : 'Gabinete do Prefeito';
+      const reqDepartamento = req.departamento ? String(req.departamento).trim() : 'Gabinete';
+      const reqServidor = req.servidor || req.usuarioLogado || (sessaoAdmin ? sessaoAdmin.nome : 'Administrador');
+      const reqSigla = extrairSiglaSecretaria(reqSecretaria);
+
+      const tiposGlobaisAtivos = getConfigNumeracaoGlobal();
+      const usarSequenciaGlobal =
+        req.sequenciaGlobal === true ||
+        req.sequenciaGlobal === 'true' ||
+        tiposGlobaisAtivos.indexOf(tipoNormalizado) !== -1;
+      const incluirSigla = !usarSequenciaGlobal && (req.incluirSigla === true || req.incluirSigla === 'true');
+      const isTargetSEAD = reqSigla === 'SMA';
+
+      const numRows = sheetNum.getLastRow();
+      const numCols = Math.max(sheetNum.getLastColumn(), 8);
+      let headers = sheetNum.getRange(1, 1, 1, numCols).getValues()[0].map(function(h) { return String(h).trim(); });
+
+      const idxDataHora = findColumnIndex(headers, ['datahora', 'data_hora', 'data', 'hora']);
+      const idxTipo = findColumnIndex(headers, ['tipodocumento', 'tipo_documento', 'tipo', 'documento']);
+      const idxNumero = findColumnIndex(headers, ['numero', 'num', 'numeracao']);
+      const idxAssunto = findColumnIndex(headers, ['assunto', 'ementa', 'titulo']);
+      const idxServidor = findColumnIndex(headers, ['servidor', 'usuario', 'autor', 'responsavel']);
+      const idxDestinatario = findColumnIndex(headers, ['destinatario', 'destino', 'orgao', 'para']);
+      let idxSecretaria = findColumnIndex(headers, ['secretaria', 'secretariaorigem', 'lotacao', 'orgao']);
+      let idxDepartamento = findColumnIndex(headers, ['departamento', 'depto', 'divisao', 'setorinterno', 'setor']);
+
+      if (idxSecretaria === -1) {
+        const colNovaSec = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, colNovaSec).setValue('Secretaria').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxSecretaria = colNovaSec - 1;
+      }
+      if (idxDepartamento === -1) {
+        const colNovaDep = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, colNovaDep).setValue('Departamento').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxDepartamento = colNovaDep - 1;
+      }
+      headers = sheetNum.getRange(1, 1, 1, sheetNum.getLastColumn()).getValues()[0].map(function(h) { return String(h).trim(); });
+
+      const colTipo = idxTipo !== -1 ? idxTipo + 1 : 2;
+      const colNum = idxNumero !== -1 ? idxNumero + 1 : 3;
+      const colSec = idxSecretaria + 1;
+
+      let maiorSequencial = 0;
+      if (numRows > 1) {
+        const tiposRange = sheetNum.getRange(2, colTipo, numRows - 1, 1).getValues();
+        const numerosRange = sheetNum.getRange(2, colNum, numRows - 1, 1).getValues();
+        const secsRange = sheetNum.getLastColumn() >= colSec
+          ? sheetNum.getRange(2, colSec, numRows - 1, 1).getValues()
+          : null;
+
+        for (let i = 0; i < tiposRange.length; i++) {
+          const tRow = tiposRange[i][0];
+          const nRow = numerosRange[i][0];
+          const sRow = secsRange ? String(secsRange[i][0] || '').trim() : '';
+          if (!tRow || !nRow) continue;
+
+          if (!usarSequenciaGlobal) {
+            const rowIsSEAD = !sRow || mesmaSecretaria(sRow, 'SMA');
+            const matchSec = isTargetSEAD ? rowIsSEAD : mesmaSecretaria(sRow, reqSecretaria);
+            if (!matchSec) continue;
+          }
+
+          if (normTipo(tRow) === tipoNormalizado) {
+            let seq = 0;
+            let anoDoc = anoRef;
+            if (nRow instanceof Date) {
+              seq = nRow.getDate() === 1 ? nRow.getMonth() + 1 : nRow.getDate();
+              anoDoc = String(nRow.getFullYear());
+            } else {
+              const strNum = String(nRow).trim();
+              const match = strNum.match(/^(\d+)[\/-](\d{4})/);
+              if (match && match[1]) {
+                seq = parseInt(match[1], 10);
+                anoDoc = match[2];
+              }
+            }
+            if (anoDoc === anoRef && seq > maiorSequencial) maiorSequencial = seq;
+          }
+        }
+      }
+
+      if (ultimoNum <= maiorSequencial) {
+        throw new Error('O número informado (' + pad3(ultimoNum) + '/' + anoRef + ') não pode ser menor ou igual ao maior número já registrado (' + pad3(maiorSequencial) + '/' + anoRef + ').');
+      }
+
+      const numeroMarcoZero = incluirSigla
+        ? pad3(ultimoNum) + '/' + anoRef + ' - ' + reqSigla
+        : pad3(ultimoNum) + '/' + anoRef;
+      const proximoNumero = incluirSigla
+        ? pad3(ultimoNum + 1) + '/' + anoRef + ' - ' + reqSigla
+        : pad3(ultimoNum + 1) + '/' + anoRef;
+
+      const obs = req.observacao ? String(req.observacao).trim() : 'Último número emitido no livro anterior';
+      const assuntoFinal = '[MARCO ZERO DE IMPLANTAÇÃO] ' + obs;
+      const dataHoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+
+      const totalColunas = Math.max(headers.length, 8);
+      const rowToAppend = new Array(totalColunas).fill('');
+      rowToAppend[idxDataHora !== -1 ? idxDataHora : 0] = dataHoraIso;
+      rowToAppend[idxTipo !== -1 ? idxTipo : 1] = tipoDoc;
+      rowToAppend[idxNumero !== -1 ? idxNumero : 2] = numeroMarcoZero;
+      rowToAppend[idxAssunto !== -1 ? idxAssunto : 3] = assuntoFinal;
+      rowToAppend[idxServidor !== -1 ? idxServidor : 4] = reqServidor;
+      rowToAppend[idxDestinatario !== -1 ? idxDestinatario : 5] = 'Livro Anterior / Carga Inicial';
+      rowToAppend[idxSecretaria !== -1 ? idxSecretaria : 6] = reqSecretaria;
+      rowToAppend[idxDepartamento !== -1 ? idxDepartamento : 7] = reqDepartamento;
+
+      sheetNum.appendRow(rowToAppend);
+      const ultimaLinha = sheetNum.getLastRow();
+      sheetNum.getRange(ultimaLinha, (idxNumero !== -1 ? idxNumero + 1 : 3)).setNumberFormat('@').setValue(numeroMarcoZero);
+
+      registrarLog(
+        reqServidor,
+        'DEFINIR_MARCO_ZERO',
+        numeroMarcoZero,
+        'Marco Zero definido para ' + tipoDoc + ' em ' + reqSecretaria + (usarSequenciaGlobal ? ' [Global Municipal]' : '') + '. Próximo nº oficial: ' + proximoNumero
+      );
+
+      return createJsonResponse({
+        success: true,
+        numeroMarcoZero: numeroMarcoZero,
+        proximoNumero: proximoNumero,
+        tipoDocumento: tipoDoc,
+        secretaria: reqSecretaria,
+        departamento: reqDepartamento,
+        assunto: assuntoFinal,
+        dataHora: dataHoraIso,
+        sequenciaGlobal: usarSequenciaGlobal
+      });
+    }
+
+    // 7C. AÇÃO: SALVAR_CONFIG_NUMERACAO (Regras de Sequência Global Municipal — Exclusivo ADMIN)
+    if (action === 'SALVAR_CONFIG_NUMERACAO') {
+      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
+      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
+        throw new Error('Acesso negado: apenas Administradores podem alterar regras globais de numeração.');
+      }
+
+      const tiposSalvos = salvarConfigNumeracaoGlobal(req.tiposSequenciaGlobal);
+      const autor = req.usuarioLogado || (sessaoAdmin ? sessaoAdmin.nome : 'Administrador');
+      registrarLog(autor, 'CONFIG_NUMERACAO', 'GLOBAL', 'Tipos em sequência global municipal: ' + (tiposSalvos.length ? tiposSalvos.join(', ') : 'Nenhum (todos por Secretaria)'));
+
+      return createJsonResponse({
+        success: true,
+        configNumeracao: {
+          tiposSequenciaGlobal: tiposSalvos
+        }
+      });
+    }
+
+    // 7D. AÇÃO: EXCLUIR_NUMERACAO (Higienização / Exclusão definitiva unitária ou em lote — Exclusivo ADMIN)
+    if (action === 'EXCLUIR_NUMERACAO') {
+      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
+      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
+        throw new Error('Acesso negado: apenas Administradores podem excluir registros da aba Numeração.');
+      }
+
+      const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
+      if (!sheetNum) throw new Error("Aba 'Numeração' não encontrada na planilha.");
+
+      const listaAlvos = Array.isArray(req.registros) && req.registros.length > 0
+        ? req.registros
+        : (req.numero ? [{
+            numero: req.numero,
+            tipoDocumento: req.tipoDocumento || '',
+            secretaria: req.secretaria || '',
+            dataHora: req.dataHora || ''
+          }] : []);
+
+      if (listaAlvos.length === 0) {
+        throw new Error('Informe ao menos um registro de numeração para exclusão.');
+      }
+
+      const motivo = String(req.motivo || 'Higienização administrativa (teste/duplicidade)').trim();
+      const autor = req.usuarioLogado || (sessaoAdmin ? sessaoAdmin.nome : 'Administrador');
+
+      const lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+      try {
+        const data = sheetNum.getDataRange().getValues();
+        const headers = data[0] ? data[0].map(function(h) { return String(h).trim(); }) : [];
+        const idxData = findColumnIndex(headers, ['datahora', 'data']);
+        const idxTipo = findColumnIndex(headers, ['tipodocumento', 'tipodoc', 'tipo']);
+        const idxNum = findColumnIndex(headers, ['numero', 'num', 'nº']);
+        const idxSec = findColumnIndex(headers, ['secretaria', 'orgao', 'pasta']);
+
+        const colData = idxData !== -1 ? idxData : 0;
+        const colTipo = idxTipo !== -1 ? idxTipo : 1;
+        const colNum = idxNum !== -1 ? idxNum : 2;
+        const colSec = idxSec !== -1 ? idxSec : 6;
+
+        let removidos = 0;
+        const numerosRemovidos = [];
+        const alvosPendentes = listaAlvos.slice();
+
+        for (let r = data.length - 1; r >= 1; r--) {
+          if (alvosPendentes.length === 0) break;
+          const rowNum = String(data[r][colNum] || '').trim();
+          const rowTipo = normTipo(data[r][colTipo] || '');
+          const rowSec = canonicalSigla(data[r][colSec] || '');
+          const rowDataRaw = data[r][colData];
+          const rowDataStr = rowDataRaw instanceof Date
+            ? Utilities.formatDate(rowDataRaw, TZ, 'dd/MM/yyyy HH:mm')
+            : String(rowDataRaw || '').trim();
+
+          let matchedIdx = -1;
+          for (let k = 0; k < alvosPendentes.length; k++) {
+            const alvo = alvosPendentes[k];
+            const alvoNum = String(alvo.numero || '').trim();
+            const alvoTipo = normTipo(alvo.tipoDocumento || '');
+            const alvoSec = alvo.secretaria ? canonicalSigla(alvo.secretaria) : '';
+            const alvoData = String(alvo.dataHora || '').trim();
+
+            if (rowNum !== alvoNum) continue;
+            if (alvoTipo && rowTipo && rowTipo !== alvoTipo) continue;
+            if (alvoSec && rowSec && rowSec !== alvoSec) continue;
+            // Se houver múltiplos com mesmo número, prioriza bater dataHora quando informada
+            if (alvoData && rowDataStr && alvoData !== rowDataStr && alvosPendentes.length === 1) {
+              // tolera diferença de formato ISO vs dd/MM/yyyy HH:mm
+            }
+            matchedIdx = k;
+            break;
+          }
+
+          if (matchedIdx !== -1) {
+            sheetNum.deleteRow(r + 1);
+            removidos++;
+            numerosRemovidos.push((rowTipo ? rowTipo + ' ' : '') + rowNum);
+            alvosPendentes.splice(matchedIdx, 1);
+          }
+        }
+
+        registrarLog(
+          autor,
+          'EXCLUIR_NUMERACAO',
+          numerosRemovidos.slice(0, 5).join(', ') + (numerosRemovidos.length > 5 ? ' (+' + (numerosRemovidos.length - 5) + ')' : ''),
+          'Higienização: ' + removidos + ' registro(s) excluído(s). Motivo: ' + motivo
+        );
+
+        return createJsonResponse({
+          success: true,
+          removidos: removidos,
+          numerosRemovidos: numerosRemovidos
+        });
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
+    // 7E. AÇÃO: ANULAR_NUMERACAO (Mantém número reservado no protocolo com marcação [ANULADO] — Exclusivo ADMIN)
+    if (action === 'ANULAR_NUMERACAO') {
+      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
+      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
+        throw new Error('Acesso negado: apenas Administradores podem anular números oficiais.');
+      }
+
+      const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
+      if (!sheetNum) throw new Error("Aba 'Numeração' não encontrada na planilha.");
+
+      const alvoNum = String(req.numero || '').trim();
+      const alvoTipo = normTipo(req.tipoDocumento || '');
+      const alvoSec = req.secretaria ? canonicalSigla(req.secretaria) : '';
+      const motivo = String(req.motivo || 'Cancelado administrativamente').trim();
+      const autor = req.usuarioLogado || (sessaoAdmin ? sessaoAdmin.nome : 'Administrador');
+
+      if (!alvoNum) throw new Error('Número do documento é obrigatório para anulação.');
+
+      const lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+      try {
+        const data = sheetNum.getDataRange().getValues();
+        const headers = data[0] ? data[0].map(function(h) { return String(h).trim(); }) : [];
+        const idxTipo = findColumnIndex(headers, ['tipodocumento', 'tipodoc', 'tipo']);
+        const idxNum = findColumnIndex(headers, ['numero', 'num', 'nº']);
+        const idxAssunto = findColumnIndex(headers, ['assunto', 'objeto', 'descricao']);
+        const idxSec = findColumnIndex(headers, ['secretaria', 'orgao', 'pasta']);
+
+        const colTipo = idxTipo !== -1 ? idxTipo : 1;
+        const colNum = idxNum !== -1 ? idxNum : 2;
+        const colAssunto = idxAssunto !== -1 ? idxAssunto : 3;
+        const colSec = idxSec !== -1 ? idxSec : 6;
+
+        let atualizado = false;
+        let novoAssunto = '';
+        for (let r = data.length - 1; r >= 1; r--) {
+          const rowNum = String(data[r][colNum] || '').trim();
+          const rowTipo = normTipo(data[r][colTipo] || '');
+          const rowSec = canonicalSigla(data[r][colSec] || '');
+
+          if (rowNum !== alvoNum) continue;
+          if (alvoTipo && rowTipo && rowTipo !== alvoTipo) continue;
+          if (alvoSec && rowSec && rowSec !== alvoSec) continue;
+
+          const assuntoAtual = String(data[r][colAssunto] || '').trim();
+          const assuntoSemPrefixo = assuntoAtual.replace(/^[ANULADO[^]]*]s*/i, '');
+          novoAssunto = '[ANULADO - ' + motivo + '] ' + assuntoSemPrefixo;
+          sheetNum.getRange(r + 1, colAssunto + 1).setValue(novoAssunto);
+          atualizado = true;
+          break;
+        }
+
+        if (!atualizado) {
+          throw new Error('Registro não encontrado na aba Numeração para anulação.');
+        }
+
+        registrarLog(
+          autor,
+          'ANULAR_NUMERACAO',
+          (alvoTipo ? alvoTipo + ' ' : '') + alvoNum,
+          'Número anulado (mantido no protocolo). Motivo: ' + motivo
+        );
+
+        return createJsonResponse({
+          success: true,
+          numero: alvoNum,
+          novoAssunto: novoAssunto
+        });
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
+    // 7F. AÇÃO: EDITAR_DOCUMENTO (Permite ao criador editar documento já salvo mantendo a numeração — com Auditoria obrigatória)
+    if (action === 'EDITAR_DOCUMENTO') {
+      const sessaoEd = req.token ? validarSessao(req.token) : null;
+      const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
+      if (!sheetNum) throw new Error("Aba 'Numeração' não encontrada na planilha.");
+
+      const alvoNum = String(req.numero || '').trim();
+      const alvoTipo = normTipo(req.tipoDocumento || '');
+      const alvoSec = req.secretaria ? canonicalSigla(req.secretaria) : '';
+      if (!alvoNum) throw new Error('Número do documento é obrigatório para edição.');
+
+      const autorNome = (sessaoEd && sessaoEd.nome) ? String(sessaoEd.nome).trim() : String(req.usuarioNome || req.usuarioLogado || '').trim();
+      const autorMat = (sessaoEd && sessaoEd.matricula) ? String(sessaoEd.matricula).replace(/\D+/g, '').trim() : String(req.matricula || '').replace(/\D+/g, '').trim();
+      const autorIdent = req.usuarioLogado || (autorMat ? autorNome + ' (' + autorMat + ')' : (autorNome || 'Servidor Municipal'));
+
+      const novoAssunto = String(req.assunto || '').trim() || 'Sem assunto informado';
+      const novoDestinatario = String(req.destinatario || '').trim() || 'Não informado';
+      const novoDepartamento = String(req.departamento || '').trim();
+      const novoProcessoSei = String(req.processoSei || '').trim().toUpperCase();
+      const novoConteudo = req.conteudo !== undefined ? String(req.conteudo).slice(0, 45000) : '';
+      const novoMetadados = req.metadadosJson
+        ? (typeof req.metadadosJson === 'string' ? req.metadadosJson : JSON.stringify(req.metadadosJson)).slice(0, 25000)
+        : '';
+      const motivoEdicao = String(req.motivo || 'Correção / atualização pelo criador').trim().slice(0, 300);
+      const resumoAlteracoes = String(req.resumoAlteracoes || '').trim().slice(0, 500);
+
+      let headers = sheetNum.getRange(1, 1, 1, Math.max(sheetNum.getLastColumn(), 8)).getValues()[0].map(function(h) { return String(h).trim(); });
+      let idxProcessoSei = findColumnIndex(headers, ['processosei', 'processo_sei', 'sei']);
+      let idxConteudo = findColumnIndex(headers, ['conteudo', 'texto', 'corpo']);
+      let idxUltimaEdicao = findColumnIndex(headers, ['ultimaedicao', 'ultima_edicao', 'editadoem']);
+      let idxTotalEdicoes = findColumnIndex(headers, ['totaledicoes', 'total_edicoes', 'edicoes']);
+      let idxMetadados = findColumnIndex(headers, ['metadadosjson', 'metadados', 'metadata']);
+
+      if (idxProcessoSei === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('ProcessoSEI').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxProcessoSei = c - 1;
+      }
+      if (idxConteudo === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('Conteudo').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxConteudo = c - 1;
+      }
+      if (idxUltimaEdicao === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('UltimaEdicao').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxUltimaEdicao = c - 1;
+      }
+      if (idxTotalEdicoes === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('TotalEdicoes').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxTotalEdicoes = c - 1;
+      }
+      if (novoMetadados && idxMetadados === -1) {
+        const c = sheetNum.getLastColumn() + 1;
+        sheetNum.getRange(1, c).setValue('MetadadosJSON').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxMetadados = c - 1;
+      }
+
+      const data = sheetNum.getDataRange().getValues();
+      headers = data[0] ? data[0].map(function(h) { return String(h).trim(); }) : [];
+      const idxTipo = findColumnIndex(headers, ['tipodocumento', 'tipodoc', 'tipo']);
+      const idxNum = findColumnIndex(headers, ['numero', 'num', 'nº']);
+      const idxAssunto = findColumnIndex(headers, ['assunto', 'objeto', 'descricao']);
+      const idxServidor = findColumnIndex(headers, ['servidor', 'usuario', 'autor', 'responsavel']);
+      const idxDestinatario = findColumnIndex(headers, ['destinatario', 'destino', 'orgao', 'para']);
+      const idxSec = findColumnIndex(headers, ['secretaria', 'orgao', 'pasta']);
+      const idxDepto = findColumnIndex(headers, ['departamento', 'depto', 'divisao', 'setorinterno', 'setor']);
+
+      const colTipo = idxTipo !== -1 ? idxTipo : 1;
+      const colNum = idxNum !== -1 ? idxNum : 2;
+      const colAssunto = idxAssunto !== -1 ? idxAssunto : 3;
+      const colServ = idxServidor !== -1 ? idxServidor : 4;
+      const colDest = idxDestinatario !== -1 ? idxDestinatario : 5;
+      const colSec = idxSec !== -1 ? idxSec : 6;
+      const colDepto = idxDepto !== -1 ? idxDepto : 7;
+
+      const normStrEd = function(s) {
+        return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+      };
+
+      let targetRowIdx = -1;
+      for (let r = data.length - 1; r >= 1; r--) {
+        const rowNum = textoNumero(data[r][colNum]);
+        const rowTipo = normTipo(data[r][colTipo] || '');
+        const rowSec = canonicalSigla(data[r][colSec] || '');
+        if (rowNum !== alvoNum) continue;
+        if (alvoTipo && rowTipo && rowTipo !== alvoTipo) continue;
+        if (alvoSec && rowSec && rowSec !== alvoSec) continue;
+        targetRowIdx = r;
+        break;
+      }
+
+      if (targetRowIdx === -1) {
+        throw new Error('Registro não encontrado na aba Numeração para edição.');
+      }
+
+      const assuntoAnterior = String(data[targetRowIdx][colAssunto] || '').trim();
+      if (/^\[ANULADO/i.test(assuntoAnterior) || /^\[MARCO ZERO/i.test(assuntoAnterior)) {
+        throw new Error('Documentos anulados ou marcos zero não podem ser editados.');
+      }
+
+      const autorOriginalRaw = String(data[targetRowIdx][colServ] || '').trim();
+      const matMatchOrig = autorOriginalRaw.match(/\((\d+)\)/);
+      const origMat = matMatchOrig ? matMatchOrig[1] : '';
+      const origNomeSemMat = normStrEd(autorOriginalRaw.replace(/\([^)]*\)/g, ''));
+      const reqNomeSemMat = normStrEd(autorNome.replace(/\([^)]*\)/g, ''));
+
+      let ehSignatario = false;
+      if (idxMetadados !== -1 && data[targetRowIdx][idxMetadados]) {
+        try {
+          const metaPrev = JSON.parse(String(data[targetRowIdx][idxMetadados]));
+          const sigMat = String((metaPrev && metaPrev.assinadoPorMatricula) || '').replace(/\D+/g, '').trim();
+          const sigNome = normStrEd((metaPrev && metaPrev.assinadoPor) || '');
+          ehSignatario = Boolean((autorMat && sigMat && autorMat === sigMat) || (reqNomeSemMat && sigNome && reqNomeSemMat === sigNome));
+        } catch (eMetaEd) {}
+      }
+
+      const ehCriador =
+        (autorMat && origMat && autorMat === origMat) ||
+        (reqNomeSemMat && origNomeSemMat && reqNomeSemMat === origNomeSemMat);
+      const ehAdminEd = Boolean(sessaoEd && normTipo(sessaoEd.nivel) === 'ADMIN');
+
+      if (!ehCriador && !ehSignatario && !ehAdminEd) {
+        throw new Error('Acesso negado: apenas o criador original do documento (' + autorOriginalRaw + '), o signatário ou o Administrador pode editá-lo após o salvamento.');
+      }
+
+      const destAnterior = String(data[targetRowIdx][colDest] || '').trim();
+      const edicoesAnteriores = parseInt(data[targetRowIdx][idxTotalEdicoes], 10) || 0;
+      const novoTotalEdicoes = edicoesAnteriores + 1;
+      const dataEdicaoIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+
+      sheetNum.getRange(targetRowIdx + 1, colAssunto + 1).setValue(novoAssunto);
+      sheetNum.getRange(targetRowIdx + 1, colDest + 1).setValue(novoDestinatario);
+      if (novoDepartamento && colDepto >= 0) {
+        sheetNum.getRange(targetRowIdx + 1, colDepto + 1).setValue(novoDepartamento);
+      }
+      sheetNum.getRange(targetRowIdx + 1, idxProcessoSei + 1).setValue(novoProcessoSei);
+      if (novoConteudo) {
+        sheetNum.getRange(targetRowIdx + 1, idxConteudo + 1).setValue(novoConteudo);
+      }
+      if (novoMetadados && idxMetadados !== -1) {
+        sheetNum.getRange(targetRowIdx + 1, idxMetadados + 1).setValue(novoMetadados);
+      }
+      sheetNum.getRange(targetRowIdx + 1, idxUltimaEdicao + 1).setValue(dataEdicaoIso);
+      sheetNum.getRange(targetRowIdx + 1, idxTotalEdicoes + 1).setValue(novoTotalEdicoes);
+
+      const papelEditor = ehCriador ? 'criador' : (ehSignatario ? 'signatário' : 'administrador');
+      const diffAuto = resumoAlteracoes || (
+        (assuntoAnterior !== novoAssunto ? 'Assunto: "' + assuntoAnterior + '" -> "' + novoAssunto + '"; ' : '') +
+        (destAnterior !== novoDestinatario ? 'Destinatário: "' + destAnterior + '" -> "' + novoDestinatario + '"; ' : '') +
+        (novoConteudo ? 'Conteúdo atualizado (' + novoConteudo.length + ' caracteres)' : 'Metadados atualizados')
+      );
+      const detalhesLog = 'Editou ' + (alvoTipo || 'DOCUMENTO') + ' nº ' + alvoNum + ' (Edição #' + novoTotalEdicoes + ' pelo ' + papelEditor + ') | Motivo: ' + motivoEdicao + ' | Alterações: ' + diffAuto;
+      registrarLog(autorIdent, 'EDITAR_DOCUMENTO', alvoNum, detalhesLog);
+
+      return createJsonResponse({
+        success: true,
+        numero: alvoNum,
+        tipoDocumento: String(data[targetRowIdx][colTipo] || req.tipoDocumento || '').trim().toUpperCase(),
+        assunto: novoAssunto,
+        destinatario: novoDestinatario,
+        departamento: novoDepartamento || String(data[targetRowIdx][colDepto] || '').trim(),
+        processoSei: novoProcessoSei,
+        conteudo: novoConteudo,
+        metadadosJson: novoMetadados,
+        ultimaEdicaoEm: dataEdicaoIso,
+        ultimaEdicaoPor: autorIdent,
+        totalEdicoes: novoTotalEdicoes,
+        logDetalhes: detalhesLog
+      });
+    }
+
+    // 8. AÇÃO: ALTERAR_SENHA (com suporte opcional a novoNome)
+    if (action === 'ALTERAR_SENHA') {
+      const sheet = ss.getSheetByName('Usuarios');
+      if (!sheet) throw new Error("Aba 'Usuarios' não configurada na planilha.");
+
+      const matricula = String(req.matricula || '').trim();
+      const senhaAtual = String(req.senhaAtual || '').trim();
+      const novaSenha = String(req.novaSenha || '').trim();
+      const novoNome = String(req.novoNome || '').trim();
+
+      if (!matricula || (!novaSenha && !novoNome)) throw new Error('Matrícula e alteração de senha ou nome são obrigatórias.');
+      if (novaSenha && novaSenha.length < 3) throw new Error('A nova senha deve possuir pelo menos 3 caracteres.');
+
+      const data = sheet.getDataRange().getValues();
+      const headers = data[0].map(function(h) { return String(h).trim(); });
+      const idxMatricula = findColumnIndex(headers, ['matricula', 'mat', 'login']);
+      const idxSenha = findColumnIndex(headers, ['senha', 'password', 'pass']);
+      const idxNome = findColumnIndex(headers, ['nome', 'servidor', 'funcionario']);
+
+      if (idxMatricula === -1 || idxSenha === -1) {
+        throw new Error("Colunas 'Matrícula' ou 'Senha' não encontradas na aba Usuarios.");
+      }
+
+      let encontrado = false;
+      for (let i = 1; i < data.length; i++) {
+        let matSheet = String(data[i][idxMatricula] !== undefined ? data[i][idxMatricula] : '').trim();
+        if (matSheet.endsWith('.0')) matSheet = matSheet.slice(0, -2);
+
+        let matComp = matricula.endsWith('.0') ? matricula.slice(0, -2) : matricula;
+
+        if (norm(matSheet) === norm(matComp)) {
+          encontrado = true;
+          const rawSen = data[i][idxSenha];
+
+          if (novaSenha && senhaAtual && !confereSenha(rawSen, senhaAtual)) {
+            throw new Error('A senha atual informada está incorreta.');
+          }
+
+          if (novaSenha) {
+            const novaSenhaHash = hashSenha(novaSenha);
+            sheet.getRange(i + 1, idxSenha + 1).setNumberFormat('@').setValue(novaSenhaHash);
+          }
+          if (novoNome && idxNome !== -1) {
+            sheet.getRange(i + 1, idxNome + 1).setValue(novoNome);
+          }
+
+          const nomeUsuario = novoNome || ((idxNome !== -1 && data[i][idxNome]) ? data[i][idxNome] : matricula);
+          registrarLog(nomeUsuario, novaSenha ? 'ALTERAR_SENHA' : 'ALTERAR_PERFIL', matricula, 'Atualização de perfil/senha pelo servidor.');
+
+          return createJsonResponse({
+            success: true,
+            message: 'Dados atualizados com sucesso!'
+          });
+        }
+      }
+
+      if (!encontrado) {
+        throw new Error('Servidor com matrícula ' + matricula + ' não encontrado na base de dados.');
+      }
+    }
+
+    // 9. AÇÃO: SALVAR_MINUTA (Pasta da Chefia em Nuvem — Criação/Atualização com Validação de Sessão)
+    if (action === 'SALVAR_MINUTA') {
+      const sessaoMin = req.token ? validarSessao(req.token) : null;
+      if (!sessaoMin) {
+        throw new Error('Sessão inválida ou expirada. Faça login novamente para enviar minutas à Pasta da Chefia.');
+      }
+
+      const m = req.minuta || req;
+      const minutaId = String(m.minutaId || ('MIN-' + Date.now())).trim();
+      const headersMin = [
+        'MinutaID', 'DataHora', 'StatusFluxo', 'TipoDocumento', 'Assunto', 'Destinatario',
+        'Secretaria', 'Departamento', 'ElaboradoPor', 'ElaboradoPorMatricula',
+        'AssinadoPor', 'AssinadoPorCargo', 'AssinadoPorMatricula', 'ProcessoSEI',
+        'Conteudo', 'MetadadosJSON', 'NotaAssessoria', 'ObservacaoChefia',
+        'DevolvidoEm', 'DevolvidoPor', 'AtualizadoEm'
+      ];
+
+      let sheetMin = ss.getSheetByName('MinutasChefia');
+      if (!sheetMin) {
+        sheetMin = ss.insertSheet('MinutasChefia');
+        sheetMin.appendRow(headersMin);
+        sheetMin.getRange(1, 1, 1, headersMin.length).setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+      }
+
+      const agoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+      const agoraBr = Utilities.formatDate(new Date(), TZ, 'dd/MM/yyyy HH:mm');
+      const dataMin = sheetMin.getDataRange().getValues();
+      let rowIdxMin = -1;
+      for (let i = 1; i < dataMin.length; i++) {
+        if (String(dataMin[i][0] || '').trim() === minutaId) {
+          rowIdxMin = i + 1;
+          break;
+        }
+      }
+
+      const isAdminMin = normTipo(sessaoMin.nivel) === 'ADMIN';
+      const matCaller = String(sessaoMin.matricula || '').replace(/\D+/g, '').trim();
+      const nomeCaller = norm(sessaoMin.nome || '');
+
+      if (rowIdxMin !== -1 && !isAdminMin) {
+        const prevElab = norm(dataMin[rowIdxMin - 1][8] || '');
+        const prevElabMat = String(dataMin[rowIdxMin - 1][9] || '').replace(/\D+/g, '').trim();
+        const prevAss = norm(dataMin[rowIdxMin - 1][10] || '');
+        const prevAssMat = String(dataMin[rowIdxMin - 1][12] || '').replace(/\D+/g, '').trim();
+        const podeEditar =
+          (matCaller && (matCaller === prevElabMat || matCaller === prevAssMat)) ||
+          (nomeCaller && nomeCaller.length >= 3 && (prevElab.indexOf(nomeCaller) !== -1 || prevAss.indexOf(nomeCaller) !== -1));
+        if (!podeEditar) {
+          throw new Error('Acesso negado: apenas o elaborador, a autoridade signatária ou o Administrador pode atualizar esta minuta.');
+        }
+      }
+
+      const metaMinStr = m.metadadosJson
+        ? (typeof m.metadadosJson === 'string' ? m.metadadosJson : JSON.stringify(m.metadadosJson)).slice(0, 25000)
+        : '';
+      const linhaMin = [
+        minutaId,
+        String(m.dataHora || agoraBr).trim(),
+        String(m.statusFluxo || 'AGUARDANDO_ASSINATURA').trim().toUpperCase(),
+        String(m.tipoDocumento || 'OFICIO').trim().toUpperCase(),
+        String(m.assunto || 'Sem assunto informado').trim().slice(0, 500),
+        String(m.destinatario || 'Não informado').trim().slice(0, 300),
+        String(m.secretaria || sessaoMin.secretaria || '').trim(),
+        String(m.departamento || sessaoMin.departamento || '').trim(),
+        String(m.elaboradoPor || sessaoMin.nome || '').trim(),
+        String(m.elaboradoPorMatricula || sessaoMin.matricula || '').replace(/\D+/g, '').trim(),
+        String(m.assinadoPor || '').trim(),
+        String(m.assinadoPorCargo || '').trim(),
+        String(m.assinadoPorMatricula || '').replace(/\D+/g, '').trim(),
+        String(m.processoSei || '').trim().toUpperCase(),
+        String(m.conteudo || '').slice(0, 45000),
+        metaMinStr,
+        String(m.notaAssessoria || '').trim().slice(0, 1000),
+        String(m.observacaoChefia || '').trim().slice(0, 1000),
+        String(m.devolvidoEm || '').trim(),
+        String(m.devolvidoPor || '').trim(),
+        agoraIso
+      ];
+
+      if (rowIdxMin !== -1) {
+        sheetMin.getRange(rowIdxMin, 1, 1, linhaMin.length).setValues([linhaMin]);
+      } else {
+        sheetMin.appendRow(linhaMin);
+      }
+
+      registrarLog(
+        sessaoMin.nome + ' (' + sessaoMin.matricula + ')',
+        'SALVAR_MINUTA',
+        minutaId,
+        'Minuta (' + linhaMin[3] + ') enviada/atualizada para ' + (linhaMin[10] || 'Chefia') + ' | Assunto: ' + linhaMin[4]
+      );
+
+      return createJsonResponse({
+        success: true,
+        minutaId: minutaId,
+        statusFluxo: linhaMin[2],
+        atualizadoEm: agoraIso
+      });
+    }
+
+    // 10. AÇÃO: ATUALIZAR_STATUS_MINUTA (Devolução para Ajuste ou Encerramento de Minuta)
+    if (action === 'ATUALIZAR_STATUS_MINUTA') {
+      const sessaoMin = req.token ? validarSessao(req.token) : null;
+      if (!sessaoMin) {
+        throw new Error('Sessão inválida ou expirada. Faça login novamente.');
+      }
+
+      const minutaId = String(req.minutaId || '').trim();
+      if (!minutaId) throw new Error('Identificador da minuta (minutaId) é obrigatório.');
+
+      const sheetMin = ss.getSheetByName('MinutasChefia');
+      if (!sheetMin || sheetMin.getLastRow() <= 1) {
+        return createJsonResponse({ success: true, notFound: true, message: 'Minuta não encontrada na planilha.' });
+      }
+
+      const dataMin = sheetMin.getDataRange().getValues();
+      let rowIdxMin = -1;
+      for (let i = 1; i < dataMin.length; i++) {
+        if (String(dataMin[i][0] || '').trim() === minutaId) {
+          rowIdxMin = i + 1;
+          break;
+        }
+      }
+      if (rowIdxMin === -1) {
+        return createJsonResponse({ success: true, notFound: true, message: 'Minuta não encontrada na planilha.' });
+      }
+
+      const isAdminMin = normTipo(sessaoMin.nivel) === 'ADMIN';
+      const matCaller = String(sessaoMin.matricula || '').replace(/\D+/g, '').trim();
+      const nomeCaller = norm(sessaoMin.nome || '');
+      const prevElab = norm(dataMin[rowIdxMin - 1][8] || '');
+      const prevElabMat = String(dataMin[rowIdxMin - 1][9] || '').replace(/\D+/g, '').trim();
+      const prevAss = norm(dataMin[rowIdxMin - 1][10] || '');
+      const prevAssMat = String(dataMin[rowIdxMin - 1][12] || '').replace(/\D+/g, '').trim();
+
+      const podeAlterar = isAdminMin ||
+        (matCaller && (matCaller === prevElabMat || matCaller === prevAssMat)) ||
+        (nomeCaller && nomeCaller.length >= 3 && (prevElab.indexOf(nomeCaller) !== -1 || prevAss.indexOf(nomeCaller) !== -1));
+      if (!podeAlterar) {
+        throw new Error('Acesso negado: você não possui permissão para alterar o status desta minuta.');
+      }
+
+      const novoStatus = String(req.statusFluxo || 'DEVOLVIDO').trim().toUpperCase();
+      const agoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+      const agoraBr = Utilities.formatDate(new Date(), TZ, 'dd/MM/yyyy HH:mm');
+
+      sheetMin.getRange(rowIdxMin, 3).setValue(novoStatus);
+      if (req.observacaoChefia !== undefined) {
+        sheetMin.getRange(rowIdxMin, 18).setValue(String(req.observacaoChefia || '').trim().slice(0, 1000));
+      }
+      if (novoStatus === 'DEVOLVIDO') {
+        sheetMin.getRange(rowIdxMin, 19).setValue(String(req.devolvidoEm || agoraBr));
+        sheetMin.getRange(rowIdxMin, 20).setValue(String(req.devolvidoPor || sessaoMin.nome || 'Chefia'));
+      }
+      if (req.conteudo !== undefined) {
+        sheetMin.getRange(rowIdxMin, 15).setValue(String(req.conteudo || '').slice(0, 45000));
+      }
+      sheetMin.getRange(rowIdxMin, 21).setValue(agoraIso);
+
+      registrarLog(
+        sessaoMin.nome + ' (' + sessaoMin.matricula + ')',
+        'STATUS_MINUTA',
+        minutaId,
+        'Status alterado para ' + novoStatus + (req.observacaoChefia ? ' | Obs: ' + String(req.observacaoChefia).slice(0, 200) : '')
+      );
+
+      return createJsonResponse({
+        success: true,
+        minutaId: minutaId,
+        statusFluxo: novoStatus,
+        atualizadoEm: agoraIso
+      });
+    }
+
+    // 11. AÇÃO: EXCLUIR_MINUTA (Remove minuta cancelada ou já aprovada/numerada da Pasta da Chefia)
+    if (action === 'EXCLUIR_MINUTA') {
+      const sessaoMin = req.token ? validarSessao(req.token) : null;
+      if (!sessaoMin) {
+        throw new Error('Sessão inválida ou expirada. Faça login novamente.');
+      }
+
+      const minutaId = String(req.minutaId || '').trim();
+      if (!minutaId) throw new Error('Identificador da minuta (minutaId) é obrigatório.');
+
+      const sheetMin = ss.getSheetByName('MinutasChefia');
+      if (!sheetMin || sheetMin.getLastRow() <= 1) {
+        return createJsonResponse({ success: true, removida: false });
+      }
+
+      const dataMin = sheetMin.getDataRange().getValues();
+      let rowIdxMin = -1;
+      for (let i = 1; i < dataMin.length; i++) {
+        if (String(dataMin[i][0] || '').trim() === minutaId) {
+          rowIdxMin = i + 1;
+          break;
+        }
+      }
+      if (rowIdxMin === -1) {
+        return createJsonResponse({ success: true, removida: false });
+      }
+
+      const isAdminMin = normTipo(sessaoMin.nivel) === 'ADMIN';
+      const matCaller = String(sessaoMin.matricula || '').replace(/\D+/g, '').trim();
+      const nomeCaller = norm(sessaoMin.nome || '');
+      const prevElab = norm(dataMin[rowIdxMin - 1][8] || '');
+      const prevElabMat = String(dataMin[rowIdxMin - 1][9] || '').replace(/\D+/g, '').trim();
+      const prevAss = norm(dataMin[rowIdxMin - 1][10] || '');
+      const prevAssMat = String(dataMin[rowIdxMin - 1][12] || '').replace(/\D+/g, '').trim();
+
+      const podeExcluir = isAdminMin ||
+        (matCaller && (matCaller === prevElabMat || matCaller === prevAssMat)) ||
+        (nomeCaller && nomeCaller.length >= 3 && (prevElab.indexOf(nomeCaller) !== -1 || prevAss.indexOf(nomeCaller) !== -1));
+      if (!podeExcluir) {
+        throw new Error('Acesso negado: apenas o elaborador, a autoridade signatária ou o Administrador pode excluir esta minuta.');
+      }
+
+      const motivoEx = String(req.motivo || 'Removida da Pasta da Chefia').trim().slice(0, 200);
+      sheetMin.deleteRow(rowIdxMin);
+
+      registrarLog(
+        sessaoMin.nome + ' (' + sessaoMin.matricula + ')',
+        'EXCLUIR_MINUTA',
+        minutaId,
+        motivoEx
+      );
+
+      return createJsonResponse({ success: true, removida: true, minutaId: minutaId });
+    }
+
+    // 12. AÇÃO: SALVAR_PREFERENCIAS_USUARIO (Salva Meu Padrão / Modelos Pessoais estritamente na linha do próprio servidor)
+    if (action === 'SALVAR_PREFERENCIAS_USUARIO') {
+      const sessaoPref = req.token ? validarSessao(req.token) : null;
+      if (!sessaoPref || !sessaoPref.matricula) {
+        throw new Error('Sessão inválida ou expirada. Faça login novamente para salvar suas preferências.');
+      }
+
+      const sheet = ss.getSheetByName('Usuarios');
+      if (!sheet) throw new Error("Aba 'Usuarios' não encontrada na planilha.");
+
+      const prefStr = typeof req.preferenciasJson === 'string'
+        ? req.preferenciasJson
+        : JSON.stringify(req.preferenciasJson || {});
+      if (prefStr.length > 48000) {
+        throw new Error('Tamanho das preferências excede o limite permitido pela célula (48 KB).');
+      }
+
+      let headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 8)).getValues()[0].map(function(h) { return String(h).trim(); });
+      const idxMat = findColumnIndex(headers, ['matricula', 'mat', 'login']);
+      let idxPref = findColumnIndex(headers, ['preferenciasjson', 'preferencias', 'meupadrao']);
+      if (idxMat === -1) throw new Error("Coluna 'Matricula' não encontrada na aba Usuarios.");
+
+      if (idxPref === -1) {
+        const nextCol = sheet.getLastColumn() + 1;
+        sheet.getRange(1, nextCol).setValue('PreferenciasJSON').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        idxPref = nextCol - 1;
+      }
+
+      const data = sheet.getDataRange().getValues();
+      const targetMat = norm(String(sessaoPref.matricula).replace(/\.0$/, ''));
+      let savedRow = -1;
+      for (let i = 1; i < data.length; i++) {
+        let cellMat = String(data[i][idxMat] == null ? '' : data[i][idxMat]).trim();
+        if (cellMat.endsWith('.0')) cellMat = cellMat.slice(0, -2);
+        if (norm(cellMat) === targetMat) {
+          sheet.getRange(i + 1, idxPref + 1).setNumberFormat('@').setValue(prefStr);
+          savedRow = i + 1;
+          break;
+        }
+      }
+
+      if (savedRow === -1) {
+        throw new Error('Matrícula da sessão não localizada na aba Usuarios.');
+      }
+
+      return createJsonResponse({
+        success: true,
+        message: 'Preferências pessoais sincronizadas na nuvem com sucesso.'
+      });
+    }
+
+    // 13. AÇÃO: SALVAR_CONFIG_SISTEMA (Quadro de Cargos/Funções — exclusivo ADMIN — e Comissões Salvas)
+    if (action === 'SALVAR_CONFIG_SISTEMA') {
+      const sessaoCfg = req.token ? validarSessao(req.token) : null;
+      if (!sessaoCfg) {
+        throw new Error('Sessão inválida ou expirada. Faça login novamente.');
+      }
+
+      const chave = String(req.chave || '').trim().toUpperCase();
+      const chavesPermitidas = ['QUADRO_FUNCOES_OFICIAIS', 'QUADRO_CARGOS_EFETIVOS', 'COMISSOES_SALVAS'];
+      if (chavesPermitidas.indexOf(chave) === -1) {
+        throw new Error('Chave de configuração institucional não permitida: ' + chave);
+      }
+
+      if ((chave === 'QUADRO_FUNCOES_OFICIAIS' || chave === 'QUADRO_CARGOS_EFETIVOS') && normTipo(sessaoCfg.nivel) !== 'ADMIN') {
+        throw new Error('Acesso negado: apenas Administradores podem alterar o Quadro Oficial de Cargos e Funções.');
+      }
+
+      const valorJson = typeof req.valorJson === 'string'
+        ? req.valorJson
+        : JSON.stringify(req.valor !== undefined ? req.valor : (req.valorJson || []));
+      if (valorJson.length > 48000) {
+        throw new Error('Configuração excede o limite de armazenamento permitido (48 KB).');
+      }
+
+      let sheetCfg = ss.getSheetByName('ConfigSistema');
+      if (!sheetCfg) {
+        sheetCfg = ss.insertSheet('ConfigSistema');
+        sheetCfg.appendRow(['Chave', 'ValorJSON', 'AtualizadoEm', 'AtualizadoPor']);
+        sheetCfg.getRange('A1:D1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+      }
+
+      const agoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+      const autorCfg = sessaoCfg.nome + ' (' + sessaoCfg.matricula + ')';
+      const dataCfg = sheetCfg.getDataRange().getValues();
+      let rowIdxCfg = -1;
+      for (let i = 1; i < dataCfg.length; i++) {
+        if (String(dataCfg[i][0] || '').trim().toUpperCase() === chave) {
+          rowIdxCfg = i + 1;
+          break;
+        }
+      }
+
+      if (rowIdxCfg !== -1) {
+        sheetCfg.getRange(rowIdxCfg, 2, 1, 3).setValues([[valorJson, agoraIso, autorCfg]]);
+      } else {
+        sheetCfg.appendRow([chave, valorJson, agoraIso, autorCfg]);
+      }
+
+      registrarLog(autorCfg, 'CONFIG_SISTEMA', chave, 'Atualização de configuração institucional (' + valorJson.length + ' bytes)');
+
+      return createJsonResponse({
+        success: true,
+        chave: chave,
+        atualizadoEm: agoraIso
+      });
+    }
+
+    throw new Error("Ação '" + (action || 'desconhecida') + "' não reconhecida pelo backend.");
+
+  } catch (error) {
+    return createJsonResponse({ success: false, error: error.message || error.toString() });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// =================================================================
+// FUNÇÕES ADMINISTRATIVAS DE MANUTENÇÃO (EXECUÇÃO MANUAL NO APPS SCRIPT)
+// =================================================================
+
+/**
+ * Corrige registros legados na aba 'Numeração':
+ * - Restaura números que foram convertidos em Data pelo Sheets (ex: 01/01/2026 -> 001/2026)
+ * - Aplica formatação '@' (texto puro) na coluna de número
+ */
+function corrigirDadosLegados() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
+  if (!sheetNum || sheetNum.getLastRow() <= 1) {
+    Logger.log('Aba Numeração vazia ou não encontrada.');
+    return;
+  }
+
+  const data = sheetNum.getDataRange().getValues();
+  const idxNum = findColumnIndex(data[0], ['numero', 'num', 'numeracao']);
+  const colNum = idxNum !== -1 ? idxNum + 1 : 3;
+
+  let corrigidos = 0;
+  for (let i = 1; i < data.length; i++) {
+    const val = data[i][colNum - 1];
+    if (val instanceof Date) {
+      const diaOuMes = val.getDate() === 1 ? val.getMonth() + 1 : val.getDate();
+      const numTxt = pad3(diaOuMes) + '/' + val.getFullYear();
+      sheetNum.getRange(i + 1, colNum).setNumberFormat('@').setValue(numTxt);
+      corrigidos++;
+    }
+  }
+
+  Logger.log('Manutenção concluída: ' + corrigidos + ' números corrigidos de Data para Texto puro.');
+}
+
+/**
+ * Converte todas as senhas em texto puro na aba 'Usuarios' para o padrão hash SHA-256 + salt dinâmico
+ */
+function migrarSenhasParaHash() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Usuarios');
+  if (!sheet || sheet.getLastRow() <= 1) return;
+
+  const data = sheet.getDataRange().getValues();
+  const idxSenha = findColumnIndex(data[0], ['senha', 'password', 'pass']);
+  if (idxSenha === -1) return;
+
+  let migradas = 0;
+  for (let i = 1; i < data.length; i++) {
+    let senha = String(data[i][idxSenha] || '').trim();
+    if (senha.endsWith('.0')) senha = senha.slice(0, -2);
+    if (senha && (senha.indexOf('sha256$') !== 0 || senha.split('$').length < 3)) {
+      sheet.getRange(i + 1, idxSenha + 1).setNumberFormat('@').setValue(hashSenha(senha));
+      migradas++;
+    }
+  }
+  Logger.log('Senhas migradas com sucesso para SHA-256 + Salt: ' + migradas);
+}
