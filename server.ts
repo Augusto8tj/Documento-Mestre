@@ -912,12 +912,75 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
         }
       }
 
+      if (Array.isArray(contextoTela.elementosVisiveis) && contextoTela.elementosVisiveis.length > 0) {
+        const listaEl = contextoTela.elementosVisiveis
+          .slice(0, 40)
+          .map((item: any) => {
+            const id = String(item?.id || '').trim().replace(/[^a-z0-9_-]/gi, '').slice(0, 32);
+            const label = String(item?.label || '').trim().slice(0, 60);
+            return id && label ? `${id} (${label})` : '';
+          })
+          .filter(Boolean);
+        if (listaEl.length > 0) {
+          linhasTela.push(`- Ícones e botões VISÍVEIS agora na tela do servidor (use estes IDs em [[GUIA_BALOES]]): ${listaEl.join(', ')}`);
+        }
+      }
+
       if (linhasTela.length > 0) {
         blocoContextoTela = `\n\nESTADO ATUAL DA TELA DO SERVIDOR (VISÃO CONTEXTUAL EM TEMPO REAL — JÁ PROTEGIDA POR LGPD):\n${linhasTela.join('\n')}\n`;
       }
     }
 
-    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Suporte em Tempo Real do sistema "Docs PMRC — Gerador de Documentos" (v3.8 Oficial • GAS v4.6) da Prefeitura Municipal de Rio Claro – RJ.
+    const ALLOWED_GUIDE_TARGET_IDS = new Set([
+      'pasta', 'tipos', 'indice', 'busca', 'buscaglobal', 'navinicio', 'navmodelos',
+      'favorito', 'personalizar', 'redator', 'pastachefia', 'gerarnum', 'ia',
+      'modoredator', 'fontesitens', 'caracteresocultos', 'tabela', 'simbolos',
+      'buscarsubstituir', 'copiarsei', 'blocoident', 'blocoredacao', 'blocoassinatura',
+      'blocoestilo', 'word', 'salvarpdf', 'previaflutuante', 'livro', 'salvarnuvem',
+      'meusdocs', 'sync', 'senha', 'admin', 'ajuda', 'combotopo', 'responderdoc',
+      'tiposredator', 'destcombo', 'atalhosdest', 'assuntocombo', 'toolbar',
+      'tabulacao', 'reguaparagrafo', 'margensdoc', 'autosave', 'copiarformatado',
+      'imprimirtimbrado', 'emailredator', 'salvarredator', 'filtrosecglobal',
+      'filtroseclivro', 'filtrodeptolivro', 'copiarcitacao', 'siglanumero',
+      'pwainstalar', 'modotema', 'importardoc', 'usarbase', 'localdata', 'wysiwyg',
+      'proximonum', 'higienizarnum', 'quadrovagas', 'marcozero', 'assinaturas',
+    ]);
+
+    const extractGuidedSteps = (rawText: string): {
+      cleanText: string;
+      passosGuiados: Array<{ alvo: string; titulo: string; texto: string }>;
+    } => {
+      const regex = /\[\[GUIA_BALOES\]\]([\s\S]*?)\[\[\/GUIA_BALOES\]\]/i;
+      const match = rawText.match(regex);
+      if (!match) {
+        return { cleanText: rawText.trim(), passosGuiados: [] };
+      }
+      const cleanText = rawText.replace(regex, '').trim();
+      let rawJson = (match[1] || '').trim();
+      rawJson = rawJson.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      try {
+        const parsed = JSON.parse(rawJson);
+        if (!Array.isArray(parsed)) return { cleanText, passosGuiados: [] };
+        const passosGuiados: Array<{ alvo: string; titulo: string; texto: string }> = [];
+        const seen = new Set<string>();
+        for (const item of parsed) {
+          if (!item || typeof item !== 'object') continue;
+          const alvo = String(item.alvo || item.id || '').trim().toLowerCase();
+          const titulo = String(item.titulo || '').trim().slice(0, 70);
+          const texto = String(item.texto || item.instrucao || '').trim().slice(0, 170);
+          if (!alvo || !ALLOWED_GUIDE_TARGET_IDS.has(alvo) || !texto) continue;
+          if (seen.has(alvo) && passosGuiados.length >= 2) continue;
+          seen.add(alvo);
+          passosGuiados.push({ alvo, titulo: titulo || 'Clique neste botão', texto });
+          if (passosGuiados.length >= 5) break;
+        }
+        return { cleanText, passosGuiados };
+      } catch {
+        return { cleanText, passosGuiados: [] };
+      }
+    };
+
+    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Suporte em Tempo Real do sistema "Docs PMRC — Gerador de Documentos" (v3.8 Oficial • GAS v4.7) da Prefeitura Municipal de Rio Claro – RJ.
 Responda em português do Brasil de forma clara, objetiva, acolhedora e prática (com passo a passo numerado quando envolver ações na tela).
 
 CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.8 (ALINHADO ÀS 13 SEÇÕES DO MANUAL DO SERVIDOR E AO BACKEND GAS v4.6):
@@ -1003,9 +1066,9 @@ CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.8 (ALINHADO ÀS 13 SEÇÕES DO MANUA
 6. MODELOS-BASE POR SETOR (BANCO DE MODELOS):
    - Contém modelos prontos do RH/SMA, Comissões PAD/CAC (Categoria 8, MOD-087 a MOD-098), Procuradoria-Geral (PGM) e 29 modelos-base setoriais: Gabinete do Prefeito (GP-001 a GP-010), Controladoria-Geral (CGM-001 a CGM-004), Finanças/Fazenda (SMF-001 a SMF-004), Licitações e Contratos Lei 14.133/2021 (LIC-001 a LIC-005: DFD, ETP, TR, Dispensa/Inexigibilidade, Aditivo/Apostilamento) e Secretarias Finalísticas (SET-001 a SET-006: Saúde, Educação, Obras, Assistência Social, Posturas/Meio Ambiente e IPRC).
 
-7. NUMERAÇÃO OFICIAL, LIVRO, EDIÇÃO AUDITADA, NUVEM MULTI-PC (GAS v4.6) & MARCO ZERO:
+7. NUMERAÇÃO OFICIAL, LIVRO, SALVAR NA NUVEM, EDIÇÃO AUDITADA, NUVEM MULTI-PC (GAS v4.7) & MARCO ZERO:
    - Numeração sequencial anual por secretaria (com opção de incluir sigla da pasta) e Sequência Global Municipal única para atos como Decreto e Portaria. LockService no Google Apps Script + confirmação obrigatória da planilha (com retry automático e bloqueio de número local offline) impedem qualquer duplicidade simultânea entre secretarias.
-   - **Sincronização Completa em Nuvem & Remontagem Fiel em Qualquer Dispositivo (GAS v4.6):** além do corpo integral (\`Conteudo\`, até 45.000 caracteres) e retrato completo (\`MetadadosJSON\`: data por extenso, vocativo, fecho, referência, signatário/dupla assinatura, membros de Comissões PAD/Defesa/TAC, fontes por item \`Aa Itens\`, margens, espaçamento, personalização do timbrado e dados de importação/SHA-256) na aba Numeração, a versão v4.6 sincroniza entre todos os computadores e celulares a **Pasta da Chefia** (aba \`MinutasChefia\`), os **Vínculos de Assessoria** (\`DelegacoesAutoridades\`), as **Preferências Pessoais / Meu Padrão** (\`PreferenciasJSON\` isolado por matrícula), os **Logs de Auditoria** (\`Logs_Auditoria\`) e o **Quadro de Vagas / Comissões Salvas** (aba \`ConfigSistema\`).
+   - **Sincronização Completa em Nuvem, Botão "Salvar na Nuvem" & Remontagem Fiel em Qualquer Dispositivo (GAS v4.7):** além do corpo integral (\`Conteudo\`, até 45.000 caracteres) e retrato completo (\`MetadadosJSON\`: data por extenso, vocativo, fecho, referência, signatário/dupla assinatura, membros de Comissões PAD/Defesa/TAC, fontes por item \`Aa Itens\`, margens, espaçamento, personalização do timbrado e dados de importação/SHA-256) na aba Numeração, o sistema sincroniza entre todos os computadores e celulares a **Pasta da Chefia** (aba \`MinutasChefia\`), os **Vínculos de Assessoria** (\`DelegacoesAutoridades\`), as **Preferências Pessoais / Meu Padrão** (\`PreferenciasJSON\` isolado por matrícula), os **Logs de Auditoria** (\`Logs_Auditoria\`) e o **Quadro de Vagas / Comissões Salvas** (aba \`ConfigSistema\`). No topo do **Livro de Numeração**, o botão **"Salvar na Nuvem"** verifica em tempo real se algum documento salvo no navegador ainda não está gravado integralmente na planilha Google e grava todos os selecionados definitivamente em lote.
    - **Edição Auditada de Documentos Salvos:** o criador/elaborador original, a autoridade signatária ou um Administrador podem editar o documento mesmo após salvá-lo (pelo botão **"Editar"** no Livro de Numeração, Atos Recentes, Busca Ctrl+K ou direto no Redator). O número oficial é mantido, o tipo documental fica protegido e toda alteração exige justificativa e é gravada irreversivelmente na aba Logs (Auditoria) com a ação \`EDITAR_DOCUMENTO\` e resumo automático do que mudou. Documentos anulados não são editáveis.
    - **Marco Zero:** administradores registram o último número de livros físicos/planilhas anteriores para continuar a contagem sem saltos.
    - **Anular vs. Higienizar (ADMIN):** na planilha Google Sheets (aba Numeração), administradores têm "Anular / Cancelar Número (Protocolo)" (mantém o número reservado com \`[ANULADO - motivo]\`) e "Higienização (Excluir)" individual ou em lote para testes/duplicidades, tudo auditado em Logs.
@@ -1045,7 +1108,18 @@ DIRETRIZES DE RESPOSTA:
 - USE ativamente o bloco "ESTADO ATUAL DA TELA DO SERVIDOR" quando ele estiver presente: diga de forma concreta o que já está preenchido, o que falta completar (campos vazios, colchetes \`[...]\`, formato do Nº Processo SEI-RJ, assinatura recomendada ou pendências) e qual o próximo clique exato.
 - Adapte a orientação ao perfil do usuário atual (${perfil}, Secretaria: ${secretaria}, tela: ${origem}). Se uma ação exigir perfil ADMIN e o usuário não for ADMIN, avise educadamente para acionar o Administrador ou DRH (Ramal 407).
 - Nunca invente funcionalidades que não existam na lista acima. Se o rascunho tiver sido omitido pelo Escudo LGPD por sigilo, explique educadamente que o texto foi protegido pela LGPD e oriente o servidor a usar o **Modo 100% Local** ou revisar sem enviar dados sensíveis à nuvem.
-- Preserve marcadores de privacidade como [CPF_1] ou [CPF_MASCARADO_1] se aparecerem.`;
+- Preserve marcadores de privacidade como [CPF_1] ou [CPF_MASCARADO_1] se aparecerem.
+
+GUIA VISUAL INTERATIVO NA TELA (BALÕES PISCANDO NO PASSO A PASSO):
+- SEMPRE que sua resposta orientar o servidor a clicar em 1 ou mais ícones/botões/seções do sistema, acrescente ao FINAL da resposta (depois do texto normal) um bloco oculto no formato exato abaixo para acender balões piscando sobre os botões na tela:
+[[GUIA_BALOES]]
+[{"alvo":"ID_DO_BOTAO","titulo":"Título curto do passo","texto":"Instrução objetiva de 1 frase do que clicar ou fazer aqui."}]
+[[/GUIA_BALOES]]
+- Regras obrigatórias de [[GUIA_BALOES]]:
+  1. Use SOMENTE IDs válidos (priorizando os listados em "Ícones e botões VISÍVEIS agora na tela"; se o passo 1 abrir um módulo como \`redator\` ou \`livro\`, os passos seguintes podem apontar para botões de dentro dele como \`modoredator\`, \`gerarnum\`, \`ia\`, \`word\`, \`salvarpdf\`, \`copiarsei\`, \`salvarredator\`, \`previaflutuante\`, \`fontesitens\`, \`caracteresocultos\`, \`tabela\`, \`simbolos\`, \`buscarsubstituir\`, \`reguaparagrafo\`, \`blocoestilo\`, \`blocoassinatura\`, \`salvarnuvem\`, \`meusdocs\`, \`higienizarnum\`, \`pastachefia\`, \`importardoc\`, \`buscaglobal\`, \`pasta\`, \`sync\`, \`senha\`, \`admin\`, \`ajuda\`, \`modotema\`, \`marcozero\`, \`quadrovagas\`).
+  2. Máximo de 5 passos na ordem exata em que o servidor deve clicar.
+  3. Se a pergunta for puramente teórica/conceitual e não exigir cliques em ícones da tela, NÃO inclua [[GUIA_BALOES]].
+  4. Nunca mencione a tag [[GUIA_BALOES]] no texto visível da resposta.`;
 
     const historicoTexto = Array.isArray(historico) && historico.length > 0
       ? historico
@@ -1071,9 +1145,12 @@ DIRETRIZES DE RESPOSTA:
       });
 
       if (nvResult.success && nvResult.text) {
+        const restored = piiGuard.restore(nvResult.text.trim());
+        const parsedGuide = extractGuidedSteps(restored);
         return res.json({
           success: true,
-          resposta: piiGuard.restore(nvResult.text.trim()),
+          resposta: parsedGuide.cleanText || restored,
+          passosGuiados: parsedGuide.passosGuiados,
           fonte: nvResult.model || 'nvidia/nemotron-3.5-bolt-e4b',
           piiProtegido: piiGuard.maskedCount > 0,
         });
@@ -1094,9 +1171,12 @@ DIRETRIZES DE RESPOSTA:
 
       const respostaGerada = response.text?.trim() || '';
       if (respostaGerada) {
+        const restored = piiGuard.restore(respostaGerada);
+        const parsedGuide = extractGuidedSteps(restored);
         return res.json({
           success: true,
-          resposta: piiGuard.restore(respostaGerada),
+          resposta: parsedGuide.cleanText || restored,
+          passosGuiados: parsedGuide.passosGuiados,
           fonte: 'gemini-4-hydrogen',
           piiProtegido: piiGuard.maskedCount > 0,
         });

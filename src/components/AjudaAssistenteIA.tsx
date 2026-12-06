@@ -12,12 +12,19 @@ import {
   ChevronDown,
   ChevronUp,
   HelpCircle,
+  Navigation,
 } from 'lucide-react';
+import {
+  AiGuidedStep,
+  scanVisibleUiTargets,
+  startAiGuidedTour,
+} from './FloatingTips';
 
 export interface AjudaChatTurn {
   id: string;
   pergunta: string;
   resposta: string;
+  passosGuiados?: AiGuidedStep[];
   fonte?: string;
   piiProtegido?: boolean;
   timestamp: string;
@@ -234,6 +241,7 @@ export const AjudaAssistenteIA: React.FC<AjudaAssistenteIAProps> = ({
     setIsHeroAnswerExpanded(true);
 
     try {
+      const elementosVisiveis = variant === 'hero' ? scanVisibleUiTargets() : [];
       const response = await fetch('/api/ai/ajuda-sistema', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -249,6 +257,9 @@ export const AjudaAssistenteIA: React.FC<AjudaAssistenteIAProps> = ({
             nome: userName,
             origem: variant === 'hero' ? 'Central de Início' : 'Guia de Ajuda',
           },
+          contextoTela: elementosVisiveis.length > 0
+            ? { telaAtual: 'Central de Início', elementosVisiveis }
+            : undefined,
         }),
       });
 
@@ -261,10 +272,19 @@ export const AjudaAssistenteIA: React.FC<AjudaAssistenteIAProps> = ({
         setModeloAtivo(String(data.fonte));
       }
 
+      const passosGuiados: AiGuidedStep[] = Array.isArray(data.passosGuiados)
+        ? data.passosGuiados.filter((p: any) => p && p.alvo && p.texto)
+        : [];
+
+      if (variant === 'hero' && passosGuiados.length > 0) {
+        startAiGuidedTour(passosGuiados, 0);
+      }
+
       const novoTurno: AjudaChatTurn = {
         id: `qa-${Date.now()}`,
         pergunta: q,
         resposta: String(data.resposta),
+        passosGuiados,
         fonte: data.fonte,
         piiProtegido: Boolean(data.piiProtegido),
         timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
@@ -457,6 +477,36 @@ export const AjudaAssistenteIA: React.FC<AjudaAssistenteIAProps> = ({
             {isHeroAnswerExpanded && (
               <div className="p-3.5 text-white/95 space-y-2.5 max-h-72 overflow-y-auto">
                 {renderFormattedAnswer(ultimaResposta.resposta, true)}
+                {ultimaResposta.passosGuiados && ultimaResposta.passosGuiados.length > 0 && (
+                  <div className="pt-2 border-t border-white/15 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300">
+                        <Navigation className="w-3.5 h-3.5" />
+                        <span>Guia Visual na Tela ({ultimaResposta.passosGuiados.length} {ultimaResposta.passosGuiados.length === 1 ? 'passo' : 'passos'})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => startAiGuidedTour(ultimaResposta.passosGuiados!, 0)}
+                        className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Mostrar balões na tela</span>
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ultimaResposta.passosGuiados.map((step, sIdx) => (
+                        <button
+                          key={`hero-step-${sIdx}`}
+                          type="button"
+                          onClick={() => startAiGuidedTour(ultimaResposta.passosGuiados!, sIdx)}
+                          className="px-2 py-0.5 rounded-md bg-white/15 hover:bg-amber-400/30 border border-white/25 text-[10.5px] font-semibold text-white cursor-pointer transition-colors"
+                        >
+                          {sIdx + 1}. {step.titulo}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {historico.length > 1 && (
                   <div className="pt-2 border-t border-white/15 flex items-center justify-between text-[11px] text-white/70">
                     <span>

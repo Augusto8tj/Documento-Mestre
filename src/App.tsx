@@ -20791,6 +20791,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       {useRealApi && currentUser && (
                         <button
+                          id="btn-salvar-nuvem-livro"
+                          data-tip="salvarnuvem"
                           type="button"
                           onClick={handleAbrirVerificacaoNuvem}
                           className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 border transition-all cursor-pointer shadow-xs ${

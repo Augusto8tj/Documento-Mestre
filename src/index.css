@@ -1325,6 +1325,123 @@ img[alt*="Brasão"], img[alt*="brasao"], .brasao-oficial-img {
   color: #ffffff !important;
 }
 
+/* =========================================================================
+   GUIA VISUAL INTERATIVO DA IA (BALÕES E ÍCONES PISCANDO DE COR)
+   Alterna cores de alto contraste (azul celeste -> âmbar dourado -> esmeralda)
+   para tornar o passo a passo da Ajuda IA imediatamente evidente na tela.
+   ========================================================================= */
+@-webkit-keyframes sgepAiBalloonBlink {
+  0%, 100% {
+    border-color: #38bdf8;
+    box-shadow: 0 18px 42px -10px rgba(2, 132, 199, 0.55), 0 0 0 3px rgba(56, 189, 248, 0.45);
+  }
+  33% {
+    border-color: #f59e0b;
+    box-shadow: 0 18px 42px -10px rgba(217, 119, 6, 0.55), 0 0 0 4px rgba(251, 191, 36, 0.55);
+  }
+  66% {
+    border-color: #10b981;
+    box-shadow: 0 18px 42px -10px rgba(5, 150, 105, 0.55), 0 0 0 3px rgba(52, 211, 153, 0.48);
+  }
+}
+@keyframes sgepAiBalloonBlink {
+  0%, 100% {
+    border-color: #38bdf8;
+    box-shadow: 0 18px 42px -10px rgba(2, 132, 199, 0.55), 0 0 0 3px rgba(56, 189, 248, 0.45);
+  }
+  33% {
+    border-color: #f59e0b;
+    box-shadow: 0 18px 42px -10px rgba(217, 119, 6, 0.55), 0 0 0 4px rgba(251, 191, 36, 0.55);
+  }
+  66% {
+    border-color: #10b981;
+    box-shadow: 0 18px 42px -10px rgba(5, 150, 105, 0.55), 0 0 0 3px rgba(52, 211, 153, 0.48);
+  }
+}
+
+@-webkit-keyframes sgepAiTargetBlink {
+  0%, 100% {
+    outline: 3px solid #38bdf8;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.45), 0 0 22px rgba(14, 165, 233, 0.65);
+  }
+  33% {
+    outline: 3px solid #f59e0b;
+    outline-offset: 4px;
+    box-shadow: 0 0 0 7px rgba(251, 191, 36, 0.55), 0 0 26px rgba(245, 158, 11, 0.75);
+  }
+  66% {
+    outline: 3px solid #10b981;
+    outline-offset: 3px;
+    box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.48), 0 0 22px rgba(16, 185, 129, 0.68);
+  }
+}
+@keyframes sgepAiTargetBlink {
+  0%, 100% {
+    outline: 3px solid #38bdf8;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.45), 0 0 22px rgba(14, 165, 233, 0.65);
+  }
+  33% {
+    outline: 3px solid #f59e0b;
+    outline-offset: 4px;
+    box-shadow: 0 0 0 7px rgba(251, 191, 36, 0.55), 0 0 26px rgba(245, 158, 11, 0.75);
+  }
+  66% {
+    outline: 3px solid #10b981;
+    outline-offset: 3px;
+    box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.48), 0 0 22px rgba(16, 185, 129, 0.68);
+  }
+}
+
+@-webkit-keyframes sgepAiBadgeBlink {
+  0%, 100% {
+    background-color: #0284c7;
+    color: #ffffff;
+  }
+  33% {
+    background-color: #d97706;
+    color: #ffffff;
+  }
+  66% {
+    background-color: #059669;
+    color: #ffffff;
+  }
+}
+@keyframes sgepAiBadgeBlink {
+  0%, 100% {
+    background-color: #0284c7;
+    color: #ffffff;
+  }
+  33% {
+    background-color: #d97706;
+    color: #ffffff;
+  }
+  66% {
+    background-color: #059669;
+    color: #ffffff;
+  }
+}
+
+.sgep-ai-balloon-blink {
+  border-width: 2px !important;
+  -webkit-animation: sgepAiBalloonBlink 1.8s ease-in-out infinite;
+  animation: sgepAiBalloonBlink 1.8s ease-in-out infinite;
+}
+
+.sgep-ai-target-blink {
+  position: relative;
+  z-index: 65 !important;
+  border-radius: 0.625rem;
+  -webkit-animation: sgepAiTargetBlink 1.5s ease-in-out infinite !important;
+  animation: sgepAiTargetBlink 1.5s ease-in-out infinite !important;
+}
+
+.sgep-ai-badge-blink {
+  -webkit-animation: sgepAiBadgeBlink 1.8s ease-in-out infinite;
+  animation: sgepAiBadgeBlink 1.8s ease-in-out infinite;
+}
+
 @page {
   size: A4 portrait;
   margin: 1.5cm 1.5cm 1.5cm 1.5cm;
@@ -1345,6 +1462,8 @@ img[alt*="Brasão"], img[alt*="brasao"], .brasao-oficial-img {
   /* Oculta estritamente qualquer controle de tela, menu, navegação, botão e TOAST */
   .no-print,
   .no-print *,
+  #dica-pop,
+  #dica-pop-ai,
   #sheets-inspector-drawer,
   #sheets-inspector-drawer *,
   #pdf-capture-container,

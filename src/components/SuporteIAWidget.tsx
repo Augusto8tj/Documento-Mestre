@@ -21,8 +21,14 @@ import {
   Lock,
   GripVertical,
   RotateCcw,
+  Navigation,
 } from 'lucide-react';
 import { analyzeAndMaskLGPD } from '../lib/piiMasking';
+import {
+  AiGuidedStep,
+  scanVisibleUiTargets,
+  startAiGuidedTour,
+} from './FloatingTips';
 
 export interface TelaContextoSnapshot {
   telaAtual: string;
@@ -65,6 +71,7 @@ interface ChatTurn {
   id: string;
   pergunta: string;
   resposta: string;
+  passosGuiados?: AiGuidedStep[];
   fonte?: string;
   usouVisaoTela?: boolean;
   timestamp: string;
@@ -584,6 +591,12 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
       payload.geral = contextoTela.geral;
     }
 
+    // Mapeia os ícones e botões realmente visíveis na tela neste instante (0 PII) para os balões guiados da IA
+    const elementosVisiveis = scanVisibleUiTargets();
+    if (elementosVisiveis.length > 0) {
+      payload.elementosVisiveis = elementosVisiveis;
+    }
+
     return payload;
   };
 
@@ -624,12 +637,21 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
 
       if (data.fonte) setModeloAtivo(String(data.fonte));
 
+      const passosGuiados: AiGuidedStep[] = Array.isArray(data.passosGuiados)
+        ? data.passosGuiados.filter((p: any) => p && p.alvo && p.texto)
+        : [];
+
+      if (passosGuiados.length > 0) {
+        startAiGuidedTour(passosGuiados, 0);
+      }
+
       setHistorico(prev => [
         ...prev,
         {
           id: `pop-${Date.now()}`,
           pergunta: q,
           resposta: String(data.resposta),
+          passosGuiados,
           fonte: data.fonte,
           usouVisaoTela: Boolean(screenPayload),
           timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
@@ -937,6 +959,38 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
                 <div className="flex justify-start">
                   <div className="max-w-[92%] p-3 rounded-2xl rounded-bl-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 shadow-2xs space-y-2">
                     {renderMessageBody(turn.resposta)}
+                    {turn.passosGuiados && turn.passosGuiados.length > 0 && (
+                      <div className="pt-2 border-t border-amber-200/70 dark:border-amber-900/50 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-amber-700 dark:text-amber-300 uppercase tracking-wide">
+                            <Navigation className="w-3 h-3" />
+                            <span>Guia Visual ({turn.passosGuiados.length} {turn.passosGuiados.length === 1 ? 'passo' : 'passos'})</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => startAiGuidedTour(turn.passosGuiados!, 0)}
+                            className="px-2 py-0.5 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-2xs cursor-pointer transition-colors"
+                            title="Reexibir balões piscando passo a passo na tela"
+                          >
+                            <Sparkles className="w-2.5 h-2.5" />
+                            <span>Mostrar na tela</span>
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {turn.passosGuiados.map((step, sIdx) => (
+                            <button
+                              key={`${turn.id}-step-${sIdx}`}
+                              type="button"
+                              onClick={() => startAiGuidedTour(turn.passosGuiados!, sIdx)}
+                              className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 hover:bg-amber-100 dark:hover:bg-amber-950/60 border border-sky-200 dark:border-sky-800 hover:border-amber-400 text-[10px] font-semibold text-sky-900 dark:text-sky-200 cursor-pointer transition-colors"
+                              title={`Apontar balão piscando para o passo ${sIdx + 1}: ${step.titulo}`}
+                            >
+                              {sIdx + 1}. {step.titulo}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[10px] text-slate-400">
                       <span className="inline-flex items-center gap-1.5 tabular-nums">
                         <span>{turn.timestamp}</span>
