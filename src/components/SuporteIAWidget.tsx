@@ -29,9 +29,11 @@ import {
   scanVisibleUiTargets,
   startAiGuidedTour,
 } from './FloatingTips';
+import { DossieContextoIA } from '../utils/dossiesProcessos';
 
 export interface TelaContextoSnapshot {
   telaAtual: string;
+  dossie?: DossieContextoIA;
   redator?: {
     tipoDocumento: string;
     modoAvancado: boolean;
@@ -451,6 +453,16 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
   // Resumo curto e transparente do que o pop-up "vê" na tela atual
   const resumoVisaoTela = useMemo(() => {
     if (!lerContextoTela) return 'Visão da tela pausada pelo servidor';
+    if (contextoTela.dossie) {
+      const d = contextoTela.dossie;
+      const prazoTxt =
+        d.nivelPrazo === 'ENCERRADO'
+          ? 'Encerrado'
+          : d.diasRestantes < 0
+          ? `Prazo excedido (${Math.abs(d.diasRestantes)}d)`
+          : `${d.diasRestantes}d restantes`;
+      return `${d.tipoLabel} • Fase ${d.faseAtualNumero}/4 • ${prazoTxt} • LGPD OK`;
+    }
     if (contextoTela.redator && escudoRedator) {
       const r = contextoTela.redator;
       const partes = [
@@ -486,6 +498,14 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
 
   // Sugestões inteligentes adaptadas ao que realmente está na tela agora
   const sugestoesContextuais = useMemo(() => {
+    if (contextoTela.dossie) {
+      const d = contextoTela.dossie;
+      return [
+        `Estou na ${d.faseAtualTitulo} (${d.tipoLabel}). Qual a próxima peça obrigatória agora?`,
+        'Revise meu checklist do processo: existe algum risco de nulidade ou prazo crítico?',
+        'Como exportar este dossiê completo para abrir no Word, PDF ou em outro computador/celular?',
+      ];
+    }
     if (contextoTela.redator && escudoRedator) {
       const r = contextoTela.redator;
       const sugs: string[] = [];
@@ -587,6 +607,10 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
       };
     }
 
+    if (contextoTela.dossie) {
+      payload.dossie = contextoTela.dossie;
+    }
+
     if (contextoTela.geral) {
       payload.geral = contextoTela.geral;
     }
@@ -664,8 +688,29 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     }
   };
 
+  const enviarMensagemRef = useRef(enviarMensagem);
+  enviarMensagemRef.current = enviarMensagem;
+
+  useEffect(() => {
+    const handleOpenWithPrompt = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ prompt?: string }>).detail;
+      setIsOpen(true);
+      if (detail?.prompt && detail.prompt.trim()) {
+        window.setTimeout(() => {
+          enviarMensagemRef.current(detail.prompt);
+        }, 120);
+      }
+    };
+    window.addEventListener('sgep:open-ai-with-prompt', handleOpenWithPrompt);
+    return () => window.removeEventListener('sgep:open-ai-with-prompt', handleOpenWithPrompt);
+  }, []);
+
   const handleDiagnosticarTela = () => {
-    if (contextoTela.redator) {
+    if (contextoTela.dossie) {
+      enviarMensagem(
+        `Analise o dossiê aberto (${contextoTela.dossie.tipoLabel}) na minha tela agora: avalie prazo, fase atual, peças já concluídas e alertas, e me diga qual é a próxima peça exata que devo gerar e como evitar nulidade.`
+      );
+    } else if (contextoTela.redator) {
       enviarMensagem(
         'Analise os dados da minha tela do Redator Oficial agora: diga o que já está ok, o que falta preencher ou corrigir (campos, colchetes [...], SEI-RJ ou assinatura) e qual o próximo passo recomendado.'
       );

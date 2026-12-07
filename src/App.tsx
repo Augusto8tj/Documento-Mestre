@@ -223,6 +223,7 @@ import {
   UserPlus,
   AlertCircle,
   XCircle,
+  Gavel,
   Users,
   Sliders,
   Trash2,
@@ -245,7 +246,8 @@ import {
   Briefcase,
   MessageSquare,
   MoreHorizontal,
-  FilePlus2
+  FilePlus2,
+  ArrowLeftRight
 } from 'lucide-react';
 import {
   RedatorBlockId,
@@ -266,6 +268,22 @@ import {
   PendenciaNuvemMotivo,
   ItemSyncStatus,
 } from './components/SincronizarNuvemModal';
+import { ProcessosDossieModal } from './components/ProcessosDossieModal';
+import {
+  DossieBackupPayload,
+  DossieProcesso,
+  EtapaRitoTemplate,
+  buildDossieContextoAnonimizadoParaIA,
+  calcularSituacaoPrazoDossie,
+  getRegistroChaveUnica,
+  matchDocumentosDoDossie,
+} from './utils/dossiesProcessos';
+import { IntegracaoSistemasModal } from './components/IntegracaoSistemasModal';
+import {
+  DocumentoIntegracaoRecebido,
+  gerarMemorandoIntegracaoEditores,
+  montarRecriacaoParaRedator,
+} from './utils/integracaoSistemas';
 import type { GuiaAbaId } from './components/GuiaAjudaModal';
 const GuiaAjudaModal = lazy(() =>
   import('./components/GuiaAjudaModal').then(m => ({ default: m.GuiaAjudaModal }))
@@ -639,6 +657,8 @@ export default function App() {
         membrosComissao: doc.membrosComissao,
         formatoVisual: doc.formatoVisual,
         origemImportacao: doc.origemImportacao,
+        dossieId: doc.dossieId,
+        dossieEtapaId: doc.dossieEtapaId,
       };
       map[key] = snapPayload;
       // Mantém os últimos 300 documentos salvos localmente para não exceder cota do navegador
@@ -725,6 +745,8 @@ export default function App() {
         membrosComissao: (item.membrosComissao && item.membrosComissao.length > 0) ? item.membrosComissao : snap.membrosComissao,
         formatoVisual: item.formatoVisual || snap.formatoVisual,
         origemImportacao: item.origemImportacao || snap.origemImportacao,
+        dossieId: item.dossieId || snap.dossieId,
+        dossieEtapaId: item.dossieEtapaId || snap.dossieEtapaId,
       };
     });
 
@@ -1262,6 +1284,7 @@ export default function App() {
       elaboradoPorMatricula: currentUser?.matricula || undefined,
       ...(signatarioImport ? { assinadoPor: signatarioImport } : {}),
       origemImportacao: origemImportacaoMeta,
+      ...(activeDossieDraftContext?.dossieId ? { dossieId: activeDossieDraftContext.dossieId } : {}),
     };
     const metadadosImportJson = buildDocumentMetadadosJson(metaImportBase);
 
@@ -1301,6 +1324,7 @@ export default function App() {
           ...metaImportBase,
         };
         saveDocSnapshot(novoReg);
+        vincularDocumentoAoDossieAtivo(novoReg);
         setNumeracoes(prev => [novoReg, ...prev]);
         showToast(
           excedeLimitePlanilha
@@ -1383,6 +1407,7 @@ export default function App() {
       ...metaImportBase,
     };
     saveDocSnapshot(novoReg);
+    vincularDocumentoAoDossieAtivo(novoReg);
 
     const sigAudit = isAssinado
       ? ` | ASSINATURA DIGITAL PRESERVADA (${item.assinaturaDigital?.padrao || 'Digital'}) | SHA-256: ${item.assinaturaDigital?.hashSha256 || 'n/d'}${linkOrig ? ` | Original: ${linkOrig}` : ''}`
@@ -2913,6 +2938,465 @@ export default function App() {
 
   const [isModalSalvarComissaoAberto, setIsModalSalvarComissaoAberto] = useState<boolean>(false);
   const [nomeNovaComissaoSalvar, setNomeNovaComissaoSalvar] = useState<string>('');
+
+  // Módulo Processos & Dossiês (Sindicância, PAD, CAC/TAC e Coleções Multiplataforma)
+  const [dossiesProcessos, setDossiesProcessos] = useState<DossieProcesso[]>(() => {
+    try {
+      const saved = localStorage.getItem('bm_dossies_processos_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [isProcessosDossieOpen, setIsProcessosDossieOpen] = useState<boolean>(false);
+  const [selectedDossieId, setSelectedDossieId] = useState<string | null>(null);
+  const [isSyncingDossiesCloud, setIsSyncingDossiesCloud] = useState<boolean>(false);
+  const [activeDossieDraftContext, setActiveDossieDraftContext] = useState<{
+    dossieId: string;
+    etapaId?: string;
+    tituloProcesso: string;
+    numeroProcesso: string;
+  } | null>(null);
+
+  const persistirDossiesProcessos = (novaLista: DossieProcesso[]) => {
+    setDossiesProcessos(novaLista);
+    try {
+      localStorage.setItem('bm_dossies_processos_v1', JSON.stringify(novaLista));
+    } catch {}
+    if (useRealApi && currentUser?.token) {
+      setIsSyncingDossiesCloud(true);
+      syncConfigSistemaCloud('DOSSIES_PROCESSOS', novaLista).finally(() => {
+        setIsSyncingDossiesCloud(false);
+      });
+    }
+  };
+
+  const handleSaveDossie = (dossie: DossieProcesso) => {
+    const exists = dossiesProcessos.some(d => d.id === dossie.id);
+    const next = exists
+      ? dossiesProcessos.map(d => (d.id === dossie.id ? dossie : d))
+      : [dossie, ...dossiesProcessos];
+    persistirDossiesProcessos(next);
+  };
+
+  const handleDeleteDossie = (id: string) => {
+    const next = dossiesProcessos.filter(d => d.id !== id);
+    persistirDossiesProcessos(next);
+    if (selectedDossieId === id) {
+      setSelectedDossieId(next[0]?.id || null);
+    }
+    showToast('Dossiê excluído (os documentos no Livro de Numeração permanecem preservados).');
+  };
+
+  const handleImportDossieBackup = (payload: DossieBackupPayload) => {
+    const dossieImportado = {
+      ...payload.dossie,
+      atualizadoEm: new Date().toISOString(),
+    };
+    const exists = dossiesProcessos.some(d => d.id === dossieImportado.id);
+    const nextDossies = exists
+      ? dossiesProcessos.map(d => (d.id === dossieImportado.id ? dossieImportado : d))
+      : [dossieImportado, ...dossiesProcessos];
+    persistirDossiesProcessos(nextDossies);
+
+    if (Array.isArray(payload.documentos) && payload.documentos.length > 0) {
+      setNumeracoes(prev => {
+        const existingKeys = new Set(prev.map(r => getRegistroChaveUnica(r)));
+        const novos = payload.documentos.filter(doc => !existingKeys.has(getRegistroChaveUnica(doc)));
+        novos.forEach(doc => saveDocSnapshot(doc));
+        if (novos.length === 0) return prev;
+        return [...novos, ...prev];
+      });
+    }
+  };
+
+  const vincularDocumentoAoDossieAtivo = (reg: RegistroNumeracao) => {
+    const dId = reg.dossieId || activeDossieDraftContext?.dossieId;
+    if (!dId) return;
+    const key = getRegistroChaveUnica(reg);
+    setDossiesProcessos(prev => {
+      let changed = false;
+      const next = prev.map(d => {
+        if (d.id !== dId) return d;
+        if ((d.documentosVinculadosKeys || []).includes(key)) return d;
+        changed = true;
+        return {
+          ...d,
+          documentosVinculadosKeys: [...(d.documentosVinculadosKeys || []), key],
+          atualizadoEm: new Date().toISOString(),
+        };
+      });
+      if (changed) {
+        try {
+          localStorage.setItem('bm_dossies_processos_v1', JSON.stringify(next));
+        } catch {}
+        if (useRealApi && currentUser?.token) {
+          syncConfigSistemaCloud('DOSSIES_PROCESSOS', next);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleGerarPecaDoDossie = (dossie: DossieProcesso, etapa: EtapaRitoTemplate) => {
+    const modeloEncontrado = etapa.modeloId
+      ? modelos.find(m => (m.ID || '').toUpperCase() === etapa.modeloId!.toUpperCase())
+      : undefined;
+
+    setEditingSavedDoc(null);
+    setIsRedatorDevolucaoOpen(false);
+    setRedatorDevolucaoMotivo('');
+    setRedatorNotaAssessoria('');
+    setRedatorNumero('');
+    setRedatorEmNomeDe(false);
+    setRedatorAutoridadeDelegadaId('PROPRIO');
+
+    const tipoDocAlvo = (modeloEncontrado?.TipoDocumento || etapa.tipoDocumento || 'ATO').toUpperCase() as RedatorTipoDocumento;
+    handleSelecionarTipoRedator(tipoDocAlvo);
+
+    const secAlvo = resolveCanonicalSecretariaName(
+      dossie.secretaria || (activeSecretaria !== 'TODAS' ? activeSecretaria : listaSecretariasDoUsuario[0] || ''),
+      secretarias
+    );
+    if (secAlvo) setRedatorSecretaria(secAlvo);
+
+    setRedatorAssunto(modeloEncontrado?.Assunto || modeloEncontrado?.Titulo || etapa.titulo);
+    setRedatorProcessoSei(dossie.numeroProcesso || '');
+    setRedatorReferenciaDoc(
+      [dossie.portariaInstauracao, dossie.numeroProcesso ? `Processo ${dossie.numeroProcesso}` : '']
+        .filter(Boolean)
+        .join(' • ')
+    );
+
+    // Preenche automaticamente placeholders com dados da Comissão e Portaria do Dossiê
+    const pres = dossie.comissao?.find(m => m.funcao.toLowerCase().includes('presidente')) || dossie.comissao?.[0];
+    const secr = dossie.comissao?.find(m => m.funcao.toLowerCase().includes('secret')) || dossie.comissao?.[1];
+    const vog = dossie.comissao?.find(m => m.funcao.toLowerCase().includes('vogal') || m.funcao.toLowerCase().includes('membro')) || dossie.comissao?.[2];
+
+    let textoBase = modeloEncontrado?.Texto || `Processo: ${dossie.numeroProcesso || '[Nº PROCESSO]'}\nPortaria: ${dossie.portariaInstauracao || '[PORTARIA]'}\n\n[Redigir o teor da peça: ${etapa.titulo}]`;
+    if (dossie.portariaInstauracao) {
+      textoBase = textoBase.replace(/\[(?:NÚMERO DA )?PORTARIA[^\]]*\]/gi, dossie.portariaInstauracao);
+    }
+    if (dossie.numeroProcesso) {
+      textoBase = textoBase.replace(/\[(?:NÚMERO DO )?PROCESSO[^\]]*\]/gi, dossie.numeroProcesso);
+    }
+    if (pres?.nome) {
+      textoBase = textoBase.replace(/\[(?:NOME DO\(A\) )?PRESIDENTE[^\]]*\]/gi, `${pres.nome}${pres.matricula ? ` (Mat. ${pres.matricula})` : ''}`);
+    }
+    if (secr?.nome) {
+      textoBase = textoBase.replace(/\[(?:NOME DO\(A\) )?SECRETÁRI[OA][^\]]*\]/gi, `${secr.nome}${secr.matricula ? ` (Mat. ${secr.matricula})` : ''}`);
+    }
+    if (vog?.nome) {
+      textoBase = textoBase.replace(/\[(?:NOME DO\(A\) )?VOGAL[^\]]*\]/gi, `${vog.nome}${vog.matricula ? ` (Mat. ${vog.matricula})` : ''}`);
+    }
+    setRedatorTexto(textoBase);
+
+    if (etapa.modoAssinaturaRecomendado === 'COMISSAO_PAD' || etapa.modoAssinaturaRecomendado === 'TAC_CAC') {
+      const membrosValidos = (dossie.comissao || []).filter(m => m.nome.trim());
+      if (membrosValidos.length > 0) {
+        setRedatorMembrosComissao(
+          dossie.comissao.map((m, i) => ({
+            id: m.id || `dos-m-${i + 1}`,
+            nome: m.nome || `[Nome do Membro ${i + 1}]`,
+            funcao: m.funcao || (i === 0 ? 'Presidente' : i === 1 ? 'Secretário(a)' : 'Vogal'),
+            matricula: m.matricula || '----',
+            cargoEfetivo: m.cargoEfetivo || 'Servidor Público Municipal',
+          }))
+        );
+      }
+      setRedatorModoAssinatura(etapa.modoAssinaturaRecomendado);
+      setRedatorModoAvancado(true);
+    } else {
+      setRedatorModoAssinatura('INDIVIDUAL');
+    }
+
+    setActiveDossieDraftContext({
+      dossieId: dossie.id,
+      etapaId: etapa.id,
+      tituloProcesso: dossie.titulo,
+      numeroProcesso: dossie.numeroProcesso,
+    });
+    setIsProcessosDossieOpen(false);
+    setIsRedatorModalOpen(true);
+    showToast(
+      `Peça "${etapa.titulo}"${etapa.modeloId ? ` (${etapa.modeloId})` : ''} aberta no Redator vinculada ao dossiê "${dossie.titulo}"!`
+    );
+  };
+
+  const dossiesVisiveisEscopo = useMemo(() => {
+    if (!currentUser) return [];
+    if (currentUser.nivel === 'ADMIN') {
+      if (activeSecretaria === 'TODAS') return dossiesProcessos;
+      return dossiesProcessos.filter(
+        d => !d.secretaria || isSameSecretaria(d.secretaria, activeSecretaria, secretarias)
+      );
+    }
+    return dossiesProcessos.filter(d => {
+      if (d.criadoPor && currentUser.matricula && d.criadoPor.includes(currentUser.matricula)) return true;
+      return !d.secretaria || isUserAuthorizedForSecretaria(currentUser, d.secretaria, secretarias);
+    });
+  }, [dossiesProcessos, currentUser, activeSecretaria, secretarias]);
+
+  const resumoDossiesStats = useMemo(() => {
+    const ativos = dossiesVisiveisEscopo.filter(d => d.status !== 'ENCERRADO' && d.status !== 'ARQUIVADO');
+    const alertaPrazo = ativos.filter(d => {
+      const p = calcularSituacaoPrazoDossie(d);
+      return p.nivelAlerta === 'CRITICO' || p.nivelAlerta === 'VENCIDO';
+    }).length;
+    return { ativos: ativos.length, alertaPrazo };
+  }, [dossiesVisiveisEscopo]);
+
+  // Módulo Central de Integrações SGEP (Estágio Probatório) & SGRH (Recursos Humanos) — PMRC-BRIDGE v1
+  const [isIntegracaoModalOpen, setIsIntegracaoModalOpen] = useState<boolean>(false);
+  const [integracaoCloudInbox, setIntegracaoCloudInbox] = useState<DocumentoIntegracaoRecebido[]>(() => {
+    try {
+      const saved = localStorage.getItem('bm_integracao_cloud_inbox_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
+  const handleMirrorIntegracaoToGasCloud = async (doc: DocumentoIntegracaoRecebido) => {
+    setIntegracaoCloudInbox(prev => {
+      const idx = prev.findIndex(item => item.protocolo === doc.protocolo || item.id === doc.id);
+      const next = idx >= 0
+        ? prev.map((item, i) => (i === idx ? { ...item, ...doc } : item))
+        : [doc, ...prev];
+      try {
+        localStorage.setItem('bm_integracao_cloud_inbox_v1', JSON.stringify(next.slice(0, 100)));
+      } catch {}
+      return next;
+    });
+
+    if (!useRealApi || !currentUser?.token) return;
+    try {
+      await postGasWithRetry({
+        action: 'RECEBER_DOCUMENTO_EXTERNO',
+        token: currentUser.token,
+        id: doc.id,
+        protocolo: doc.protocolo,
+        sistemaOrigem: doc.sistemaOrigem,
+        categoriaOrigem: doc.categoriaOrigem,
+        tipoDocumentoSugerido: doc.tipoDocumentoSugerido,
+        titulo: doc.titulo,
+        assunto: doc.assunto,
+        numeroExterno: doc.numeroExterno || '',
+        idExterno: doc.idExterno || '',
+        dataDocumento: doc.dataDocumento || '',
+        processoSei: doc.processoSei || '',
+        secretaria: doc.secretaria,
+        departamento: doc.departamento || '',
+        servidorAlvoNome: doc.servidorAlvoNome || '',
+        servidorAlvoMatricula: doc.servidorAlvoMatricula || '',
+        servidorAlvoCargo: doc.servidorAlvoCargo || '',
+        emissorOrigem: doc.emissorOrigem || '',
+        conteudoTexto: doc.conteudoTexto || '',
+        dadosEstruturados: doc.dadosEstruturados || {},
+        pdfNomeArquivo: doc.pdfNomeArquivo || '',
+        pdfTamanhoBytes: doc.pdfTamanhoBytes || 0,
+        temPdfOriginal: doc.temPdfOriginal,
+        hashSha256: doc.hashSha256,
+        status: doc.status,
+        recebidoEm: doc.recebidoEm,
+        numeroDocsPmrc: doc.numeroDocsPmrc || '',
+        dossieId: doc.dossieId || '',
+        origemEnvio: doc.origemEnvio || 'GAS_NUVEM',
+      });
+    } catch {
+      // Espelhamento best-effort na planilha GAS v4.9 (não bloqueia a operação local/servidor)
+    }
+  };
+
+  const handleRecriarDocumentoIntegrado = (
+    doc: DocumentoIntegracaoRecebido,
+    payload: ReturnType<typeof montarRecriacaoParaRedator>
+  ) => {
+    setEditingSavedDoc(null);
+    setIsRedatorDevolucaoOpen(false);
+    setRedatorDevolucaoMotivo('');
+    setRedatorNotaAssessoria('');
+    setRedatorNumero('');
+    setRedatorEmNomeDe(false);
+    setRedatorAutoridadeDelegadaId('PROPRIO');
+
+    const tipoDocAlvo = normalizeDocumentTypeCode(payload.tipoDocumento || doc.tipoDocumentoSugerido || 'OFICIO');
+    handleSelecionarTipoRedator(tipoDocAlvo);
+
+    const secAlvo = resolveCanonicalSecretariaName(
+      payload.secretaria || doc.secretaria || (activeSecretaria !== 'TODAS' ? activeSecretaria : listaSecretariasDoUsuario[0] || ''),
+      secretarias
+    );
+    if (secAlvo) setRedatorSecretaria(secAlvo);
+
+    setRedatorAssunto(payload.assunto || doc.assunto || doc.titulo);
+    setRedatorDestinatario(payload.destinatario || doc.secretaria || '');
+    setRedatorReferenciaDoc(payload.referencia || `Integração ${doc.sistemaOrigem} • ${doc.protocolo}`);
+    setRedatorProcessoSei(payload.processoSei || doc.processoSei || '');
+    setRedatorTexto(payload.textoRecriado || doc.conteudoTexto || '');
+    setRedatorModoAssinatura(payload.modoAssinatura || 'INDIVIDUAL');
+
+    setIsIntegracaoModalOpen(false);
+    setIsRedatorModalOpen(true);
+    showToast(
+      `Documento ${doc.protocolo} (${doc.sistemaOrigem}) recriado no Redator Oficial com metadados preservados!`,
+      'Recriação Concluída'
+    );
+  };
+
+  const handleCatalogarDocumentoIntegrado = async (
+    doc: DocumentoIntegracaoRecebido,
+    dossieIdOpcional?: string
+  ): Promise<string | null> => {
+    const tipoDoc = normalizeDocumentTypeCode(doc.tipoDocumentoSugerido || 'OFICIO');
+    const secAlvo = resolveCanonicalSecretariaName(
+      doc.secretaria || (activeSecretaria !== 'TODAS' ? activeSecretaria : listaSecretariasDoUsuario[0] || currentUser?.secretaria || ''),
+      secretarias
+    ) || currentUser?.secretaria || 'Secretaria Municipal de Administração';
+    const deptoAlvo = doc.departamento || currentUser?.departamento || '';
+    const servidorIdentificado = currentUser
+      ? `${currentUser.nome} (${currentUser.matricula})`
+      : `Integração ${doc.sistemaOrigem}`;
+    const numeroCatalogo = (doc.numeroExterno || '').trim() || doc.protocolo;
+    const assuntoFinal = (doc.assunto || doc.titulo || `Documento ${doc.sistemaOrigem}`).trim();
+    const payloadRecriacao = montarRecriacaoParaRedator(doc);
+    const destinatarioFinal = (payloadRecriacao.destinatario || secAlvo).trim();
+    const conteudoCatalogo = (payloadRecriacao.textoRecriado || doc.conteudoTexto || assuntoFinal).slice(0, 45000);
+    const origemImportacao: OrigemImportacaoDocumento = {
+      arquivoOriginal: doc.pdfNomeArquivo || `${doc.protocolo}.pdf`,
+      formatoOriginal: 'PDF',
+      hashSha256: doc.hashSha256 || undefined,
+      resumoCatalogacao: `Integração ${doc.sistemaOrigem} (${doc.categoriaOrigem || 'Documento'}) • Protocolo ${doc.protocolo}`,
+    };
+
+    const metaIntegracao = {
+      referenciaDoc: payloadRecriacao.referencia,
+      origemImportacao,
+      ...(dossieIdOpcional ? { dossieId: dossieIdOpcional } : {}),
+    };
+
+    let dataHoraSalva = doc.recebidoEm || new Date().toISOString();
+    if (useRealApi && currentUser?.token) {
+      const gasCat = await postGasWithRetry({
+        action: 'CATALOGAR_DOCUMENTO',
+        numeroOriginal: numeroCatalogo,
+        tipoDocumento: tipoDoc,
+        assunto: assuntoFinal,
+        destinatario: destinatarioFinal,
+        secretaria: secAlvo,
+        departamento: deptoAlvo,
+        servidor: servidorIdentificado,
+        processoSei: doc.processoSei || '',
+        conteudo: conteudoCatalogo,
+        metadadosJson: JSON.stringify(metaIntegracao),
+        usuarioLogado: servidorIdentificado,
+        token: currentUser.token,
+      });
+      if (gasCat.ok && gasCat.json?.dataHora) {
+        dataHoraSalva = gasCat.json.dataHora;
+      }
+    }
+
+    const novoReg: RegistroNumeracao = {
+      dataHora: dataHoraSalva,
+      tipoDocumento: tipoDoc,
+      numero: numeroCatalogo,
+      assunto: assuntoFinal,
+      usuario: servidorIdentificado,
+      servidor: servidorIdentificado,
+      destinatario: destinatarioFinal,
+      secretaria: secAlvo,
+      departamento: deptoAlvo,
+      incluirSigla: false,
+      ...(doc.processoSei ? { processoSei: doc.processoSei } : {}),
+      conteudo: conteudoCatalogo,
+      referenciaDoc: payloadRecriacao.referencia,
+      origemImportacao,
+      ...(dossieIdOpcional ? { dossieId: dossieIdOpcional } : {}),
+    };
+
+    saveDocSnapshot(novoReg);
+    if (dossieIdOpcional) {
+      vincularDocumentoAoDossieAtivo(novoReg);
+    }
+
+    setNumeracoes(prev => {
+      const targetKey = getDocSnapshotKey(novoReg);
+      const existsIdx = prev.findIndex(r => getDocSnapshotKey(r) === targetKey);
+      if (existsIdx !== -1) {
+        const clone = [...prev];
+        clone[existsIdx] = { ...clone[existsIdx], ...novoReg };
+        return clone;
+      }
+      return [novoReg, ...prev];
+    });
+    setLogs(prev => [{
+      dataHora: new Date().toISOString(),
+      usuario: servidorIdentificado,
+      acao: 'CATALOGAR_DOCUMENTO',
+      docId: numeroCatalogo,
+      detalhes: `Integração ${doc.sistemaOrigem} (${doc.protocolo}) catalogada no Livro como ${tipoDoc} ${numeroCatalogo} | SHA-256: ${doc.hashSha256 || 'n/d'}`,
+    }, ...prev]);
+
+    await handleMirrorIntegracaoToGasCloud({
+      ...doc,
+      status: 'CATALOGADO',
+      numeroDocsPmrc: numeroCatalogo,
+      ...(dossieIdOpcional ? { dossieId: dossieIdOpcional } : {}),
+    });
+
+    return numeroCatalogo;
+  };
+
+  const handleEmitirMemorandoIntegracao = (
+    memo: ReturnType<typeof gerarMemorandoIntegracaoEditores>
+  ) => {
+    setEditingSavedDoc(null);
+    setIsRedatorDevolucaoOpen(false);
+    setRedatorDevolucaoMotivo('');
+    setRedatorNotaAssessoria('');
+    setRedatorNumero('');
+    setRedatorEmNomeDe(false);
+    setRedatorAutoridadeDelegadaId('PROPRIO');
+
+    handleSelecionarTipoRedator('MEMORANDO');
+    const secAlvo = resolveCanonicalSecretariaName(
+      activeSecretaria !== 'TODAS' ? activeSecretaria : listaSecretariasDoUsuario[0] || currentUser?.secretaria || '',
+      secretarias
+    );
+    if (secAlvo) setRedatorSecretaria(secAlvo);
+    setRedatorAssunto(memo.assunto);
+    setRedatorDestinatario(memo.destinatario);
+    setRedatorVocativo(memo.vocativo);
+    setRedatorReferenciaDoc('Protocolo PMRC-BRIDGE v1 • Integração SGEP & SGRH');
+    setRedatorTexto(memo.texto);
+    setRedatorModoAssinatura('INDIVIDUAL');
+
+    setIsIntegracaoModalOpen(false);
+    setIsRedatorModalOpen(true);
+    showToast(
+      'Memorando Técnico de Integração (SGEP & SGRH) aberto no Redator Oficial! Gere o número oficial e imprima ou baixe em Word.',
+      'Memorando Pronto'
+    );
+  };
+
+  const handleVincularIntegradoAoDossie = async (
+    doc: DocumentoIntegracaoRecebido,
+    dossieId: string
+  ) => {
+    const dossieAlvo = dossiesProcessos.find(d => d.id === dossieId);
+    const numeroReg = await handleCatalogarDocumentoIntegrado(doc, dossieId);
+    if (numeroReg) {
+      showToast(
+        `Documento ${doc.protocolo} (${doc.sistemaOrigem}) catalogado (${numeroReg}) e vinculado ao dossiê "${dossieAlvo?.titulo || dossieId}"!`,
+        'Vinculado ao Dossiê'
+      );
+    }
+  };
 
   const aplicarPerfilEstiloDocumental = (
     style: PerfilEstiloDocumental,
@@ -5340,6 +5824,7 @@ export default function App() {
 
   // Abrir Redator Oficial a partir da Central de Início ou cabeçalho (opcionalmente pré-selecionando o tipo)
   const handleAbrirRedatorComTipo = (tipoInicial?: RedatorTipoDocumento, iniciarParaChefia: boolean = false) => {
+    setActiveDossieDraftContext(null);
     setEditingSavedDoc(null);
     setIsRedatorDevolucaoOpen(false);
     setRedatorDevolucaoMotivo('');
@@ -5594,6 +6079,7 @@ export default function App() {
       'redigidoEmNomeDe', 'exibirRodapeElaborador', 'notaAssessoria',
       'modoAssinatura', 'segundoSignatario', 'segundoCargo', 'segundaSecretaria', 'segundaMatricula',
       'membrosComissao', 'formatoVisual', 'origemImportacao',
+      'dossieId', 'dossieEtapaId',
       'ultimaEdicaoPor'
     ];
     keys.forEach(k => {
@@ -5682,7 +6168,7 @@ export default function App() {
   };
 
   const syncConfigSistemaCloud = async (
-    chave: 'QUADRO_FUNCOES_OFICIAIS' | 'QUADRO_CARGOS_EFETIVOS' | 'COMISSOES_SALVAS',
+    chave: 'QUADRO_FUNCOES_OFICIAIS' | 'QUADRO_CARGOS_EFETIVOS' | 'COMISSOES_SALVAS' | 'DOSSIES_PROCESSOS',
     valor: unknown
   ) => {
     if (!useRealApi || !currentUser?.token) return;
@@ -6244,6 +6730,39 @@ export default function App() {
               setComissoesSalvas(json.configSistema.comissoesSalvas);
               try { localStorage.setItem('bm_comissoes_salvas', JSON.stringify(json.configSistema.comissoesSalvas)); } catch {}
             }
+            if (Array.isArray(json.configSistema.dossiesProcessos) && json.configSistema.dossiesProcessos.length > 0) {
+              setDossiesProcessos(prev => {
+                const byId = new Map<string, DossieProcesso>();
+                prev.forEach(d => byId.set(d.id, d));
+                (json.configSistema.dossiesProcessos as DossieProcesso[]).forEach(cloudDos => {
+                  if (!cloudDos?.id) return;
+                  const localDos = byId.get(cloudDos.id);
+                  if (!localDos || new Date(cloudDos.atualizadoEm || 0).getTime() >= new Date(localDos.atualizadoEm || 0).getTime()) {
+                    byId.set(cloudDos.id, cloudDos);
+                  }
+                });
+                const merged = Array.from(byId.values());
+                try { localStorage.setItem('bm_dossies_processos_v1', JSON.stringify(merged)); } catch {}
+                return merged;
+              });
+            }
+          }
+          if (Array.isArray(json.integracaoCaixa)) {
+            setIntegracaoCloudInbox(prev => {
+              const byKey = new Map<string, DocumentoIntegracaoRecebido>();
+              prev.forEach(item => byKey.set(item.protocolo || item.id, item));
+              (json.integracaoCaixa as DocumentoIntegracaoRecebido[]).forEach(cloudItem => {
+                if (!cloudItem?.protocolo && !cloudItem?.id) return;
+                byKey.set(cloudItem.protocolo || cloudItem.id, cloudItem);
+              });
+              const merged = Array.from(byKey.values()).sort(
+                (a, b) => new Date(b.recebidoEm || 0).getTime() - new Date(a.recebidoEm || 0).getTime()
+              );
+              try {
+                localStorage.setItem('bm_integracao_cloud_inbox_v1', JSON.stringify(merged.slice(0, 100)));
+              } catch {}
+              return merged;
+            });
           }
           if (json.minhasPreferenciasJson) {
             hydrateUserPreferenciasFromCloud(matriculaOverride || currentUser?.matricula, json.minhasPreferenciasJson);
@@ -7038,12 +7557,20 @@ export default function App() {
       formatoVisual: formatoVisualEmitido,
     };
 
+    const dossieVinculoMeta = activeDossieDraftContext
+      ? {
+          dossieId: activeDossieDraftContext.dossieId,
+          ...(activeDossieDraftContext.etapaId ? { dossieEtapaId: activeDossieDraftContext.etapaId } : {}),
+        }
+      : {};
+
     const metadadosDocJson = buildDocumentMetadadosJson({
       referenciaDoc: redatorReferenciaDoc.trim() || undefined,
       vocativo: redatorVocativo.trim(),
       fecho: redatorFecho,
       estiloId: activeDocumentStyle.id,
       ...delegationMeta,
+      ...dossieVinculoMeta,
     });
 
     // FLUXO EM LOTE INDIVIDUALIZADO: 1 número oficial sequencial por destinatário
@@ -7114,9 +7641,11 @@ export default function App() {
           fecho: redatorFecho,
           estiloId: activeDocumentStyle.id,
           ...delegationMeta,
+          ...dossieVinculoMeta,
         };
 
         saveDocSnapshot(novoRegItem);
+        vincularDocumentoAoDossieAtivo(novoRegItem);
         listaBaseNumeracoes = [novoRegItem, ...listaBaseNumeracoes];
         novosRegistros.push(novoRegItem);
         novosLogs.push({
@@ -7244,8 +7773,10 @@ export default function App() {
           fecho: redatorFecho,
           estiloId: activeDocumentStyle.id,
           ...delegationMeta,
+          ...dossieVinculoMeta,
         };
         saveDocSnapshot(novoReg);
+        vincularDocumentoAoDossieAtivo(novoReg);
         const oldMinutaId = editingSavedDoc?.minutaId;
         setNumeracoes(prev => {
           const withoutOldMinuta = oldMinutaId
@@ -7312,6 +7843,7 @@ export default function App() {
       fecho: redatorFecho,
       estiloId: activeDocumentStyle.id,
       ...delegationMeta,
+      ...dossieVinculoMeta,
     };
 
     const novoLog: RegistroLog = {
@@ -7325,6 +7857,7 @@ export default function App() {
     };
 
     saveDocSnapshot(novoReg);
+    vincularDocumentoAoDossieAtivo(novoReg);
     setNumeracoes(prev => {
       const withoutOldMinuta = editingSavedDoc?.minutaId
         ? prev.filter(item => item.minutaId !== editingSavedDoc.minutaId)
@@ -12475,6 +13008,44 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                 <button
                   type="button"
+                  id="btn-abrir-dossies"
+                  data-tip="dossies"
+                  onClick={() => setIsProcessosDossieOpen(true)}
+                  className={`relative hidden md:flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm active:scale-95 cursor-pointer border shrink-0 ${
+                    resumoDossiesStats.alertaPrazo > 0
+                      ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400'
+                      : 'bg-indigo-700 hover:bg-indigo-600 text-white border-indigo-400/40'
+                  }`}
+                  title="Processos & Dossiês: conduza Sindicâncias, PADs, CAC/TAC e coleções de documentos com trilha guiada, controle de prazos e exportação multiplataforma"
+                >
+                  <Gavel className="w-3.5 h-3.5 shrink-0" />
+                  <span>Processos / PAD</span>
+                  {resumoDossiesStats.ativos > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-slate-950/70 text-amber-200 leading-tight">
+                      {resumoDossiesStats.ativos}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  id="btn-abrir-integracoes"
+                  data-tip="integracoes"
+                  onClick={() => setIsIntegracaoModalOpen(true)}
+                  className="relative hidden md:flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold transition-all shadow-sm active:scale-95 cursor-pointer border border-teal-400/40 shrink-0"
+                  title="Central de Integrações SGEP & SGRH: recepcionar, armazenar e recriar PDFs + Memorando técnico para os editores"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                  <span>Integrações</span>
+                  {integracaoCloudInbox.filter(d => d.status === 'RECEBIDO').length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-amber-400 text-slate-950 leading-tight">
+                      {integracaoCloudInbox.filter(d => d.status === 'RECEBIDO').length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   id="btn-importar-catalogar-docs"
                   onClick={() => setIsImportCatalogModalOpen(true)}
                   className="hidden md:flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition-all shadow-sm active:scale-95 cursor-pointer border border-sky-400/30 shrink-0"
@@ -12630,6 +13201,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   setPastaChefiaInitialTab(tab);
                   setIsPastaChefiaOpen(true);
                 }}
+                totalDossiesAtivos={resumoDossiesStats.ativos}
+                totalDossiesAlertaPrazo={resumoDossiesStats.alertaPrazo}
+                onAbrirDossies={() => setIsProcessosDossieOpen(true)}
+                totalIntegracaoRecebidos={integracaoCloudInbox.filter(d => d.status === 'RECEBIDO').length}
+                onAbrirIntegracoes={() => setIsIntegracaoModalOpen(true)}
                 formatDataHoraExibicao={formatDataHoraExibicao}
               />
             ) : (
@@ -22245,7 +22821,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
       {/* Pop-up Flutuante de Suporte IA em Tempo Real (com Visão Contextual da Tela + Escudo LGPD) */}
       {currentUser && (() => {
-        const telaAtualSuporte = isRedatorModalOpen
+        const dossieAtivoParaIA = isProcessosDossieOpen
+          ? (dossiesVisiveisEscopo.find(d => d.id === selectedDossieId) || dossiesVisiveisEscopo[0] || null)
+          : null;
+        const dossieContextoAnonimizado = dossieAtivoParaIA
+          ? buildDossieContextoAnonimizadoParaIA(
+              dossieAtivoParaIA,
+              matchDocumentosDoDossie(dossieAtivoParaIA, numeracoes)
+            )
+          : undefined;
+
+        const telaAtualSuporte = isIntegracaoModalOpen
+          ? 'Central de Integrações (SGEP & SGRH)'
+          : isProcessosDossieOpen
+          ? 'Processos & Dossiês (Sindicância / PAD)'
+          : isRedatorModalOpen
           ? 'Redator Oficial'
           : isAdminModalOpen
           ? 'Gestão Administrativa'
@@ -22272,6 +22862,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             userName={currentUser.nome || ''}
             contextoTela={{
               telaAtual: telaAtualSuporte,
+              dossie: dossieContextoAnonimizado,
               redator: isRedatorModalOpen
                 ? {
                     tipoDocumento: redatorTipo,
@@ -22342,6 +22933,82 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           }
           onExcluirMinuta={handleExcluirMinuta}
           onNovaRedacaoParaChefe={() => handleAbrirRedatorComTipo(undefined, true)}
+        />
+      )}
+
+      {/* Modal de Processos & Dossiês (Sindicância, PAD, CAC/TAC e Coleções Multiplataforma) */}
+      {currentUser && (
+        <ProcessosDossieModal
+          isOpen={isProcessosDossieOpen}
+          onClose={() => setIsProcessosDossieOpen(false)}
+          dossies={dossiesVisiveisEscopo}
+          selectedDossieId={selectedDossieId}
+          onSelectDossieId={setSelectedDossieId}
+          onSaveDossie={handleSaveDossie}
+          onDeleteDossie={handleDeleteDossie}
+          onImportBackup={handleImportDossieBackup}
+          numeracoes={numeracoesFiltradas}
+          comissoesSalvas={comissoesSalvas}
+          secretariasDisponiveis={
+            currentUser.nivel === 'ADMIN'
+              ? secretarias.map(s => s.nome)
+              : listaSecretariasDoUsuario
+          }
+          activeSecretaria={
+            activeSecretaria !== 'TODAS'
+              ? activeSecretaria
+              : listaSecretariasDoUsuario[0] || currentUser.secretaria || ''
+          }
+          currentUser={currentUser}
+          isSyncingCloud={isSyncingDossiesCloud}
+          onGerarPecaNoRedator={handleGerarPecaDoDossie}
+          onAbrirDocumentoNoRedator={(doc) => {
+            setIsProcessosDossieOpen(false);
+            handleEditarDocumentoSalvo(doc);
+          }}
+          onVisualizarDocumento={(doc) =>
+            handleVisualizarDocumentoSalvoTimbrado(
+              doc,
+              `${doc.tipoDocumento} nº ${doc.numero} aberto em papel timbrado!`
+            )
+          }
+          onAbrirImportadorExterno={(dossie) => {
+            setActiveDossieDraftContext({
+              dossieId: dossie.id,
+              tituloProcesso: dossie.titulo,
+              numeroProcesso: dossie.numeroProcesso,
+            });
+            setIsProcessosDossieOpen(false);
+            setIsImportCatalogModalOpen(true);
+          }}
+          onShowToast={(msg) => showToast(msg)}
+        />
+      )}
+
+      {/* Modal Central de Integrações SGEP & SGRH (PMRC-BRIDGE v1) */}
+      {currentUser && (
+        <IntegracaoSistemasModal
+          isOpen={isIntegracaoModalOpen}
+          onClose={() => setIsIntegracaoModalOpen(false)}
+          currentUser={currentUser}
+          activeSecretaria={
+            activeSecretaria !== 'TODAS'
+              ? activeSecretaria
+              : listaSecretariasDoUsuario[0] || currentUser.secretaria || ''
+          }
+          secretariasDisponiveis={
+            currentUser.nivel === 'ADMIN'
+              ? secretarias.map(s => s.nome)
+              : listaSecretariasDoUsuario
+          }
+          dossiesDisponiveis={dossiesVisiveisEscopo}
+          cloudInboxExtra={integracaoCloudInbox}
+          onMirrorToGasCloud={handleMirrorIntegracaoToGasCloud}
+          onRecriarNoRedator={handleRecriarDocumentoIntegrado}
+          onCatalogarNoLivro={(doc) => handleCatalogarDocumentoIntegrado(doc)}
+          onEmitirMemorandoNoRedator={handleEmitirMemorandoIntegracao}
+          onVincularAoDossie={handleVincularIntegradoAoDossie}
+          onShowToast={(msg, title, isError) => showToast(msg, title, isError)}
         />
       )}
 

@@ -78,6 +78,9 @@ export interface RegistroNumeracao {
   membrosComissao?: MembroComissao[];
   formatoVisual?: FormatoVisualDocumento;
   origemImportacao?: OrigemImportacaoDocumento;
+  // Vínculo com módulo Processos & Dossiês (Sindicância, PAD, CAC/TAC, Processo Adm)
+  dossieId?: string;
+  dossieEtapaId?: string;
 }
 
 export interface FormatoVisualDocumento {

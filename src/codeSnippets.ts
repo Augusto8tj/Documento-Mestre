@@ -1,7 +1,7 @@
 export const APPS_SCRIPT_CODE = `// =================================================================
 //   Prefeitura Municipal de Rio Claro – RJ
-//   Banco Mestre Administrativo Municipal — Backend API v4.7 (GAS)
-//   Versão Produção: Livro Completo + Catalogação OCR/Importação + Pasta da Chefia em Nuvem + Delegações + Preferências + Auditoria + ConfigSistema
+//   Banco Mestre Administrativo Municipal — Backend API v4.9 (GAS)
+//   Versão Produção: Livro Completo + Central de Integrações (SGEP & SGRH) + Processos & Dossiês (Sindicância/PAD) + Catalogação OCR/Importação + Pasta da Chefia em Nuvem + Delegações + Preferências + Auditoria + ConfigSistema
 //
 //   Resumo das Melhorias e Correções Integradas:
 //   1. Autenticação 100% Retrocompatível (confereSenha Híbrida):
@@ -15,7 +15,7 @@ export const APPS_SCRIPT_CODE = `// ============================================
 //      A: DataHora | B: TipoDocumento | C: Numero | D: Assunto
 //      E: Servidor | F: Destinatario | G: Secretaria | H: Departamento
 //      I: ProcessoSEI | J: Conteudo | K: UltimaEdicao | L: TotalEdicoes | M: MetadadosJSON
-//      + Função manual 1-clique garantirEstruturaV47() para criar todas as colunas/abas imediatamente.
+//      + Função manual 1-clique garantirEstruturaV49() para criar todas as colunas/abas imediatamente.
 //   4. Pasta da Chefia em Nuvem (aba 'MinutasChefia'):
 //      Sincronização entre computadores com validação de sessão, elaboração, devolução e aprovação.
 //   5. Isolamento Estrito no Servidor por Secretaria, Departamento e Acessibilidade:
@@ -25,12 +25,14 @@ export const APPS_SCRIPT_CODE = `// ============================================
 //      - GERAR_NUMERO / CATALOGAR_DOCUMENTO validam permissão de Secretaria e fixam Departamento conforme escopo.
 //      - Sequencial independente por pasta (001/ano) e proteção do histórico SEAD/SMA.
 //   6. Configurações Institucionais na Nuvem (aba 'ConfigSistema'):
-//      Persiste Quadro Oficial de Cargos/Funções (ADMIN) e Comissões Salvas entre computadores.
-//   7. Suporte Universal a Requisições (POST / GET Fallback) e Trava Única de Concorrência (LockService).
-//   8. Autoatendimento: Servidor pode atualizar seu próprio nome, senha e Preferências Pessoais.
+//      Persiste Quadro Oficial de Cargos/Funções (ADMIN), Comissões Salvas e Dossiês de Processos (Sindicância/PAD) entre qualquer dispositivo.
+//   7. Central de Integrações SGEP & SGRH (aba 'Integracao_Sistemas' — Protocolo PMRC-BRIDGE v1):
+//      Recepciona documentos PDF/metadados do SGEP (Estágio Probatório) e SGRH (Recursos Humanos) via token de sessão ou INTEGRACAO_API_KEY (Script Properties).
+//   8. Suporte Universal a Requisições (POST / GET Fallback) e Trava Única de Concorrência (LockService).
+//   9. Autoatendimento: Servidor pode atualizar seu próprio nome, senha e Preferências Pessoais.
 // =================================================================
 
-const VERSAO = '4.7';
+const VERSAO = '4.9';
 const TZ = 'America/Sao_Paulo';
 const SESSAO_SEG = 12 * 3600; // 12 horas
 const MAX_FALHAS = 5;
@@ -753,6 +755,7 @@ function doGet(e) {
                   'redigidoEmNomeDe', 'exibirRodapeElaborador', 'notaAssessoria',
                   'modoAssinatura', 'segundoSignatario', 'segundoCargo', 'segundaSecretaria', 'segundaMatricula',
                   'membrosComissao', 'formatoVisual', 'origemImportacao',
+                  'dossieId', 'dossieEtapaId',
                   'ultimaEdicaoPor'
                 ];
                 camposPermitidos.forEach(function(k) {
@@ -998,7 +1001,7 @@ function doGet(e) {
             try {
               const metaObj = JSON.parse(String(rawMetaMin));
               if (metaObj && typeof metaObj === 'object') {
-                ['referenciaDoc', 'vocativo', 'fecho', 'estiloId', 'dataDocumentoExtenso', 'exibirRodapeElaborador', 'modoAssinatura', 'segundoSignatario', 'segundoCargo', 'segundaSecretaria', 'segundaMatricula', 'membrosComissao', 'formatoVisual', 'origemImportacao'].forEach(function(k) {
+                ['referenciaDoc', 'vocativo', 'fecho', 'estiloId', 'dataDocumentoExtenso', 'exibirRodapeElaborador', 'modoAssinatura', 'segundoSignatario', 'segundoCargo', 'segundaSecretaria', 'segundaMatricula', 'membrosComissao', 'formatoVisual', 'origemImportacao', 'dossieId', 'dossieEtapaId'].forEach(function(k) {
                   if (metaObj[k] !== undefined && metaObj[k] !== '') itemMin[k] = metaObj[k];
                 });
               }
@@ -1075,7 +1078,68 @@ function doGet(e) {
             if (chave === 'QUADRO_FUNCOES_OFICIAIS') configSistema.funcoesOficiais = parsedVal;
             else if (chave === 'QUADRO_CARGOS_EFETIVOS') configSistema.cargosEfetivos = parsedVal;
             else if (chave === 'COMISSOES_SALVAS') configSistema.comissoesSalvas = parsedVal;
+            else if (chave === 'DOSSIES_PROCESSOS') configSistema.dossiesProcessos = parsedVal;
           } catch (eCfg) {}
+        }
+      }
+    }
+
+    // 8. Carregar Caixa de Integração SGEP & SGRH (Aba 'Integracao_Sistemas')
+    const integracaoCaixa = [];
+    if (sessao) {
+      const sheetInt = ss.getSheetByName('Integracao_Sistemas');
+      if (sheetInt && sheetInt.getLastRow() > 1) {
+        const dataInt = sheetInt.getDataRange().getValues();
+        const startInt = Math.max(1, dataInt.length - 100);
+        for (let x = dataInt.length - 1; x >= startInt; x--) {
+          const rowInt = dataInt[x];
+          const protoId = String(rowInt[0] || '').trim();
+          if (!protoId) continue;
+          const recebidoEmVal = rowInt[1] instanceof Date
+            ? Utilities.formatDate(rowInt[1], TZ, "yyyy-MM-dd'T'HH:mm:ss")
+            : String(rowInt[1] || '').trim();
+          const sisOrig = String(rowInt[2] || '').trim().toUpperCase();
+          if (sisOrig !== 'SGEP' && sisOrig !== 'SGRH') continue;
+          const secInt = String(rowInt[7] || '').trim();
+          if (!isAdminSessao && secInt && !secretariaPermitidaParaSessao(secInt, secsAutorizadasSessao)) {
+            continue;
+          }
+          let metaObj = {};
+          try {
+            const rawM = String(rowInt[11] || '').trim();
+            if (rawM) metaObj = JSON.parse(rawM);
+          } catch (eMetaInt) {}
+
+          integracaoCaixa.push({
+            id: String(metaObj.id || protoId),
+            protocolo: protoId,
+            sistemaOrigem: sisOrig,
+            categoriaOrigem: String(rowInt[3] || metaObj.categoriaOrigem || '').trim(),
+            tipoDocumentoSugerido: String(metaObj.tipoDocumentoSugerido || 'OFICIO').trim(),
+            titulo: String(rowInt[4] || '').trim(),
+            assunto: String(rowInt[5] || '').trim(),
+            numeroExterno: String(metaObj.numeroExterno || '').trim() || undefined,
+            idExterno: String(metaObj.idExterno || '').trim() || undefined,
+            dataDocumento: String(metaObj.dataDocumento || '').trim() || undefined,
+            processoSei: String(rowInt[8] || '').trim() || undefined,
+            secretaria: secInt,
+            departamento: String(metaObj.departamento || '').trim() || undefined,
+            servidorAlvoNome: String(rowInt[6] || '').trim() || undefined,
+            servidorAlvoMatricula: String(metaObj.servidorAlvoMatricula || '').trim() || undefined,
+            servidorAlvoCargo: String(metaObj.servidorAlvoCargo || '').trim() || undefined,
+            emissorOrigem: String(metaObj.emissorOrigem || sisOrig).trim() || undefined,
+            conteudoTexto: String(metaObj.conteudoTexto || '').trim(),
+            dadosEstruturados: (metaObj.dadosEstruturados && typeof metaObj.dadosEstruturados === 'object') ? metaObj.dadosEstruturados : {},
+            pdfNomeArquivo: String(metaObj.pdfNomeArquivo || (protoId + '.pdf')).trim(),
+            pdfTamanhoBytes: Number(metaObj.pdfTamanhoBytes || 0) || undefined,
+            temPdfOriginal: Boolean(metaObj.temPdfOriginal),
+            hashSha256: String(rowInt[10] || '').trim(),
+            status: String(rowInt[9] || 'RECEBIDO').trim().toUpperCase(),
+            recebidoEm: recebidoEmVal,
+            numeroDocsPmrc: String(metaObj.numeroDocsPmrc || '').trim() || undefined,
+            dossieId: String(metaObj.dossieId || '').trim() || undefined,
+            origemEnvio: String(metaObj.origemEnvio || 'GAS_NUVEM').trim()
+          });
         }
       }
     }
@@ -1092,6 +1156,7 @@ function doGet(e) {
       minutasChefia: minutasChefia,
       registrosLogs: registrosLogs,
       configSistema: configSistema,
+      integracaoCaixa: integracaoCaixa,
       minhasPreferenciasJson: minhasPreferenciasJson,
       pedidosAcesso: pedidosAcesso,
       configNumeracao: {
@@ -2725,7 +2790,7 @@ function doPost(e) {
       }
 
       const chave = String(req.chave || '').trim().toUpperCase();
-      const chavesPermitidas = ['QUADRO_FUNCOES_OFICIAIS', 'QUADRO_CARGOS_EFETIVOS', 'COMISSOES_SALVAS'];
+      const chavesPermitidas = ['QUADRO_FUNCOES_OFICIAIS', 'QUADRO_CARGOS_EFETIVOS', 'COMISSOES_SALVAS', 'DOSSIES_PROCESSOS'];
       if (chavesPermitidas.indexOf(chave) === -1) {
         throw new Error('Chave de configuração institucional não permitida: ' + chave);
       }
@@ -2771,6 +2836,117 @@ function doPost(e) {
         success: true,
         chave: chave,
         atualizadoEm: agoraIso
+      });
+    }
+
+    // 14. AÇÃO: RECEBER_DOCUMENTO_EXTERNO (Central de Integrações SGEP & SGRH — Protocolo PMRC-BRIDGE v1)
+    if (action === 'RECEBER_DOCUMENTO_EXTERNO') {
+      const sessaoInt = req.token ? validarSessao(req.token) : null;
+      const expectedIntKey = String(PropertiesService.getScriptProperties().getProperty('INTEGRACAO_API_KEY') || '').trim();
+      const providedIntKey = String(req.integrationKey || '').trim();
+      let chaveIntValida = false;
+      if (expectedIntKey && providedIntKey && expectedIntKey.length === providedIntKey.length) {
+        let diff = 0;
+        for (let k = 0; k < expectedIntKey.length; k++) {
+          diff |= expectedIntKey.charCodeAt(k) ^ providedIntKey.charCodeAt(k);
+        }
+        chaveIntValida = diff === 0;
+      }
+
+      if (!sessaoInt && !chaveIntValida) {
+        throw new Error('Acesso negado: informe token de sessão válido ou chave de integração (INTEGRACAO_API_KEY).');
+      }
+
+      const sistemaOrigem = String(req.sistemaOrigem || '').trim().toUpperCase();
+      if (sistemaOrigem !== 'SGEP' && sistemaOrigem !== 'SGRH') {
+        throw new Error('Sistema de origem inválido. Use SGEP ou SGRH.');
+      }
+
+      const protocolo = String(req.protocolo || ('INT-' + sistemaOrigem + '-' + new Date().getTime())).trim().slice(0, 80);
+      const categoriaOrigem = String(req.categoriaOrigem || '').trim().slice(0, 120);
+      const titulo = String(req.titulo || '').trim().slice(0, 220);
+      const assunto = String(req.assunto || titulo || ('Documento recebido do ' + sistemaOrigem)).trim().slice(0, 260);
+      const servidorAlvo = String(req.servidorAlvoNome || req.servidorAlvo || '').trim().slice(0, 160);
+      const secretaria = String(req.secretaria || (sessaoInt ? sessaoInt.secretaria : '') || '').trim().slice(0, 160);
+      const processoSei = String(req.processoSei || '').trim().slice(0, 60);
+      const statusRecep = String(req.status || 'RECEBIDO').trim().toUpperCase();
+      const statusPermitidos = ['RECEBIDO', 'CATALOGADO', 'RECRIADO', 'ARQUIVADO'];
+      const statusFinal = statusPermitidos.indexOf(statusRecep) !== -1 ? statusRecep : 'RECEBIDO';
+      const hashSha256 = String(req.hashSha256 || '').trim().slice(0, 96);
+      const agoraIsoInt = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+      const recebidoEmFinal = String(req.recebidoEm || agoraIsoInt).trim();
+
+      let metadadosStr = '';
+      if (typeof req.metadadosJson === 'string') {
+        metadadosStr = req.metadadosJson;
+      } else {
+        metadadosStr = JSON.stringify({
+          id: String(req.id || protocolo),
+          categoriaOrigem: categoriaOrigem,
+          tipoDocumentoSugerido: String(req.tipoDocumentoSugerido || 'OFICIO').trim().slice(0, 40),
+          numeroExterno: String(req.numeroExterno || req.numeroOrigem || '').trim().slice(0, 80),
+          idExterno: String(req.idExterno || '').trim().slice(0, 80),
+          dataDocumento: String(req.dataDocumento || req.dataDocumentoOrigem || '').trim().slice(0, 40),
+          departamento: String(req.departamento || '').trim().slice(0, 140),
+          servidorAlvoMatricula: String(req.servidorAlvoMatricula || req.matriculaAlvo || '').trim().slice(0, 40),
+          servidorAlvoCargo: String(req.servidorAlvoCargo || req.cargoAlvo || '').trim().slice(0, 140),
+          emissorOrigem: String(req.emissorOrigem || req.enviadoPor || (sessaoInt ? (sessaoInt.nome + ' (' + sessaoInt.matricula + ')') : sistemaOrigem)).trim().slice(0, 140),
+          conteudoTexto: String(req.conteudoTexto || req.textoExtraido || '').slice(0, 35000),
+          dadosEstruturados: (req.dadosEstruturados && typeof req.dadosEstruturados === 'object') ? req.dadosEstruturados : {},
+          pdfNomeArquivo: String(req.pdfNomeArquivo || req.arquivoNome || (protocolo + '.pdf')).trim().slice(0, 180),
+          pdfTamanhoBytes: Number(req.pdfTamanhoBytes || req.arquivoTamanhoBytes || 0),
+          temPdfOriginal: Boolean(req.temPdfOriginal || req.possuiPdf),
+          numeroDocsPmrc: String(req.numeroDocsPmrc || req.numeroCatalogadoLivro || '').trim().slice(0, 80),
+          dossieId: String(req.dossieId || req.dossieVinculadoId || '').trim().slice(0, 80),
+          origemEnvio: String(req.origemEnvio || 'GAS_NUVEM').trim().slice(0, 40)
+        });
+      }
+      if (metadadosStr.length > 48000) {
+        metadadosStr = metadadosStr.slice(0, 48000);
+      }
+
+      let sheetInt = ss.getSheetByName('Integracao_Sistemas');
+      if (!sheetInt) {
+        sheetInt = ss.insertSheet('Integracao_Sistemas');
+        const headersInt = [
+          'ProtocoloID', 'RecebidoEm', 'SistemaOrigem', 'CategoriaOrigem', 'Titulo', 'Assunto',
+          'ServidorAlvo', 'Secretaria', 'ProcessoSEI', 'Status', 'HashSHA256', 'MetadadosJSON'
+        ];
+        sheetInt.appendRow(headersInt);
+        sheetInt.getRange(1, 1, 1, headersInt.length).setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+      }
+
+      const dataInt = sheetInt.getDataRange().getValues();
+      let rowIdxInt = -1;
+      for (let i = 1; i < dataInt.length; i++) {
+        if (String(dataInt[i][0] || '').trim() === protocolo) {
+          rowIdxInt = i + 1;
+          break;
+        }
+      }
+
+      const novaLinhaInt = [
+        protocolo, recebidoEmFinal, sistemaOrigem, categoriaOrigem, titulo || assunto, assunto,
+        servidorAlvo, secretaria, processoSei, statusFinal, hashSha256, metadadosStr
+      ];
+
+      if (rowIdxInt !== -1) {
+        sheetInt.getRange(rowIdxInt, 1, 1, novaLinhaInt.length).setValues([novaLinhaInt]);
+      } else {
+        sheetInt.appendRow(novaLinhaInt);
+      }
+
+      const autorInt = sessaoInt
+        ? (sessaoInt.nome + ' (' + sessaoInt.matricula + ')')
+        : ('Integração ' + sistemaOrigem);
+      registrarLog(autorInt, 'INTEGRACAO_EXTERNA', protocolo, sistemaOrigem + ' • ' + (titulo || assunto) + ' • Status: ' + statusFinal);
+
+      return createJsonResponse({
+        success: true,
+        protocolo: protocolo,
+        atualizadoExistente: rowIdxInt !== -1,
+        recebidoEm: recebidoEmFinal,
+        status: statusFinal
       });
     }
 
@@ -2843,11 +3019,19 @@ function migrarSenhasParaHash() {
 }
 
 /**
- * FUNÇÃO DE INSTALAÇÃO / ATUALIZAÇÃO EM 1 CLIQUE (GAS v4.7)
- * Selecione 'garantirEstruturaV47' na barra superior do editor do Apps Script e clique em 'Executar'.
+ * FUNÇÃO DE INSTALAÇÃO / ATUALIZAÇÃO EM 1 CLIQUE (GAS v4.9)
+ * Selecione 'garantirEstruturaV49' na barra superior do editor do Apps Script e clique em 'Executar'.
  * Cria imediatamente todas as colunas novas da aba 'Numeração' (I a M), colunas estendidas de 'Usuarios'
- * e as abas 'MinutasChefia', 'ConfigSistema' e 'Logs_Auditoria', sem apagar nenhum dado existente.
+ * e as abas 'MinutasChefia', 'ConfigSistema', 'Integracao_Sistemas' (SGEP/SGRH) e 'Logs_Auditoria', sem apagar nenhum dado existente.
  */
+function garantirEstruturaV49() {
+  return garantirEstruturaV47();
+}
+
+function garantirEstruturaV48() {
+  return garantirEstruturaV49();
+}
+
 function garantirEstruturaV47() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
 
@@ -2890,7 +3074,19 @@ function garantirEstruturaV47() {
     Logger.log('Aba Logs_Auditoria criada com sucesso.');
   }
 
-  // 5. Aba Usuarios (colunas estendidas de delegações e preferências)
+  // 5. Aba Integracao_Sistemas (Central de Integrações SGEP & SGRH — PMRC-BRIDGE v1)
+  if (!ss.getSheetByName('Integracao_Sistemas')) {
+    const sheetInt = ss.insertSheet('Integracao_Sistemas');
+    const headersInt = [
+      'ProtocoloID', 'RecebidoEm', 'SistemaOrigem', 'CategoriaOrigem', 'Titulo', 'Assunto',
+      'ServidorAlvo', 'Secretaria', 'ProcessoSEI', 'Status', 'HashSHA256', 'MetadadosJSON'
+    ];
+    sheetInt.appendRow(headersInt);
+    sheetInt.getRange(1, 1, 1, headersInt.length).setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+    Logger.log('Aba Integracao_Sistemas criada com sucesso.');
+  }
+
+  // 6. Aba Usuarios (colunas estendidas de delegações e preferências)
   const sheetUsr = ss.getSheetByName('Usuarios');
   if (sheetUsr && sheetUsr.getLastRow() >= 1) {
     const uCols = Math.max(sheetUsr.getLastColumn(), 1);
@@ -2913,7 +3109,7 @@ function garantirEstruturaV47() {
     Logger.log('Aba Usuarios verificada com colunas de delegações e preferências.');
   }
 
-  Logger.log('Estrutura GAS v4.7 garantida com sucesso em ' + ss.getName() + '!');
+  Logger.log('Estrutura GAS v4.9 garantida com sucesso em ' + ss.getName() + '!');
 }`;
 
 export const PLANILHA_ESTRUTURA = [

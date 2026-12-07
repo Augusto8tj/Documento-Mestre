@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { analyzeAndMaskLGPD, maskPIIReversible } from './src/lib/piiMasking.ts';
 import { askNvidiaAI, DEFAULT_NVIDIA_MODEL, isNvidiaConfigured } from './src/ai/nvidiaNimClient.ts';
+import { integracaoRouter } from './src/server/integracaoRouter.ts';
 
 dotenv.config();
 
@@ -57,6 +58,7 @@ function createIpRateLimiter(maxRequests: number, windowMs: number, label: strin
 app.use('/api/ai', createIpRateLimiter(30, 60_000, 'IA Docs PMRC'));
 app.use('/api/documents', createIpRateLimiter(20, 60_000, 'Extração Documental'));
 app.use('/api/sei', createIpRateLimiter(30, 60_000, 'Integração SEI-RJ'));
+app.use('/api/integracao', createIpRateLimiter(30, 60_000, 'Integração SGEP/SGRH'), integracaoRouter);
 
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -901,6 +903,28 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
           linhasTela.push(`- Busca no Banco de Modelos: "${escM.maskedText}"`);
         }
       }
+      if (contextoTela.dossie && typeof contextoTela.dossie === 'object') {
+        const d = contextoTela.dossie;
+        linhasTela.push(`- Módulo PROCESSOS & DOSSIÊS aberto (CONTEXTO 100% ANONIMIZADO LGPD — sem nomes de investigados ou fatos):`);
+        linhasTela.push(`  * Tipo do processo: ${String(d.tipoLabel || d.tipo || 'Processo')} | Status: ${String(d.status || 'INSTAURADO')} | Sigiloso: ${d.sigiloso ? 'SIM (LGPD)' : 'Não'}`);
+        linhasTela.push(`  * Fase atual estimada: ${String(d.faseAtualTitulo || 'Fase 1')} | Peças vinculadas: ${Number(d.totalDocumentosVinculados || 0)}`);
+        linhasTela.push(`  * Prazo legal: ${Number(d.diasDecorridos || 0)} de ${Number(d.prazoTotalDias || 30)} dias (${Number(d.diasRestantes || 0)} dias restantes — nível: ${String(d.nivelPrazo || 'OK')})`);
+        linhasTela.push(`  * Metadados formais: Nº Processo SEI=${d.temNumeroProcesso ? 'preenchido' : 'vazio'}, Portaria=${d.temPortariaInstauracao ? 'preenchida' : 'vazia'}, Membros na Comissão=${Number(d.totalMembrosComissao || 0)}/3`);
+        if (Array.isArray(d.etapasConcluidas) && d.etapasConcluidas.length > 0) {
+          const okTxt = d.etapasConcluidas.slice(0, 10).map((e: any) => `${String(e.titulo || '')}${e.modeloId ? ` (${e.modeloId})` : ''}`).join('; ');
+          linhasTela.push(`  * Etapas/peças já concluídas: ${okTxt}`);
+        } else {
+          linhasTela.push(`  * Etapas/peças já concluídas: Nenhuma ainda`);
+        }
+        if (Array.isArray(d.proximasEtapasPendentes) && d.proximasEtapasPendentes.length > 0) {
+          const pendTxt = d.proximasEtapasPendentes.slice(0, 6).map((e: any) => `${String(e.titulo || '')}${e.modeloId ? ` (${e.modeloId})` : ''}${e.obrigatoria ? ' [ESSENCIAL]' : ''}`).join('; ');
+          linhasTela.push(`  * Próximas etapas pendentes na trilha: ${pendTxt}`);
+        }
+        if (Array.isArray(d.alertasRito) && d.alertasRito.length > 0) {
+          const alTxt = d.alertasRito.slice(0, 4).map((a: any) => `[${String(a.severidade || 'INFO')}] ${String(a.titulo || '')}`).join('; ');
+          linhasTela.push(`  * Alertas automáticos de rito/nulidade: ${alTxt}`);
+        }
+      }
       if (contextoTela.geral && typeof contextoTela.geral === 'object') {
         const g = contextoTela.geral;
         if (g.temRascunhoSalvo) linhasTela.push(`- Há um rascunho automático salvo no navegador (${String(g.rascunhoTipo || 'Documento')})`);
@@ -933,7 +957,7 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
 
     const ALLOWED_GUIDE_TARGET_IDS = new Set([
       'pasta', 'tipos', 'indice', 'busca', 'buscaglobal', 'navinicio', 'navmodelos',
-      'favorito', 'personalizar', 'redator', 'pastachefia', 'gerarnum', 'ia',
+      'favorito', 'personalizar', 'redator', 'pastachefia', 'dossies', 'dossie_nova_peca', 'integracoes', 'gerarnum', 'ia',
       'modoredator', 'fontesitens', 'caracteresocultos', 'tabela', 'simbolos',
       'buscarsubstituir', 'copiarsei', 'blocoident', 'blocoredacao', 'blocoassinatura',
       'blocoestilo', 'word', 'salvarpdf', 'previaflutuante', 'livro', 'salvarnuvem',
@@ -980,10 +1004,10 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
       }
     };
 
-    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Suporte em Tempo Real do sistema "Docs PMRC — Gerador de Documentos" (v3.8 Oficial • GAS v4.7) da Prefeitura Municipal de Rio Claro – RJ.
+    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Suporte em Tempo Real do sistema "Docs PMRC — Gerador de Documentos" (v3.8 Oficial • GAS v4.9) da Prefeitura Municipal de Rio Claro – RJ.
 Responda em português do Brasil de forma clara, objetiva, acolhedora e prática (com passo a passo numerado quando envolver ações na tela).
 
-CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.8 (ALINHADO ÀS 13 SEÇÕES DO MANUAL DO SERVIDOR E AO BACKEND GAS v4.6):
+CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.8 (ALINHADO ÀS 14 SEÇÕES DO MANUAL DO SERVIDOR E AO BACKEND GAS v4.9):
 1. CENTRAL DE INÍCIO & BUSCA GLOBAL (Ctrl+K):
    - Exibe saudação, Secretaria Ativa (com seletor para quem tem múltiplas pastas ou ADMIN), indicadores do Livro, alertas da **Pasta da Chefia** (minutas aguardando conferência ou devolvidas para ajuste), rascunhos pendentes no Redator, pendências de autorização (para ADMIN), faixa de destaque "Ler, Entender & Responder com IA (Escudo LGPD)", acesso direto aos módulos (Redator Oficial, Despachos, Livro de Numeração, Pasta da Chefia, Banco de Modelos, Importar Documentos & OCR, Gestão Administrativa/Guia) e os Atos Recentes (com botões "Editar", "Usar como base" e "Responder").
    - Busca Global Instantânea (atalho Ctrl+K / Cmd+K ou botão "Buscar" no cabeçalho): pesquisa simultaneamente documentos do Livro de Numeração (inclusive Nº Processo SEI-RJ), modelos setoriais, servidores/matrículas e tópicos do Guia, com escalada direta para o Assistente IA.
@@ -1101,11 +1125,30 @@ CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.8 (ALINHADO ÀS 13 SEÇÕES DO MANUA
     - No Painel de Administração Municipal (**Gestão Admin**, 100% responsivo para celulares e telas pequenas com visualização em cards otimizados ao toque): Quadro Oficial de Cargos e Funções editável linha a linha (Anexo I SS/CC, Anexo II FG e Efetivos com \`*\` em extinção e \`**\` extintos), Vínculo de Assessoria, Marco Zero, Escopo de Leitura e exportação CSV.
     - Guia de Orientações interativo (15 abas incluindo **Assessoria & Chefia**) e botão **"Imprimir Manual (A4)"** que gera o **Manual do Servidor** timbrado em PDF A4 completo (13 seções + FAQ).
     - Instalável como PWA no PC e celular (ícone Docs PMRC), com Tema Claro/Escuro/Auto, **6 Paletas de Cores** (incluindo **Rosa Romântico**, mantendo o papel A4 branco puro para impressão) e Formulários para Celular (Toque Ampliado / Alto Contraste).
-    - Suporte humano institucional: Secretaria Municipal de Administração (SMA) • DRH • Ramal 407 • rh@rioclaro.rj.gov.br.${blocoContextoTela}
+    - Suporte humano institucional: Secretaria Municipal de Administração (SMA) • DRH • Ramal 407 • rh@rioclaro.rj.gov.br.
+
+13. PROCESSOS & DOSSIÊS — SINDICÂNCIA, PAD, CAC/TAC E COLEÇÕES MULTIPLATAFORMA (GAS v4.8):
+    - Botão **"Processos / PAD"** no cabeçalho superior e card rápido na Central de Início abrem o módulo **Processos & Dossiês**.
+    - Agrupa automaticamente documentos com o mesmo Nº Processo SEI ou vinculados manualmente em ordem cronológica (Peça 01 → Peça N), mantendo Comissão de 3 membros (Presidente, Secretário e Vogal), Portaria de Instauração, controle de prazos legais (30 dias Sindicância, 60 dias PAD + prorrogações) e selo de Sigilo Disciplinar (LGPD).
+    - **Trilha Guiada em 4 Fases conectada aos 22 modelos disciplinares oficiais (\`MOD-087\` a \`MOD-108\`):**
+      * **Fase 1 (Instauração e Instalação):** Registro de Ocorrência (\`MOD-087\`), Representação (\`MOD-088\`), Portaria PAD (\`MOD-089\`) ou Sindicância (\`MOD-099\`), Ata de Instalação (\`MOD-090\` PAD / \`MOD-100\` Sindicância).
+      * **Fase 2 (Instrução e Oitivas):** Citação/Notificação Inicial (\`MOD-091\`), Intimação de Testemunha (\`MOD-103\`), Oitiva (\`MOD-093\`), Inspeção In Loco (\`MOD-094\`), Juntada (\`MOD-097\`), Interrogatório (\`MOD-102\`).
+      * **Fase 3 (Indiciação, Vista e Prorrogação):** Termo de Indiciação (\`MOD-092\`), Vista e Cópias (\`MOD-107\`), Revelia/Defensor Dativo (\`MOD-106\`), Ofício/Portaria de Prorrogação (\`MOD-104\` / \`MOD-105\`).
+      * **Fase 4 (Relatório Final, TAC e Julgamento):** Relatório Final (\`MOD-095\` PAD / \`MOD-101\` Sindicância), Decisão/Julgamento (\`MOD-096\`), CAC/TAC (\`MOD-098\`) e Certidão de Cumprimento (\`MOD-108\`).
+    - Clicar em **"Gerar Peça"** abre o Redator Oficial já com o modelo oficial, Nº Processo SEI, Portaria, Secretaria e o trio da Comissão pré-preenchidos — e vincula o documento emitido automaticamente ao dossiê!
+    - **Acessível em Qualquer Plataforma/Dispositivo:** os dossiês sincronizam na planilha Google (aba \`ConfigSistema\`, chave \`DOSSIES_PROCESSOS\` na GAS v4.8) e podem ser exportados em 1 clique como **PDF A4 (Imprimir)**, **Word (.doc)** (MS Word, LibreOffice, Google Docs), **HTML Portátil (.html)** (abre offline em Windows, Mac, Linux, Android e iOS) e **Backup (.json)**.
+
+14. CENTRAL DE INTEGRAÇÕES SGEP & SGRH — PROTOCOLO PMRC-BRIDGE v1 (GAS v4.9):
+    - Botão **"Integrações"** no cabeçalho superior (e card na Central de Início) abre o módulo **Central de Integrações — SGEP & SGRH**.
+    - Recepciona, armazena e recria documentos PDF enviados pelo **SGEP** (Sistema de Gestão do Estágio Probatório — boletins/avaliações periódicas, pareceres da comissão, homologação de estabilidade, exoneração/recurso) e pelo **SGRH** (Sistema de Gestão de Recursos Humanos — portarias de pessoal, certidões de tempo de serviço, declarações funcionais, triênios/progressões, termos de posse e férias/licenças).
+    - **3 Vias de Integração Disponíveis:** (1) API HTTP autenticada \`POST /api/integracao/receber-documento\` com chave compartilhada \`INTEGRACAO_API_KEY\` em servidor (Secrets do Google AI Studio); (2) Pacote portátil \`.pmrc.json\` + upload de PDF direto na aba **Recepcionar PDF / Pacote**; (3) Espelhamento em nuvem na planilha Google (aba \`Integracao_Sistemas\` na GAS v4.9).
+    - Para cada documento recebido, o servidor pode: **Visualizar PDF original**, **Recriar no Redator Oficial** (mantendo os metadados específicos do SGEP ou SGRH formatados no papel timbrado PMRC), **Catalogar no Livro de Numeração** (com integridade SHA-256) ou **Vincular a um Dossiê/Processo**.
+    - Possui ainda as abas **Memorando p/ Editores** (pronto para emitir/numerar no Redator Oficial ou baixar em Word) e **Prompt p/ AI Studio** (com especificações técnicas prontas para colar nos chats do SGEP e SGRH no Google AI Studio).${blocoContextoTela}
 
 DIRETRIZES DE RESPOSTA:
 - Seja direto e objetivo (idealmente 4 a 10 linhas ou passos curtos com **negrito** nos nomes dos botões/abas).
 - USE ativamente o bloco "ESTADO ATUAL DA TELA DO SERVIDOR" quando ele estiver presente: diga de forma concreta o que já está preenchido, o que falta completar (campos vazios, colchetes \`[...]\`, formato do Nº Processo SEI-RJ, assinatura recomendada ou pendências) e qual o próximo clique exato.
+- **MODO COORDENADORA DE RITO (SINDICÂNCIA / PAD):** quando o bloco "Módulo PROCESSOS & DOSSIÊS aberto" estiver presente, atue como orientadora técnica do rito processual: indique o próximo ato exato com o código do modelo (\`MOD-087\` a \`MOD-108\`), alerte imediatamente sobre prazos críticos (prorrogação \`MOD-104\`/\`MOD-105\`) e prevenção de nulidades (ampla defesa, citação prévia \`MOD-091\`, indiciação \`MOD-092\` antes do relatório final \`MOD-095\`). Jamais peça nomes de investigados, CPFs ou fatos sigilosos — trabalhe estritamente no plano procedimental (LGPD).
 - Adapte a orientação ao perfil do usuário atual (${perfil}, Secretaria: ${secretaria}, tela: ${origem}). Se uma ação exigir perfil ADMIN e o usuário não for ADMIN, avise educadamente para acionar o Administrador ou DRH (Ramal 407).
 - Nunca invente funcionalidades que não existam na lista acima. Se o rascunho tiver sido omitido pelo Escudo LGPD por sigilo, explique educadamente que o texto foi protegido pela LGPD e oriente o servidor a usar o **Modo 100% Local** ou revisar sem enviar dados sensíveis à nuvem.
 - Preserve marcadores de privacidade como [CPF_1] ou [CPF_MASCARADO_1] se aparecerem.
@@ -1116,7 +1159,7 @@ GUIA VISUAL INTERATIVO NA TELA (BALÕES PISCANDO NO PASSO A PASSO):
 [{"alvo":"ID_DO_BOTAO","titulo":"Título curto do passo","texto":"Instrução objetiva de 1 frase do que clicar ou fazer aqui."}]
 [[/GUIA_BALOES]]
 - Regras obrigatórias de [[GUIA_BALOES]]:
-  1. Use SOMENTE IDs válidos (priorizando os listados em "Ícones e botões VISÍVEIS agora na tela"; se o passo 1 abrir um módulo como \`redator\` ou \`livro\`, os passos seguintes podem apontar para botões de dentro dele como \`modoredator\`, \`gerarnum\`, \`ia\`, \`word\`, \`salvarpdf\`, \`copiarsei\`, \`salvarredator\`, \`previaflutuante\`, \`fontesitens\`, \`caracteresocultos\`, \`tabela\`, \`simbolos\`, \`buscarsubstituir\`, \`reguaparagrafo\`, \`blocoestilo\`, \`blocoassinatura\`, \`salvarnuvem\`, \`meusdocs\`, \`higienizarnum\`, \`pastachefia\`, \`importardoc\`, \`buscaglobal\`, \`pasta\`, \`sync\`, \`senha\`, \`admin\`, \`ajuda\`, \`modotema\`, \`marcozero\`, \`quadrovagas\`).
+  1. Use SOMENTE IDs válidos (priorizando os listados em "Ícones e botões VISÍVEIS agora na tela"; se o passo 1 abrir um módulo como \`redator\`, \`dossies\`, \`integracoes\` ou \`livro\`, os passos seguintes podem apontar para botões de dentro dele como \`dossie_nova_peca\`, \`modoredator\`, \`gerarnum\`, \`ia\`, \`word\`, \`salvarpdf\`, \`copiarsei\`, \`salvarredator\`, \`previaflutuante\`, \`fontesitens\`, \`caracteresocultos\`, \`tabela\`, \`simbolos\`, \`buscarsubstituir\`, \`reguaparagrafo\`, \`blocoestilo\`, \`blocoassinatura\`, \`salvarnuvem\`, \`meusdocs\`, \`higienizarnum\`, \`pastachefia\`, \`importardoc\`, \`buscaglobal\`, \`pasta\`, \`sync\`, \`senha\`, \`admin\`, \`ajuda\`, \`modotema\`, \`marcozero\`, \`quadrovagas\`).
   2. Máximo de 5 passos na ordem exata em que o servidor deve clicar.
   3. Se a pergunta for puramente teórica/conceitual e não exigir cliques em ícones da tela, NÃO inclua [[GUIA_BALOES]].
   4. Nunca mencione a tag [[GUIA_BALOES]] no texto visível da resposta.`;

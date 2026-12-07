@@ -20,6 +20,8 @@ import {
   Sparkles,
   Briefcase,
   UserCheck,
+  Gavel,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { RegistroNumeracao, UsuarioSistema, isUsuarioCriadorDocumento } from '../mockData';
 import type { RedatorTipoDocumento } from '../documentTypes';
@@ -68,6 +70,11 @@ interface CentralInicioViewProps {
   totalMinutasDevolvidas?: number;
   totalDelegadosEnviados?: number;
   onAbrirPastaChefia?: (tab?: PastaChefiaTab) => void;
+  totalDossiesAtivos?: number;
+  totalDossiesAlertaPrazo?: number;
+  onAbrirDossies?: () => void;
+  totalIntegracaoRecebidos?: number;
+  onAbrirIntegracoes?: () => void;
   formatDataHoraExibicao: (val: string, withTime?: boolean) => string;
 }
 
@@ -133,6 +140,11 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
   totalMinutasDevolvidas = 0,
   totalDelegadosEnviados = 0,
   onAbrirPastaChefia,
+  totalDossiesAtivos = 0,
+  totalDossiesAlertaPrazo = 0,
+  onAbrirDossies,
+  totalIntegracaoRecebidos = 0,
+  onAbrirIntegracoes,
   formatDataHoraExibicao,
 }) => {
   const isAdmin = currentUser.nivel === 'ADMIN';
@@ -420,6 +432,97 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
             </div>
           </div>
         </section>
+
+        {/* Faixa Destaque: Processos & Dossiês (Sindicância, PAD, CAC/TAC e Coleções Multiplataforma) */}
+        {onAbrirDossies && (
+          <section
+            aria-label="Processos e Dossiês Disciplinares (Sindicância e PAD)"
+            className="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-gradient-to-r from-indigo-50/90 via-white to-amber-50/70 dark:from-indigo-950/35 dark:via-slate-900 dark:to-amber-950/20 p-4 sm:p-5 shadow-xs"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-indigo-700 text-amber-200 flex items-center justify-center shadow-sm shrink-0">
+                  <Gavel className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
+                      Processos &amp; Dossiês — Sindicância, PAD e Coleções
+                    </h3>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/70 text-indigo-800 dark:text-indigo-200 text-[10px] font-extrabold border border-indigo-300 dark:border-indigo-700 tabular-nums">
+                      {totalDossiesAtivos} processo{totalDossiesAtivos === 1 ? '' : 's'} ativo{totalDossiesAtivos === 1 ? '' : 's'}
+                    </span>
+                    {totalDossiesAlertaPrazo > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-200 text-[10px] font-extrabold border border-rose-300 dark:border-rose-700">
+                        {totalDossiesAlertaPrazo} prazo(s) em alerta
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-3xl">
+                    Agrupe todas as peças de uma <b>Sindicância</b>, <b>PAD</b> ou <b>CAC/TAC</b> em um dossiê único com trilha guiada em 4 fases (22 modelos oficiais), alerta de prazos, orientação processual da <b>Ajuda IA</b> (LGPD) e exportação multiplataforma em <b>PDF, Word e HTML portátil</b>.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onAbrirDossies}
+                  className="w-full lg:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Gavel className="w-3.5 h-3.5" />
+                  <span>Abrir Processos &amp; Dossiês</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Faixa Destaque: Central de Integrações SGEP & SGRH (Protocolo PMRC-BRIDGE v1) */}
+        {onAbrirIntegracoes && (
+          <section
+            aria-label="Central de Integrações SGEP e SGRH"
+            className="rounded-2xl border border-teal-200 dark:border-teal-800/70 bg-gradient-to-r from-teal-50/90 via-white to-cyan-50/80 dark:from-teal-950/35 dark:via-slate-900 dark:to-cyan-950/20 p-4 sm:p-5 shadow-xs"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-teal-700 text-cyan-100 flex items-center justify-center shadow-sm shrink-0">
+                  <ArrowLeftRight className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
+                      Central de Integrações — SGEP &amp; SGRH
+                    </h3>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-100 dark:bg-teal-900/70 text-teal-800 dark:text-teal-200 text-[10px] font-extrabold border border-teal-300 dark:border-teal-700">
+                      PMRC-BRIDGE v1
+                    </span>
+                    {totalIntegracaoRecebidos > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 text-[10px] font-extrabold border border-amber-300 dark:border-amber-700 tabular-nums">
+                        {totalIntegracaoRecebidos} documento{totalIntegracaoRecebidos === 1 ? '' : 's'} na caixa
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-3xl">
+                    Recepcione PDFs do <b>SGEP</b> (Estágio Probatório) e do <b>SGRH</b> (Recursos Humanos), armazene no Livro com integridade SHA-256, <b>recrie no Redator Oficial</b> respeitando as características de cada sistema e emita o <b>Memorando + Prompt técnico</b> pronto para os outros editores no Google AI Studio.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onAbrirIntegracoes}
+                  data-tip="integracoes"
+                  className="w-full lg:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <span>Abrir Integrações</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* Faixa 2: Grade Principal de Acesso Direto (6 Módulos por Tarefa) */}
         <section aria-labelledby="heading-acesso-rapido" className="space-y-3">
