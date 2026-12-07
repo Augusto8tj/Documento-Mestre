@@ -3,11 +3,41 @@
 **Prefeitura Municipal de Rio Claro – RJ**  
 Secretaria Municipal de Administração (SMA) • Departamento de Recursos Humanos (DRH)
 
-Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estão registradas cronologicamente neste documento, desde a primeira versão institucional até a **v3.8 Oficial**.
+Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estão registradas cronologicamente neste documento, desde a primeira versão institucional até a **v4.0 Oficial**.
 
 ---
 
-## [3.8.0] — v3.8 Oficial (Atual • GAS v4.6)
+## [4.0.0] — v4.0 Oficial (Atual • GAS v4.9)
+
+### Processos & Dossiês Disciplinares com Variáveis da Comissão e Preenchimento Automático por IA
+- **Módulo Completo de Processos & Dossiês (`Sindicância`, `PAD`, `CAC/TAC` e `Coleções Administrativas`):**
+  - Central dedicada para organizar todas as peças de processos disciplinares e administrativos em um único dossiê, com agrupamento automático pelo **Nº do Processo / SEI-RJ**, trilha guiada em **4 fases legais** (*Instauração*, *Instrução*, *Defesa & Relatório* e *Julgamento & Encerramento*) conectada aos **22 modelos oficiais (`MOD-087` a `MOD-108`)**, contador de prazos e prorrogações, prevenção de nulidades e exportação multiplataforma (**PDF / Impressão dos Autos Completos**, **Word `.doc`**, **HTML Portátil Universal** e **Backup `.json`**).
+- **Variáveis Documentais da Comissão & Preenchimento Automático em 2 Camadas (Determinística + IA Híbrida LGPD):**
+  - Nova seção **Variáveis dos Documentos** na aba **Comissão, Variáveis & Prazos** (e expansível já na abertura de novo dossiê) reunindo 25 campos estruturados em 4 blocos: **Servidor Investigado / Indiciado / Compromissário**, **Autoridade Instauradora, Local & Suplentes**, **Defesa Técnica / Advogado (OAB)** e **Fatos, Enquadramento Legal & Testemunhas**, acompanhados de medidor de preenchimento ao vivo.
+  - Ao clicar em **Gerar com IA** em qualquer etapa da trilha (ou **Direto** para preenchimento instantâneo offline), o sistema injeta automaticamente todas as variáveis objetivas da Comissão e do Processo nos placeholders oficiais, aciona a rota dedicada `POST /api/ai/preencher-peca-dossie` com **mascaramento reversível LGPD (PII)** para completar e harmonizar os trechos narrativos sem inventar fatos, pré-preenche destinatário/signatário no Redator e informa quantos campos `[...]` restam para revisão.
+
+### Central de Integrações SGEP & SGRH (`PMRC-BRIDGE v1` • GAS v4.9)
+- **Recepção, Armazenamento em Nuvem e Recriação de PDFs Externos:**
+  - Novo módulo **Integrações (SGEP & SGRH)** para recepcionar documentos PDF e envelopes estruturados gerados pelos sistemas **SGEP** (*Estágio Probatório*) e **SGRH** (*Recursos Humanos*), via upload manual, importação de envelope `.json`, `postMessage` entre janelas ou sincronização automática via aba `IntegracaoInbox` no Google Sheets (**GAS v4.9**).
+  - Extração inteligente de texto, metadados e verificação de integridade com **recriação 1-clique no Redator Oficial** no timbrado da PMRC (com preservação do cabeçalho e identificação de origem).
+- **Gerador de Memorando Técnico para Editores LLM (SGEP / SGRH):**
+  - Geração em 1 clique do **Memorando Técnico de Especificação (`PMRC-BRIDGE v1`)** estruturado para orientar editores LLM dos sistemas integradores (esquema JSON exato, contrato de envio via `postMessage` e Google Apps Script v4.9, cabeçalhos e fluxo de resposta).
+
+### Ajuda IA Interativa com Balões Guiados Pulsantes na Tela
+- **Tutor Visual em Tempo Real:**
+  - Quando o servidor faz uma dúvida à **Ajuda IA** que envolve interagir com ícones ou botões do sistema, a IA identifica o passo a passo exato na tela e dispara **balões de dicas guiados com destaque pulsante animado**, conduzindo o usuário diretamente ao ícone certo sem perder o modo original de boas-vindas para novatos.
+
+### Livro de Numeração: Botão "Salvar na Nuvem"
+- **Auditoria e Envio Definitivo de Pendências Locais:**
+  - Novo botão **Salvar na Nuvem** no **Livro de Numeração** que escaneia automaticamente documentos salvos apenas no navegador (ou com metadados incompletos na planilha), lista as pendências em modal dedicado e permite o envio definitivo e seguro para o Google Sheets com acompanhamento por item.
+
+### Controle Fino de Alinhamento e Tamanho de Fonte por Item no Redator
+- **Formatação Independente de Fecho, Assinatura e Demais Blocos:**
+  - Novos controles dedicados de **Alinhamento** (*Esquerda*, *Centro*, *Direita*, *Justificado*) e **Tamanho de Fonte (`pt`)** aplicados diretamente no **Bloco 03 (Assinatura e Fecho)** e no menu **Aa Itens** para **Cabeçalho**, **Dados/Assunto**, **Vocativo**, **Corpo do Texto**, **Fecho Oficial** e **Assinatura**, sincronizados em tempo real na **Prévia A4**, **Impressão / PDF**, **Word `.doc`**, **Folha Flutuante** e salvos em *Meu Padrão* e na nuvem (`MetadadosJSON`).
+
+---
+
+## [3.8.0] — v3.8 Oficial (GAS v4.6)
 
 ### Blindagem de Produção, Nuvem Multi-Dispositivo & Remontagem 100% Fiel (GAS v4.6)
 - **Proteção Contra Números Duplicados (Zero Números Fantasma em Produção):**

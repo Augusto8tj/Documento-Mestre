@@ -23,6 +23,8 @@ export const DOCUMENT_FONT_OPTIONS: ReadonlyArray<DocumentSectionFont> = [
   'Calibri',
 ];
 
+export type DocumentSectionAlignment = 'left' | 'center' | 'right' | 'justify';
+
 export interface DocumentTypographySizes {
   cabecalho: number; // pt — Cabeçalho / Timbre institucional (padrão 11pt)
   metadados: number; // pt — Nº, Data, Destinatário e Assunto (padrão 11pt)
@@ -34,6 +36,10 @@ export interface DocumentTypographySizes {
   fonteVocativo?: DocumentSectionFont;
   fonteFecho?: DocumentSectionFont;
   fonteAssinatura?: DocumentSectionFont;
+  alinhamentoCabecalho?: 'left' | 'center' | 'right';
+  alinhamentoMetadados?: DocumentSectionAlignment;
+  alinhamentoVocativo?: 'left' | 'center' | 'right';
+  alinhamentoFecho?: DocumentSectionAlignment;
 }
 
 export const DEFAULT_DOCUMENT_TYPOGRAPHY: DocumentTypographySizes = {
@@ -47,10 +53,24 @@ export const DEFAULT_DOCUMENT_TYPOGRAPHY: DocumentTypographySizes = {
   fonteVocativo: 'Arial',
   fonteFecho: 'Arial',
   fonteAssinatura: 'Arial',
+  alinhamentoCabecalho: undefined,
+  alinhamentoMetadados: 'left',
+  alinhamentoVocativo: 'left',
+  alinhamentoFecho: 'left',
 };
 
 export function normalizeSectionFont(val: unknown, fallback: DocumentSectionFont = 'Arial'): DocumentSectionFont {
   if (val === 'Times New Roman' || val === 'Arial' || val === 'Calibri') return val;
+  return fallback;
+}
+
+export function normalizeSectionAlignment(
+  val: unknown,
+  fallback: DocumentSectionAlignment = 'left',
+  allowJustify: boolean = true
+): DocumentSectionAlignment {
+  if (val === 'left' || val === 'center' || val === 'right') return val;
+  if (allowJustify && val === 'justify') return 'justify';
   return fallback;
 }
 

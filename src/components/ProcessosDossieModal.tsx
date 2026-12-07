@@ -30,11 +30,19 @@ import {
   Scale,
   ClipboardCheck,
   FolderOpen,
+  Loader2,
+  Wand2,
+  UserCheck,
+  Briefcase,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { MembroComissao, RegistroNumeracao, UsuarioSistema } from '../mockData';
 import {
+  DEFAULT_DOSSIE_VARIAVEIS,
   DossieBackupPayload,
   DossieProcesso,
+  DossieVariaveisDocumentos,
   EtapaRitoTemplate,
   FASES_RITO_TITULOS,
   FaseRitoNumero,
@@ -44,6 +52,7 @@ import {
   TipoProcessoDossie,
   analisarAlertasRitoDossie,
   calcularSituacaoPrazoDossie,
+  contarVariaveisPreenchidasDossie,
   exportarDossieHtmlPortatil,
   exportarDossieJsonBackup,
   exportarDossieWord,
@@ -76,7 +85,11 @@ interface ProcessosDossieModalProps {
   activeSecretaria: string;
   currentUser: UsuarioSistema | null;
   isSyncingCloud?: boolean;
-  onGerarPecaNoRedator: (dossie: DossieProcesso, etapa: EtapaRitoTemplate) => void;
+  onGerarPecaNoRedator: (
+    dossie: DossieProcesso,
+    etapa: EtapaRitoTemplate,
+    options?: { usarIA?: boolean }
+  ) => Promise<void> | void;
   onAbrirDocumentoNoRedator: (doc: RegistroNumeracao) => void;
   onVisualizarDocumento: (doc: RegistroNumeracao) => void;
   onAbrirImportadorExterno: (dossie: DossieProcesso) => void;
@@ -133,6 +146,12 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
   const [novoPrazoDias, setNovoPrazoDias] = useState(30);
   const [novoSigiloso, setNovoSigiloso] = useState(true);
   const [novaComissao, setNovaComissao] = useState<MembroComissao[]>(DEFAULT_COMISSAO.map(m => ({ ...m })));
+  const [novasVariaveis, setNovasVariaveis] = useState<DossieVariaveisDocumentos>({ ...DEFAULT_DOSSIE_VARIAVEIS });
+  const [mostrarVarsNovo, setMostrarVarsNovo] = useState(false);
+
+  // Preenchimento inteligente com IA na Trilha Guiada
+  const [usarIAPreenchimento, setUsarIAPreenchimento] = useState(true);
+  const [gerandoEtapaId, setGerandoEtapaId] = useState<string | null>(null);
 
   // Modal/painel vincular documento existente do Livro
   const [showVincularPicker, setShowVincularPicker] = useState(false);
@@ -199,6 +218,11 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
     return { obrigatoriasOk, obrigatoriasTotal: obrigatorias.length, totalOk, total: trilha.length, pct };
   }, [selectedDossie, trilha, docsDoDossie]);
 
+  const varsStats = useMemo(
+    () => (selectedDossie ? contarVariaveisPreenchidasDossie(selectedDossie) : { preenchidas: 0, total: 25, percentual: 0 }),
+    [selectedDossie]
+  );
+
   const docsDisponiveisParaVincular = useMemo(() => {
     if (!selectedDossie || !showVincularPicker) return [];
     const jaVinculados = new Set(docsDoDossie.map(d => getRegistroChaveUnica(d)));
@@ -221,6 +245,33 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
 
   if (!isOpen) return null;
 
+  const updateSelectedVariavel = (field: keyof DossieVariaveisDocumentos, value: string) => {
+    if (!selectedDossie) return;
+    onSaveDossie({
+      ...selectedDossie,
+      variaveisDocumentos: {
+        ...DEFAULT_DOSSIE_VARIAVEIS,
+        ...(selectedDossie.variaveisDocumentos || {}),
+        [field]: value,
+      },
+      atualizadoEm: new Date().toISOString(),
+    });
+  };
+
+  const handleDispararGeracaoPeca = async (
+    dossie: DossieProcesso,
+    etapa: EtapaRitoTemplate,
+    usarIA: boolean
+  ) => {
+    if (gerandoEtapaId) return;
+    setGerandoEtapaId(etapa.id);
+    try {
+      await onGerarPecaNoRedator(dossie, etapa, { usarIA });
+    } finally {
+      setGerandoEtapaId(null);
+    }
+  };
+
   const abrirFormNovo = (tipoPreset: TipoProcessoDossie = 'SINDICANCIA') => {
     setNovoTipo(tipoPreset);
     setNovoPrazoDias(TIPO_PROCESSO_META[tipoPreset].prazoPadraoDias);
@@ -231,6 +282,8 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
     setNovaSecretaria(activeSecretaria || secretariasDisponiveis[0] || 'Secretaria Municipal de Administração');
     setNovaDataInicio(hojeISO());
     setNovaComissao(DEFAULT_COMISSAO.map(m => ({ ...m })));
+    setNovasVariaveis({ ...DEFAULT_DOSSIE_VARIAVEIS });
+    setMostrarVarsNovo(false);
     setIsCreatingNew(true);
   };
 
@@ -241,6 +294,12 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
       return;
     }
     const nowIso = new Date().toISOString();
+    const variaveisSanitizadas: DossieVariaveisDocumentos = {
+      ...DEFAULT_DOSSIE_VARIAVEIS,
+      ...(Object.fromEntries(
+        Object.entries(novasVariaveis).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])
+      ) as Partial<DossieVariaveisDocumentos>),
+    };
     const novo: DossieProcesso = {
       id: `DOS-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       tipo: novoTipo,
@@ -259,6 +318,7 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
         cargoEfetivo: m.cargoEfetivo.trim(),
         matricula: m.matricula.trim(),
       })),
+      variaveisDocumentos: variaveisSanitizadas,
       observacoes: '',
       documentosVinculadosKeys: [],
       etapasConcluidasManuais: [],
@@ -794,6 +854,103 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                     </div>
                   )}
 
+                  {/* Variáveis iniciais opcionais para autopreenchimento IA */}
+                  <div className="rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/40 dark:bg-indigo-950/20 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setMostrarVarsNovo(v => !v)}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-indigo-100/50 dark:hover:bg-indigo-950/40 transition-colors"
+                    >
+                      <span className="text-xs font-extrabold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                        <Wand2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                        Variáveis dos Documentos p/ Preenchimento Automático IA (opcional — pode completar depois)
+                      </span>
+                      {mostrarVarsNovo ? (
+                        <ChevronUp className="w-4 h-4 text-indigo-600" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-indigo-600" />
+                      )}
+                    </button>
+                    {mostrarVarsNovo && (
+                      <div className="p-3.5 pt-1 border-t border-indigo-200/70 dark:border-indigo-800/60 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                            Servidor Investigado / Indiciado / Compromissário
+                          </label>
+                          <input
+                            type="text"
+                            value={novasVariaveis.investigadoNome}
+                            onChange={e => setNovasVariaveis(v => ({ ...v, investigadoNome: e.target.value }))}
+                            placeholder="Nome completo do servidor"
+                            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                              Matrícula
+                            </label>
+                            <input
+                              type="text"
+                              value={novasVariaveis.investigadoMatricula}
+                              onChange={e => setNovasVariaveis(v => ({ ...v, investigadoMatricula: e.target.value }))}
+                              placeholder="Ex: 1234-5"
+                              className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                              Cargo Efetivo
+                            </label>
+                            <input
+                              type="text"
+                              value={novasVariaveis.investigadoCargo}
+                              onChange={e => setNovasVariaveis(v => ({ ...v, investigadoCargo: e.target.value }))}
+                              placeholder="Ex: Auxiliar Adm."
+                              className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                            Autoridade Instauradora
+                          </label>
+                          <input
+                            type="text"
+                            value={novasVariaveis.autoridadeNome}
+                            onChange={e => setNovasVariaveis(v => ({ ...v, autoridadeNome: e.target.value }))}
+                            placeholder="Nome do Prefeito / Secretário"
+                            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                            Cargo da Autoridade
+                          </label>
+                          <input
+                            type="text"
+                            value={novasVariaveis.autoridadeCargo}
+                            onChange={e => setNovasVariaveis(v => ({ ...v, autoridadeCargo: e.target.value }))}
+                            placeholder="Ex: Secretário Municipal de Administração"
+                            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                            Resumo Objetivo dos Fatos / Objeto da Apuração (usado pela IA ao preencher as peças)
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={novasVariaveis.resumoFatos}
+                            onChange={e => setNovasVariaveis(v => ({ ...v, resumoFatos: e.target.value }))}
+                            placeholder="Descreva brevemente os fatos comunicados na denúncia/ofício de origem..."
+                            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1059,13 +1216,23 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setActiveTab('COMISSAO')}
-                      className={`px-3 py-2 text-xs font-extrabold border-b-2 transition-colors ${
+                      className={`px-3 py-2 text-xs font-extrabold border-b-2 transition-colors inline-flex items-center gap-1.5 ${
                         activeTab === 'COMISSAO'
                           ? 'border-indigo-600 text-indigo-700 dark:text-indigo-300'
                           : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
-                      Comissão, Prazos & Notas
+                      <span>Comissão, Variáveis & Prazos</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                          varsStats.preenchidas >= 6
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                        }`}
+                        title="Variáveis documentais preenchidas para autopreenchimento com IA"
+                      >
+                        {varsStats.preenchidas}/{varsStats.total}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -1104,10 +1271,11 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                             {etapaSug && alerta.acaoLabel && (
                               <button
                                 type="button"
-                                onClick={() => onGerarPecaNoRedator(selectedDossie, etapaSug)}
-                                className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-extrabold hover:opacity-90 shrink-0"
+                                disabled={gerandoEtapaId !== null}
+                                onClick={() => handleDispararGeracaoPeca(selectedDossie, etapaSug, usarIAPreenchimento)}
+                                className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-extrabold hover:opacity-90 disabled:opacity-50 shrink-0"
                               >
-                                {alerta.acaoLabel}
+                                {gerandoEtapaId === etapaSug.id ? 'Preenchendo...' : alerta.acaoLabel}
                               </button>
                             )}
                           </div>
@@ -1119,6 +1287,57 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                   {/* ABA 1: TRILHA GUIADA EM 4 FASES */}
                   {activeTab === 'TRILHA' && (
                     <div className="space-y-5">
+                      {/* Barra de Prontidão de Variáveis + Preenchimento Automático IA */}
+                      <div className="p-3 rounded-xl border border-indigo-200 dark:border-indigo-800/80 bg-gradient-to-r from-indigo-50/90 via-white to-violet-50/70 dark:from-indigo-950/40 dark:via-slate-900 dark:to-violet-950/30 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-[220px] flex-1">
+                          <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                            <Wand2 className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                                Preenchimento Inteligente da Trilha
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                                  varsStats.preenchidas >= 6
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                }`}
+                              >
+                                {varsStats.preenchidas}/{varsStats.total} variáveis prontas ({varsStats.percentual}%)
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                              {varsStats.preenchidas > 0
+                                ? 'Ao clicar em gerar, os dados da Comissão e Variáveis são injetados no modelo oficial e refinados com proteção LGPD.'
+                                : 'Preencha as variáveis do investigado, autoridade e fatos na aba Comissão & Variáveis para a IA completar as peças automaticamente.'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                          <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-[11px] font-bold text-indigo-900 dark:text-indigo-200 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={usarIAPreenchimento}
+                              onChange={e => setUsarIAPreenchimento(e.target.checked)}
+                              className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                            />
+                            <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                            <span>Preencher com IA</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('COMISSAO')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 text-[11px] font-extrabold hover:bg-indigo-50 dark:hover:bg-indigo-950/60 transition-colors"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            {varsStats.preenchidas > 0 ? 'Editar Variáveis' : 'Completar Variáveis'}
+                          </button>
+                        </div>
+                      </div>
+
                       {([1, 2, 3, 4] as FaseRitoNumero[]).map(faseNum => {
                         const etapasFase = trilha.filter(e => e.fase === faseNum);
                         if (etapasFase.length === 0) return null;
@@ -1215,15 +1434,47 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                                     </div>
 
                                     <div className="flex items-center gap-1.5 shrink-0 pl-7 sm:pl-0">
+                                      {usarIAPreenchimento && (
+                                        <button
+                                          type="button"
+                                          disabled={gerandoEtapaId !== null}
+                                          onClick={() => handleDispararGeracaoPeca(selectedDossie, etapa, false)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                                          title="Abrir instantaneamente com substituição local das variáveis (sem acionar IA)"
+                                        >
+                                          <PenTool className="w-3 h-3 text-slate-500" />
+                                          Direto
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         data-tip={isFirstAction ? 'dossie_nova_peca' : undefined}
-                                        onClick={() => onGerarPecaNoRedator(selectedDossie, etapa)}
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold shadow-sm transition-colors"
+                                        disabled={gerandoEtapaId !== null}
+                                        onClick={() => handleDispararGeracaoPeca(selectedDossie, etapa, usarIAPreenchimento)}
+                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-white text-[11px] font-bold shadow-sm disabled:opacity-60 transition-colors ${
+                                          usarIAPreenchimento
+                                            ? 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700'
+                                            : 'bg-indigo-600 hover:bg-indigo-700'
+                                        }`}
                                       >
-                                        <PenTool className="w-3.5 h-3.5" />
-                                        {concluida ? 'Gerar Nova Via' : 'Gerar Peça'}
-                                        <ChevronRight className="w-3.5 h-3.5" />
+                                        {gerandoEtapaId === etapa.id ? (
+                                          <>
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            Preenchendo...
+                                          </>
+                                        ) : usarIAPreenchimento ? (
+                                          <>
+                                            <Sparkles className="w-3.5 h-3.5" />
+                                            {concluida ? 'Nova Via IA' : 'Gerar com IA'}
+                                            <ChevronRight className="w-3.5 h-3.5" />
+                                          </>
+                                        ) : (
+                                          <>
+                                            <PenTool className="w-3.5 h-3.5" />
+                                            {concluida ? 'Gerar Nova Via' : 'Gerar Peça'}
+                                            <ChevronRight className="w-3.5 h-3.5" />
+                                          </>
+                                        )}
                                       </button>
                                     </div>
                                   </div>
@@ -1595,6 +1846,382 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                           ))}
                         </div>
                       </div>
+
+                      {/* Variáveis dos Documentos para Preenchimento Automático & IA */}
+                      {(() => {
+                        const vars: DossieVariaveisDocumentos = {
+                          ...DEFAULT_DOSSIE_VARIAVEIS,
+                          ...(selectedDossie.variaveisDocumentos || {}),
+                        };
+                        return (
+                          <div className="p-4 rounded-xl border-2 border-indigo-200 dark:border-indigo-800/70 bg-gradient-to-b from-indigo-50/40 to-white dark:from-indigo-950/20 dark:to-slate-900/80 space-y-4">
+                            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-indigo-100 dark:border-indigo-900/60 pb-3">
+                              <div>
+                                <h4 className="text-xs font-extrabold uppercase tracking-wide text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                                  <Wand2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                                  Variáveis dos Documentos da Trilha (Preenchimento Automático + IA)
+                                </h4>
+                                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                                  Preencha uma única vez aqui — ao gerar qualquer peça da trilha, os marcadores oficiais são preenchidos automaticamente e dados sensíveis (CPF/e-mail) são mascarados via LGPD antes da IA.
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <div className="text-right">
+                                  <div className="text-[11px] font-extrabold text-indigo-800 dark:text-indigo-300">
+                                    {varsStats.preenchidas}/{varsStats.total} campos ({varsStats.percentual}%)
+                                  </div>
+                                  <div className="w-28 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden mt-1">
+                                    <div
+                                      className="h-full rounded-full bg-indigo-600 transition-all"
+                                      style={{ width: `${varsStats.percentual}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Grupo 1: Servidor Investigado / Indiciado / Compromissário */}
+                            <div className="space-y-2.5">
+                              <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                                <UserCheck className="w-3.5 h-3.5 text-indigo-600" />
+                                1. Servidor Investigado / Indiciado / Compromissário
+                              </h5>
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div className="sm:col-span-2">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Nome Completo
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.investigadoNome}
+                                    onChange={e => updateSelectedVariavel('investigadoNome', e.target.value)}
+                                    placeholder="Nome completo do servidor apurado"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Matrícula Funcional
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.investigadoMatricula}
+                                    onChange={e => updateSelectedVariavel('investigadoMatricula', e.target.value)}
+                                    placeholder="Ex: 1234-5"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Cargo Efetivo / Função
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.investigadoCargo}
+                                    onChange={e => updateSelectedVariavel('investigadoCargo', e.target.value)}
+                                    placeholder="Ex: Auxiliar Administrativo"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Lotação / Unidade
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.investigadoLotacao}
+                                    onChange={e => updateSelectedVariavel('investigadoLotacao', e.target.value)}
+                                    placeholder="Ex: Secretaria de Saúde / UBS Centro"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Estado Civil
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.investigadoEstadoCivil}
+                                    onChange={e => updateSelectedVariavel('investigadoEstadoCivil', e.target.value)}
+                                    placeholder="Ex: casado(a), solteiro(a)"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    RG (Identidade)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.investigadoRg}
+                                    onChange={e => updateSelectedVariavel('investigadoRg', e.target.value)}
+                                    placeholder="Ex: 12.345.678-9 DETRAN/RJ"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    CPF (protegido via LGPD)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.investigadoCpf}
+                                    onChange={e => updateSelectedVariavel('investigadoCpf', e.target.value)}
+                                    placeholder="000.000.000-00"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Telefone / E-mail Funcional
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.investigadoContato}
+                                    onChange={e => updateSelectedVariavel('investigadoContato', e.target.value)}
+                                    placeholder="(24) 99999-0000 / email"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Endereço Residencial Completo (para mandados de citação/notificação)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.investigadoEndereco}
+                                    onChange={e => updateSelectedVariavel('investigadoEndereco', e.target.value)}
+                                    placeholder="Rua, nº, bairro, Rio Claro – RJ, CEP"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Grupo 2: Autoridade Instauradora, Local & Origem */}
+                            <div className="space-y-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                              <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                                <Briefcase className="w-3.5 h-3.5 text-amber-600" />
+                                2. Autoridade Instauradora, Local de Trabalhos & Suplentes
+                              </h5>
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Nome da Autoridade Instauradora
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.autoridadeNome}
+                                    onChange={e => updateSelectedVariavel('autoridadeNome', e.target.value)}
+                                    placeholder="Prefeito ou Secretário Municipal"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Cargo da Autoridade
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.autoridadeCargo}
+                                    onChange={e => updateSelectedVariavel('autoridadeCargo', e.target.value)}
+                                    placeholder="Ex: Secretário Municipal de Administração"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Data da Ata de Instalação
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={vars.dataInstalacao}
+                                    onChange={e => updateSelectedVariavel('dataInstalacao', e.target.value)}
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Local / Sala da Comissão
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.localReuniao}
+                                    onChange={e => updateSelectedVariavel('localReuniao', e.target.value)}
+                                    placeholder="Sala de Reuniões da Sede Administrativa da PMRC"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Documento de Origem / Denúncia
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.documentoOrigem}
+                                    onChange={e => updateSelectedVariavel('documentoOrigem', e.target.value)}
+                                    placeholder="Ex: Ofício nº 015/2026-SMS"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Suplente 1 (se designado)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.suplente1Nome}
+                                    onChange={e => updateSelectedVariavel('suplente1Nome', e.target.value)}
+                                    placeholder="Nome / Matrícula"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Suplente 2 (se designado)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.suplente2Nome}
+                                    onChange={e => updateSelectedVariavel('suplente2Nome', e.target.value)}
+                                    placeholder="Nome / Matrícula"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Grupo 3: Defesa Técnica / Procurador */}
+                            <div className="space-y-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                              <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                                <Scale className="w-3.5 h-3.5 text-emerald-600" />
+                                3. Defesa Técnica / Advogado Constituído ou Dativo (se houver)
+                              </h5>
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                                <div className="sm:col-span-6">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Nome do(a) Advogado(a) / Defensor(a)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.advogadoNome}
+                                    onChange={e => updateSelectedVariavel('advogadoNome', e.target.value)}
+                                    placeholder="Dr(a). Nome Completo"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div className="sm:col-span-4">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Número OAB
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.advogadoOab}
+                                    onChange={e => updateSelectedVariavel('advogadoOab', e.target.value)}
+                                    placeholder="Ex: 123.456"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    UF
+                                  </label>
+                                  <input
+                                    type="text"
+                                    maxLength={2}
+                                    value={vars.advogadoUf}
+                                    onChange={e => updateSelectedVariavel('advogadoUf', e.target.value.toUpperCase())}
+                                    placeholder="RJ"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 uppercase"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Grupo 4: Fatos, Enquadramento & Testemunhas (Base para Redação IA) */}
+                            <div className="space-y-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                              <h5 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                                <Sparkles className="w-3.5 h-3.5 text-violet-600" />
+                                4. Fatos, Enquadramento Legal & Testemunhas (Base p/ Preenchimento IA)
+                              </h5>
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Data / Período do Fato
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.dataFato}
+                                    onChange={e => updateSelectedVariavel('dataFato', e.target.value)}
+                                    placeholder="Ex: 14/03/2026 ou março/2026"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Local do Ocorrido
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.localFato}
+                                    onChange={e => updateSelectedVariavel('localFato', e.target.value)}
+                                    placeholder="Ex: Almoxarifado Central / Escola Municipal..."
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Valor Estimado do Prejuízo (se houver)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.valorPrejuizo}
+                                    onChange={e => updateSelectedVariavel('valorPrejuizo', e.target.value)}
+                                    placeholder="Ex: R$ 1.250,00 ou Não há dano"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Enquadramento Legal / Dispositivos em Apuração
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={vars.enquadramentoLegal}
+                                    onChange={e => updateSelectedVariavel('enquadramentoLegal', e.target.value)}
+                                    placeholder="Ex: Art. 116, incisos I e III, do Estatuto dos Servidores Municipais (dever de assiduidade e zelo)"
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Resumo Objetivo dos Fatos Apurados
+                                  </label>
+                                  <textarea
+                                    rows={3}
+                                    value={vars.resumoFatos}
+                                    onChange={e => updateSelectedVariavel('resumoFatos', e.target.value)}
+                                    placeholder="Descreva os fatos em apuração (conduta, circunstâncias, documentos já constantes nos autos) para a IA redigir automaticamente Portarias, Termos de Indiciação, Atas e Relatório Final..."
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                                    Rol de Testemunhas / Servidores a Ouvir (opcional)
+                                  </label>
+                                  <textarea
+                                    rows={2}
+                                    value={vars.testemunhasResumo}
+                                    onChange={e => updateSelectedVariavel('testemunhasResumo', e.target.value)}
+                                    placeholder="Ex: 1) Fulano de Tal (Chefe de Setor, Mat. 000); 2) Beltrano de Souza (Servidor, Mat. 111)..."
+                                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {/* Prorrogações */}
                       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3">

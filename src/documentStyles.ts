@@ -122,6 +122,10 @@ export interface PerfilEstiloDocumental {
     fonteVocativo?: FonteOficialEstilo;
     fonteFecho?: FonteOficialEstilo;
     fonteAssinatura?: FonteOficialEstilo;
+    alinhamentoCabecalho?: 'left' | 'center' | 'right';
+    alinhamentoMetadados?: 'left' | 'center' | 'right' | 'justify';
+    alinhamentoVocativo?: 'left' | 'center' | 'right';
+    alinhamentoFecho?: 'left' | 'center' | 'right' | 'justify';
   };
 }
 

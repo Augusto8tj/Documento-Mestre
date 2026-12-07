@@ -111,6 +111,7 @@ import {
   ActiveParagraphInfo,
   DEFAULT_DOCUMENT_TYPOGRAPHY,
   DOCUMENT_FONT_OPTIONS,
+  DocumentSectionAlignment,
   DocumentSectionFont,
   DocumentTypographySizes,
   FONT_SIZE_PT_OPTIONS,
@@ -119,6 +120,7 @@ import {
   ParagraphOverride,
   computeParagraphIndentGeometry,
   hasAnyParagraphOverride,
+  normalizeSectionAlignment,
   normalizeSectionFont,
   parseParagraphDirective,
   parsePtNumber,
@@ -277,6 +279,7 @@ import {
   calcularSituacaoPrazoDossie,
   getRegistroChaveUnica,
   matchDocumentosDoDossie,
+  preencherModeloComVariaveisDossie,
 } from './utils/dossiesProcessos';
 import { IntegracaoSistemasModal } from './components/IntegracaoSistemasModal';
 import {
@@ -2217,14 +2220,15 @@ export default function App() {
     const efetivos = lista.length > 0 ? lista : ['Secretaria Municipal de Saúde'];
     const showPrefDest = redatorPersonalizacao.mostrarPrefeituraDestinatario;
     const metaFontCss = sectionFontToCss(redatorTipografia.fonteMetadados, isWord ? 'word' : 'screen');
+    const metaAlign = redatorTipografia.alinhamentoMetadados || 'left';
     if (efetivos.length === 1) {
       const linha = formatDestinatarioComPreposicao(efetivos[0]);
       if (isWord) {
-        return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: ${metaFontCss}; font-size: ${fontSizeCss}; text-indent: 0;">
+        return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: ${metaFontCss}; font-size: ${fontSizeCss}; text-align: ${metaAlign}; text-indent: 0;">
           <strong>${linha}</strong>${showPrefDest ? `<br><span style="font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</span>` : ''}
         </div>`;
       }
-      return `<div style="margin-bottom: 18px; font-family: ${metaFontCss};">
+      return `<div style="margin-bottom: 18px; font-family: ${metaFontCss}; text-align: ${metaAlign};">
         <p style="font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; margin: 0; line-height: 1.25;">${linha}</p>
         ${showPrefDest ? `<p style="font-size: ${subFontSizeCss}; color: #475569; font-weight: 500; margin: 2px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
       </div>`;
@@ -2234,21 +2238,21 @@ export default function App() {
       .map(d => {
         const linha = formatDestinatarioComPreposicao(d);
         if (isWord) {
-          return `<p style="margin: 1.5pt 0; text-indent: 0; font-family: ${metaFontCss}; font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; line-height: 1.25;">• ${linha}</p>`;
+          return `<p style="margin: 1.5pt 0; text-indent: 0; text-align: ${metaAlign}; font-family: ${metaFontCss}; font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; line-height: 1.25;">• ${linha}</p>`;
         }
         return `<p style="font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; margin: 2px 0 0 0; line-height: 1.25;">• ${linha}</p>`;
       })
       .join('');
 
     if (isWord) {
-      return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: ${metaFontCss}; text-indent: 0;">
-        <p style="margin: 0 0 3pt 0; text-indent: 0; font-size: ${subFontSizeCss}; font-weight: bold; color: #475569; text-transform: uppercase;">Aos(Às) Destinatários (${efetivos.length}):</p>
+      return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: ${metaFontCss}; text-align: ${metaAlign}; text-indent: 0;">
+        <p style="margin: 0 0 3pt 0; text-indent: 0; text-align: ${metaAlign}; font-size: ${subFontSizeCss}; font-weight: bold; color: #475569; text-transform: uppercase;">Aos(Às) Destinatários (${efetivos.length}):</p>
         ${itensHtml}
-        ${showPrefDest ? `<p style="margin: 3pt 0 0 0; text-indent: 0; font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
+        ${showPrefDest ? `<p style="margin: 3pt 0 0 0; text-indent: 0; text-align: ${metaAlign}; font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
       </div>`;
     }
 
-    return `<div style="margin-bottom: 18px; font-family: ${metaFontCss};">
+    return `<div style="margin-bottom: 18px; font-family: ${metaFontCss}; text-align: ${metaAlign};">
       <p style="font-size: ${subFontSizeCss}; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.4px; margin: 0 0 4px 0;">Aos(Às) Destinatários (${efetivos.length}):</p>
       ${itensHtml}
       ${showPrefDest ? `<p style="font-size: ${subFontSizeCss}; color: #475569; font-weight: 500; margin: 4px 0 0 0;">Prefeitura Municipal de Rio Claro – RJ</p>` : ''}
@@ -2276,6 +2280,7 @@ export default function App() {
         style={{
           fontSize: ptToScreenFontSize(metaPt, context),
           fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados),
+          textAlign: redatorTipografia.alinhamentoMetadados || 'left',
         }}
       >
         {isPreviaLote && (
@@ -2610,6 +2615,7 @@ export default function App() {
   const [isMenuCaixaAberto, setIsMenuCaixaAberto] = useState<boolean>(false);
   const [pincelParagrafoEstilo, setPincelParagrafoEstilo] = useState<ParagraphOverride | null>(null);
   const [isEditorExpandido, setIsEditorExpandido] = useState<boolean>(false);
+  const [isPainelAlinhamentoAssinaturaAberto, setIsPainelAlinhamentoAssinaturaAberto] = useState<boolean>(false);
   const [redatorTipografia, setRedatorTipografia] = useState<DocumentTypographySizes>(() => {
     try {
       const saved = localStorage.getItem('bm_redator_tipografia_v1');
@@ -2626,6 +2632,13 @@ export default function App() {
           fonteVocativo: normalizeSectionFont(parsed.fonteVocativo, 'Arial'),
           fonteFecho: normalizeSectionFont(parsed.fonteFecho, 'Arial'),
           fonteAssinatura: normalizeSectionFont(parsed.fonteAssinatura, 'Arial'),
+          alinhamentoCabecalho:
+            parsed.alinhamentoCabecalho === 'left' || parsed.alinhamentoCabecalho === 'center' || parsed.alinhamentoCabecalho === 'right'
+              ? parsed.alinhamentoCabecalho
+              : undefined,
+          alinhamentoMetadados: normalizeSectionAlignment(parsed.alinhamentoMetadados, 'left', true),
+          alinhamentoVocativo: normalizeSectionAlignment(parsed.alinhamentoVocativo, 'left', false) as 'left' | 'center' | 'right',
+          alinhamentoFecho: normalizeSectionAlignment(parsed.alinhamentoFecho, 'left', true),
         };
       }
     } catch {}
@@ -2681,12 +2694,14 @@ export default function App() {
   const restaurarTipografiaPadrao = () => {
     setRedatorFonte('Times New Roman');
     setRedatorTamanhoFonte('12pt');
+    setRedatorAlinhamento('justify');
     const next = { ...DEFAULT_DOCUMENT_TYPOGRAPHY };
     setRedatorTipografia(next);
+    updateRedatorPersonalizacao({ assinaturaAlinhamento: 'CENTER' });
     try {
       localStorage.setItem('bm_redator_tipografia_v1', JSON.stringify(next));
     } catch {}
-    showToast('Fontes e tamanhos restaurados para o Padrão Oficial PMRC.');
+    showToast('Fontes, tamanhos e alinhamentos restaurados para o Padrão Oficial PMRC.');
   };
   const [redatorRecuoParagrafo, setRedatorRecuoParagrafo] = useState<number>(() => {
     try {
@@ -3040,10 +3055,69 @@ export default function App() {
     });
   };
 
-  const handleGerarPecaDoDossie = (dossie: DossieProcesso, etapa: EtapaRitoTemplate) => {
+  const handleGerarPecaDoDossie = async (
+    dossie: DossieProcesso,
+    etapa: EtapaRitoTemplate,
+    options?: { usarIA?: boolean }
+  ) => {
     const modeloEncontrado = etapa.modeloId
       ? modelos.find(m => (m.ID || '').toUpperCase() === etapa.modeloId!.toUpperCase())
       : undefined;
+
+    const tipoDocAlvo = (modeloEncontrado?.TipoDocumento || etapa.tipoDocumento || 'ATO').toUpperCase() as RedatorTipoDocumento;
+    const textoBruto =
+      modeloEncontrado?.Texto ||
+      `Processo: ${dossie.numeroProcesso || '[Nº PROCESSO]'}\nPortaria: ${dossie.portariaInstauracao || '[PORTARIA]'}\n\n[Redigir o teor da peça: ${etapa.titulo}]`;
+
+    // Camada 1 (Determinística Instantânea): substitui todos os placeholders objetivos da Comissão, Processo e Variáveis
+    const preenchimentoLocal = preencherModeloComVariaveisDossie(textoBruto, dossie, etapa);
+    let textoFinal = preenchimentoLocal.textoPreenchido;
+    let pendentesRestantes = preenchimentoLocal.camposPendentesRestantes.length;
+    let usouIA = false;
+    let piiProtegido = false;
+
+    // Camada 2 (IA Híbrida com Mascaramento LGPD): completa campos narrativos/contextuais restantes sem inventar fatos
+    if (options?.usarIA) {
+      try {
+        const resp = await fetch('/api/ai/preencher-peca-dossie', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tipoProcesso: dossie.tipo,
+            etapaTitulo: etapa.titulo,
+            etapaDescricao: etapa.descricao,
+            etapaBaseLegal: etapa.baseLegal || '',
+            tipoDocumento: tipoDocAlvo,
+            textoModeloPrePreenchido: preenchimentoLocal.textoPreenchido,
+            dossie: {
+              titulo: dossie.titulo,
+              numeroProcesso: dossie.numeroProcesso,
+              portariaInstauracao: dossie.portariaInstauracao,
+              secretaria: dossie.secretaria,
+              dataInicio: dossie.dataInstauracao,
+              prazoDias: dossie.prazoDias,
+              prorrogacoesRealizadas: (dossie.prorrogacoes || []).length,
+              objetoResumo: dossie.variaveisDocumentos?.resumoFatos || dossie.titulo,
+            },
+            comissao: dossie.comissao || [],
+            variaveis: dossie.variaveisDocumentos || {},
+          }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.success && typeof data.texto === 'string' && data.texto.trim().length > 0) {
+            textoFinal = data.texto;
+            if (typeof data.camposPendentesRestantes === 'number') {
+              pendentesRestantes = data.camposPendentesRestantes;
+            }
+            usouIA = !data.fallback;
+            piiProtegido = Boolean(data.piiProtegido);
+          }
+        }
+      } catch (err) {
+        console.warn('Falha ao chamar /api/ai/preencher-peca-dossie; mantendo preenchimento determinístico local:', err);
+      }
+    }
 
     setEditingSavedDoc(null);
     setIsRedatorDevolucaoOpen(false);
@@ -3053,7 +3127,6 @@ export default function App() {
     setRedatorEmNomeDe(false);
     setRedatorAutoridadeDelegadaId('PROPRIO');
 
-    const tipoDocAlvo = (modeloEncontrado?.TipoDocumento || etapa.tipoDocumento || 'ATO').toUpperCase() as RedatorTipoDocumento;
     handleSelecionarTipoRedator(tipoDocAlvo);
 
     const secAlvo = resolveCanonicalSecretariaName(
@@ -3062,7 +3135,13 @@ export default function App() {
     );
     if (secAlvo) setRedatorSecretaria(secAlvo);
 
-    setRedatorAssunto(modeloEncontrado?.Assunto || modeloEncontrado?.Titulo || etapa.titulo);
+    const vars = dossie.variaveisDocumentos || {};
+    const assuntoBase = modeloEncontrado?.Assunto || modeloEncontrado?.Titulo || etapa.titulo;
+    setRedatorAssunto(
+      dossie.numeroProcesso && !assuntoBase.includes(dossie.numeroProcesso)
+        ? `${assuntoBase} — Proc. ${dossie.numeroProcesso}`
+        : assuntoBase
+    );
     setRedatorProcessoSei(dossie.numeroProcesso || '');
     setRedatorReferenciaDoc(
       [dossie.portariaInstauracao, dossie.numeroProcesso ? `Processo ${dossie.numeroProcesso}` : '']
@@ -3070,28 +3149,27 @@ export default function App() {
         .join(' • ')
     );
 
-    // Preenche automaticamente placeholders com dados da Comissão e Portaria do Dossiê
-    const pres = dossie.comissao?.find(m => m.funcao.toLowerCase().includes('presidente')) || dossie.comissao?.[0];
-    const secr = dossie.comissao?.find(m => m.funcao.toLowerCase().includes('secret')) || dossie.comissao?.[1];
-    const vog = dossie.comissao?.find(m => m.funcao.toLowerCase().includes('vogal') || m.funcao.toLowerCase().includes('membro')) || dossie.comissao?.[2];
+    // Pré-preenche destinatário conforme a natureza da peça
+    const tituloLower = etapa.titulo.toLowerCase();
+    const ehParaInvestigado = /cita[cç][aã]o|notifica[cç][aã]o|intima[cç][aã]o|mandado|indicia[cç][aã]o|termo de ajustamento|compromiss/i.test(
+      tituloLower
+    );
+    const ehParaAutoridade = /prorroga[cç][aã]o|relat[oó]rio|remessa|of[ií]cio|comunica[cç][aã]o/i.test(tituloLower);
 
-    let textoBase = modeloEncontrado?.Texto || `Processo: ${dossie.numeroProcesso || '[Nº PROCESSO]'}\nPortaria: ${dossie.portariaInstauracao || '[PORTARIA]'}\n\n[Redigir o teor da peça: ${etapa.titulo}]`;
-    if (dossie.portariaInstauracao) {
-      textoBase = textoBase.replace(/\[(?:NÚMERO DA )?PORTARIA[^\]]*\]/gi, dossie.portariaInstauracao);
+    if (ehParaInvestigado && vars.investigadoNome?.trim()) {
+      const destPartes = [
+        vars.investigadoNome.trim(),
+        vars.investigadoCargo?.trim(),
+        vars.investigadoMatricula?.trim() ? `Mat. ${vars.investigadoMatricula.trim()}` : '',
+      ].filter(Boolean);
+      setRedatorDestinatario(destPartes.join(' — '));
+    } else if (ehParaAutoridade && (vars.autoridadeCargo?.trim() || vars.autoridadeNome?.trim())) {
+      setRedatorDestinatario(
+        [vars.autoridadeCargo?.trim(), vars.autoridadeNome?.trim()].filter(Boolean).join(' — ')
+      );
     }
-    if (dossie.numeroProcesso) {
-      textoBase = textoBase.replace(/\[(?:NÚMERO DO )?PROCESSO[^\]]*\]/gi, dossie.numeroProcesso);
-    }
-    if (pres?.nome) {
-      textoBase = textoBase.replace(/\[(?:NOME DO\(A\) )?PRESIDENTE[^\]]*\]/gi, `${pres.nome}${pres.matricula ? ` (Mat. ${pres.matricula})` : ''}`);
-    }
-    if (secr?.nome) {
-      textoBase = textoBase.replace(/\[(?:NOME DO\(A\) )?SECRETÁRI[OA][^\]]*\]/gi, `${secr.nome}${secr.matricula ? ` (Mat. ${secr.matricula})` : ''}`);
-    }
-    if (vog?.nome) {
-      textoBase = textoBase.replace(/\[(?:NOME DO\(A\) )?VOGAL[^\]]*\]/gi, `${vog.nome}${vog.matricula ? ` (Mat. ${vog.matricula})` : ''}`);
-    }
-    setRedatorTexto(textoBase);
+
+    setRedatorTexto(textoFinal);
 
     if (etapa.modoAssinaturaRecomendado === 'COMISSAO_PAD' || etapa.modoAssinaturaRecomendado === 'TAC_CAC') {
       const membrosValidos = (dossie.comissao || []).filter(m => m.nome.trim());
@@ -3110,6 +3188,11 @@ export default function App() {
       setRedatorModoAvancado(true);
     } else {
       setRedatorModoAssinatura('INDIVIDUAL');
+      const ehAtoAutoridade = /portaria|julgamento|decis[aã]o|homologa[cç][aã]o/i.test(tituloLower);
+      if (ehAtoAutoridade && vars.autoridadeNome?.trim()) {
+        setRedatorSignatario(vars.autoridadeNome.trim());
+        if (vars.autoridadeCargo?.trim()) setRedatorCargo(vars.autoridadeCargo.trim());
+      }
     }
 
     setActiveDossieDraftContext({
@@ -3120,8 +3203,15 @@ export default function App() {
     });
     setIsProcessosDossieOpen(false);
     setIsRedatorModalOpen(true);
+
+    const resumoCampos =
+      pendentesRestantes > 0
+        ? `${pendentesRestantes} campo(s) [...] aguardando revisão.`
+        : 'todos os marcadores preenchidos!';
     showToast(
-      `Peça "${etapa.titulo}"${etapa.modeloId ? ` (${etapa.modeloId})` : ''} aberta no Redator vinculada ao dossiê "${dossie.titulo}"!`
+      usouIA
+        ? `Peça "${etapa.titulo}" preenchida com IA${piiProtegido ? ' (LGPD)' : ''} (${preenchimentoLocal.totalSubstituicoes} var. aplicadas; ${resumoCampos})`
+        : `Peça "${etapa.titulo}" aberta no Redator (${preenchimentoLocal.totalSubstituicoes} variável(is) aplicadas; ${resumoCampos})`
     );
   };
 
@@ -3508,6 +3598,13 @@ export default function App() {
         fonteVocativo: normalizeSectionFont(t.fonteVocativo, 'Arial'),
         fonteFecho: normalizeSectionFont(t.fonteFecho, 'Arial'),
         fonteAssinatura: normalizeSectionFont(t.fonteAssinatura, 'Arial'),
+        alinhamentoCabecalho:
+          t.alinhamentoCabecalho === 'left' || t.alinhamentoCabecalho === 'center' || t.alinhamentoCabecalho === 'right'
+            ? t.alinhamentoCabecalho
+            : undefined,
+        alinhamentoMetadados: normalizeSectionAlignment(t.alinhamentoMetadados, 'left', true),
+        alinhamentoVocativo: normalizeSectionAlignment(t.alinhamentoVocativo, 'left', false) as 'left' | 'center' | 'right',
+        alinhamentoFecho: normalizeSectionAlignment(t.alinhamentoFecho, 'left', true),
       });
     }
     if (fv.personalizacao && typeof fv.personalizacao === 'object') {
@@ -9082,8 +9179,14 @@ export default function App() {
       </div>
     ) : null;
 
+    const cabAlign = redatorTipografia.alinhamentoCabecalho || (isCentralizado ? 'center' : 'left');
+    const cabFlexAlign = cabAlign === 'left' ? 'items-start' : cabAlign === 'right' ? 'items-end' : 'items-center';
+
     const blocoTextos = (
-      <div className="font-sans" style={{ color: cor, fontFamily: sectionFontToCss(redatorTipografia.fonteCabecalho) }}>
+      <div
+        className={`font-sans ${isCentralizado ? 'w-full' : 'flex-1 min-w-0'}`}
+        style={{ color: cor, fontFamily: sectionFontToCss(redatorTipografia.fonteCabecalho), textAlign: cabAlign }}
+      >
         {pers.mostrarEstado && (
           <div
             className={`font-extrabold ${isCentralizado ? (isPrint ? 'tracking-widest' : 'tracking-wider') : 'tracking-wide'} uppercase leading-tight`}
@@ -9128,10 +9231,11 @@ export default function App() {
       return (
         <div
           id={isPrint ? 'cabecalho-timbrado' : undefined}
-          className={`${isPrint ? 'cabecalho-timbrado avoid-break gap-2 pb-5 mb-8' : 'gap-1.5 pb-3.5 mb-4'} flex flex-col items-center text-center`}
+          className={`${isPrint ? 'cabecalho-timbrado avoid-break gap-2 pb-5 mb-8' : 'gap-1.5 pb-3.5 mb-4'} flex flex-col ${cabFlexAlign}`}
           style={{
             ...(isPrint ? { breakInside: 'avoid', pageBreakInside: 'avoid' } : {}),
             borderBottom: borderBottomStyle,
+            textAlign: cabAlign,
           }}
         >
           {pers.mostrarBrasao && (
@@ -9542,6 +9646,10 @@ export default function App() {
     const vocFontWord = sectionFontToCss(redatorTipografia.fonteVocativo, 'word');
     const fechoFontWord = sectionFontToCss(redatorTipografia.fonteFecho, 'word');
 
+    const metaAlignWord = redatorTipografia.alinhamentoMetadados || 'left';
+    const vocAlignWord = redatorTipografia.alinhamentoVocativo || 'left';
+    const fechoAlignWord = redatorTipografia.alinhamentoFecho || 'left';
+
     const buildEmentaWordHtml = (textoEmenta: string, larguraDir: string) => {
       if (!textoEmenta) return '';
       const ementaPt = Math.max(8, metaPt - 1);
@@ -9573,47 +9681,47 @@ export default function App() {
         <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 16pt 0;">${numTexto}</p>
         ${buildEmentaWordHtml(ass, '58%')}
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 24pt; margin-bottom: 12pt; font-style: italic; font-size: ${fechoPt}pt;">Gabinete do Prefeito, ${dataFormatada}.</p>
+        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 24pt; margin-bottom: 12pt; font-style: italic; font-size: ${fechoPt}pt;">Gabinete do Prefeito, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'SOLENE') {
       headerAndBodyHtml = `
         <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 14pt 0;">${numTexto}</p>
         ${buildEmentaWordHtml(ass, '62%')}
         <div class="doc-body">${corpoHTML}</div>
-        ${fecho ? `<p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>` : ''}
-        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        ${fecho ? `<p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>` : ''}
+        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'JUDICIAL') {
       headerAndBodyHtml = `
         <p style="text-align: right; font-family: ${metaFontWord}; font-size: ${Math.max(8, metaPt - 1.5)}pt; color: #475569; margin: 0 0 14pt 0;">${numTexto} • ${dataFormatada}</p>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
-        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'NOTIFICACAO') {
       headerAndBodyHtml = `
         <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: #9f1239; margin: 0 0 14pt 0;">${numTexto}</p>
-        <div style="margin-bottom: 14pt; font-family: ${metaFontWord}; font-size: ${metaPt}pt; border: 1pt solid #e2e8f0; padding: 8pt 10pt; background-color: #f8fafc;">
-          <p style="margin: 0 0 4pt 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ (${sec})</p>
-          <p style="margin: 0 0 4pt 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>NOTIFICADO(A):</strong> ${dest}</p>
-          <p style="margin: 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>OBJETO:</strong> ${ass}</p>
+        <div style="margin-bottom: 14pt; font-family: ${metaFontWord}; font-size: ${metaPt}pt; text-align: ${metaAlignWord}; border: 1pt solid #e2e8f0; padding: 8pt 10pt; background-color: #f8fafc;">
+          <p style="margin: 0 0 4pt 0; text-indent: 0; text-align: ${metaAlignWord}; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ (${sec})</p>
+          <p style="margin: 0 0 4pt 0; text-indent: 0; text-align: ${metaAlignWord}; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>NOTIFICADO(A):</strong> ${dest}</p>
+          <p style="margin: 0; text-indent: 0; text-align: ${metaAlignWord}; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>OBJETO:</strong> ${ass}</p>
         </div>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
-        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'JURIDICO') {
       headerAndBodyHtml = `
         <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 4pt 0;">${numTexto}</p>
         <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${Math.max(8, metaPt - 1.5)}pt; color: #475569; margin: 0 0 14pt 0;">${docDef.subtitle}</p>
-        <div style="margin-bottom: 16pt; font-family: ${metaFontWord}; font-size: ${metaPt}pt; border-top: 1pt solid #cbd5e1; border-bottom: 1pt solid #cbd5e1; padding: 8pt 0;">
-          ${dest ? `<p style="margin: 0 0 3pt 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Interessado / Destino:</strong> ${dest}</p>` : ''}
-          ${redatorReferenciaDoc ? `<p style="margin: 0 0 3pt 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Processo / Referência:</strong> ${redatorReferenciaDoc}</p>` : ''}
-          <p style="margin: 0; text-indent: 0; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Assunto / Objeto:</strong> ${ass}</p>
+        <div style="margin-bottom: 16pt; font-family: ${metaFontWord}; font-size: ${metaPt}pt; text-align: ${metaAlignWord}; border-top: 1pt solid #cbd5e1; border-bottom: 1pt solid #cbd5e1; padding: 8pt 0;">
+          ${dest ? `<p style="margin: 0 0 3pt 0; text-indent: 0; text-align: ${metaAlignWord}; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Interessado / Destino:</strong> ${dest}</p>` : ''}
+          ${redatorReferenciaDoc ? `<p style="margin: 0 0 3pt 0; text-indent: 0; text-align: ${metaAlignWord}; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Processo / Referência:</strong> ${redatorReferenciaDoc}</p>` : ''}
+          <p style="margin: 0; text-indent: 0; text-align: ${metaAlignWord}; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Assunto / Objeto:</strong> ${ass}</p>
         </div>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-size: ${fechoPt}pt;">${fecho}</p>
-        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else {
       headerAndBodyHtml = `
@@ -9624,12 +9732,12 @@ export default function App() {
           </tr>
         </table>
         ${buildDestinatariosHtmlBlock(listaDestWord, `${metaPt}pt`, `${Math.max(7.5, metaPt - 1.5)}pt`, true)}
-        <div style="margin-bottom: 18pt; font-family: ${metaFontWord}; font-size: ${metaPt}pt; border-bottom: 1pt solid #cbd5e1; padding-bottom: 6pt; text-indent: 0;">
+        <div style="margin-bottom: 18pt; font-family: ${metaFontWord}; font-size: ${metaPt}pt; text-align: ${metaAlignWord}; border-bottom: 1pt solid #cbd5e1; padding-bottom: 6pt; text-indent: 0;">
           <strong>Assunto: </strong> ${ass}
         </div>
-        ${redatorVocativo.trim() ? `<p style="text-indent: 0; font-family: ${vocFontWord}; font-weight: bold; font-size: ${vocPt}pt; margin-bottom: 14pt;">${escapeHtmlVocativo(redatorVocativo.trim())}</p>` : ''}
+        ${redatorVocativo.trim() ? `<p style="text-indent: 0; text-align: ${vocAlignWord}; font-family: ${vocFontWord}; font-weight: bold; font-size: ${vocPt}pt; margin-bottom: 14pt;">${escapeHtmlVocativo(redatorVocativo.trim())}</p>` : ''}
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 28pt; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 28pt; font-size: ${fechoPt}pt;">${fecho}</p>
       `;
     }
 
@@ -9656,11 +9764,13 @@ export default function App() {
     const isWordCenter =
       activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' ||
       activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO';
+    const cabAlignWord: 'left' | 'center' | 'right' =
+      redatorTipografia.alinhamentoCabecalho || (isWordCenter ? 'center' : 'left');
 
-    const buildWordHeaderLines = (align: 'center' | 'left') => {
+    const buildWordHeaderLines = (align: 'center' | 'left' | 'right') => {
       const pBase = align === 'center'
         ? `margin: 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1.15; font-family: ${cabFontWord};`
-        : `margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: ${cabFontWord};`;
+        : `margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: ${align} !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: ${cabFontWord};`;
       const linhas: string[] = [];
       if (persWord.mostrarEstado) {
         linhas.push(`<p style="${pBase} font-size: ${cabEstPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">ESTADO DO RIO DE JANEIRO</p>`);
@@ -9697,17 +9807,17 @@ export default function App() {
     const wordHeaderTableHtml = isWordCenter
       ? `<table class="header-table" border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; border-bottom: ${headerBorderCss}; margin-top: 0pt; margin-bottom: 14pt; padding-bottom: 6pt; mso-margin-bottom-alt: 14pt;">
           <tr>
-            <td align="center" style="text-align: center; vertical-align: top; padding: 0 0 6pt 0;">
-              ${persWord.mostrarBrasao ? `<p style="margin: 0 0 4pt 0; padding: 0; text-align: center !important; text-indent: 0 !important; line-height: 1;"><img src="cid:brasao_rioclaro" width="54" height="64" alt="Brasão de Rio Claro" style="width: 40pt; height: 48pt; border: 0;" /></p>` : ''}
-              ${buildWordHeaderLines('center')}
+            <td align="${cabAlignWord}" style="text-align: ${cabAlignWord}; vertical-align: top; padding: 0 0 6pt 0;">
+              ${persWord.mostrarBrasao ? `<p style="margin: 0 0 4pt 0; padding: 0; text-align: ${cabAlignWord} !important; text-indent: 0 !important; line-height: 1;"><img src="cid:brasao_rioclaro" width="54" height="64" alt="Brasão de Rio Claro" style="width: 40pt; height: 48pt; border: 0;" /></p>` : ''}
+              ${buildWordHeaderLines(cabAlignWord)}
             </td>
           </tr>
         </table>`
       : `<table class="header-table" border="0" cellspacing="0" cellpadding="0" style="width: 100%; border-collapse: collapse; border-bottom: ${headerBorderCss}; margin-top: 0pt; margin-bottom: 12pt; padding-bottom: 0pt; mso-margin-bottom-alt: 12pt;">
           <tr>
             ${persWord.mostrarBrasao ? `<td width="80" valign="top" align="left" style="width: 60pt; text-align: left; vertical-align: top; padding: 0;"><p style="margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: left !important; line-height: 1;"><img src="cid:brasao_rioclaro" width="60" height="72" alt="Brasão de Rio Claro" style="width: 45pt; height: 54pt; display: block; border: 0; position: absolute; left: 0.18cm; top: -0.21cm; margin-left: 0.18cm; margin-top: -0.21cm; mso-position-horizontal: absolute; mso-position-horizontal-relative: column; mso-position-vertical: absolute; mso-position-vertical-relative: paragraph;" /></p></td>` : ''}
-            <td valign="top" align="left" style="vertical-align: top; padding: 0; text-align: left;">
-              ${buildWordHeaderLines('left')}
+            <td valign="top" align="${cabAlignWord}" style="vertical-align: top; padding: 0; text-align: ${cabAlignWord};">
+              ${buildWordHeaderLines(cabAlignWord)}
             </td>
           </tr>
         </table>`;
@@ -10013,6 +10123,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     const fechoFontCss = sectionFontToCss(redatorTipografia.fonteFecho);
     const assFontCss = sectionFontToCss(redatorTipografia.fonteAssinatura);
 
+    const metaAlignCap = redatorTipografia.alinhamentoMetadados || 'left';
+    const vocAlignCap = redatorTipografia.alinhamentoVocativo || 'left';
+    const fechoAlignCap = redatorTipografia.alinhamentoFecho || 'left';
+
     const pxCabEst = ptToScreenFontSize(Math.max(7, cabBase - 2), 'print');
     const pxCabPref = ptToScreenFontSize(cabBase + 1.5, 'print');
     const pxCabSec = ptToScreenFontSize(Math.max(7.5, cabBase - 1), 'print');
@@ -10080,7 +10194,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             <strong style="color: #9f1239; font-size: ${pxMetaTitulo}; font-weight: 900; text-transform: uppercase;">${numTexto}</strong>
             <div style="font-size: ${pxMetaSub}; color: #64748b; margin-top: 2px;">${printDocDef.subtitle} • ${redatorData}</div>
           </div>
-          <div style="background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px 12px; border-radius: 6px; font-size: ${pxMeta}; color: #0f172a; line-height: 1.45;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px 12px; border-radius: 6px; font-size: ${pxMeta}; color: #0f172a; line-height: 1.45; text-align: ${metaAlignCap};">
             <div><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ (${redatorSecretaria})</div>
             <div><strong>NOTIFICADO(A):</strong> ${destTextoCaptura || '[NOME / RAZÃO SOCIAL]'}</div>
             ${redatorReferenciaDoc ? `<div><strong>REFERÊNCIA / PROCESSO:</strong> ${redatorReferenciaDoc}</div>` : ''}
@@ -10095,7 +10209,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             <strong style="color: ${corInst}; font-size: ${pxMetaTitulo}; font-weight: 900; text-transform: uppercase;">${numTexto}</strong>
             <div style="font-size: ${pxMetaSub}; color: #475569; margin-top: 2px;">${printDocDef.subtitle} • ${redatorData}</div>
           </div>
-          <div style="border-bottom: 1px solid #cbd5e1; padding-bottom: 10px; font-size: ${pxMeta}; color: #0f172a; line-height: 1.45;">
+          <div style="border-bottom: 1px solid #cbd5e1; padding-bottom: 10px; font-size: ${pxMeta}; color: #0f172a; line-height: 1.45; text-align: ${metaAlignCap};">
             ${destTextoCaptura ? `<div><strong>Interessado / Destinatário:</strong> ${destTextoCaptura}</div>` : ''}
             ${redatorReferenciaDoc ? `<div><strong>Processo / Referência:</strong> ${redatorReferenciaDoc}</div>` : ''}
             <div><strong>Assunto / Objeto:</strong> ${redatorAssunto}</div>
@@ -10121,12 +10235,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
           ${buildDestinatariosHtmlBlock(listaDestCaptura, pxMeta, pxMetaSub, false)}
 
-          <div style="margin-bottom: 18px; padding-bottom: 8px; border-bottom: 1px solid #cbd5e1;">
+          <div style="margin-bottom: 18px; padding-bottom: 8px; border-bottom: 1px solid #cbd5e1; text-align: ${metaAlignCap};">
             <span style="font-weight: bold; color: #0f172a; text-transform: uppercase; font-size: ${pxMeta};">Assunto: </span>
             <span style="font-weight: 600; color: #0f172a; font-size: ${pxMeta};">${redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
           </div>
 
-          ${redatorVocativo.trim() ? `<div style="margin-bottom: 14px; font-family: ${vocFontCss}; font-weight: 600; font-size: ${pxVocativo}; color: #1e293b;">${escapeHtmlVocativo(redatorVocativo.trim())}</div>` : ''}
+          ${redatorVocativo.trim() ? `<div style="margin-bottom: 14px; font-family: ${vocFontCss}; font-weight: 600; font-size: ${pxVocativo}; color: #1e293b; text-align: ${vocAlignCap};">${escapeHtmlVocativo(redatorVocativo.trim())}</div>` : ''}
         </div>
       `;
     }
@@ -10241,8 +10355,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         : `<div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${subtituloCabecalho}</div>`
       : '';
 
+    const isCapCenter = activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO';
+    const cabAlignCap: 'left' | 'center' | 'right' = redatorTipografia.alinhamentoCabecalho || (isCapCenter ? 'center' : 'left');
+    const cabFlexItemsCap = cabAlignCap === 'left' ? 'flex-start' : cabAlignCap === 'right' ? 'flex-end' : 'center';
+
     const cabecalhoTextosCapHtml = `
-      <div style="font-family: ${cabFontCss}; color: ${corInst};">
+      <div style="font-family: ${cabFontCss}; color: ${corInst}; text-align: ${cabAlignCap}; ${isCapCenter ? 'width: 100%;' : 'flex: 1; min-width: 0;'}">
         ${persCap.mostrarEstado ? `<div style="font-size: ${pxCabEst}; font-weight: bold; text-transform: uppercase; letter-spacing: 0.6px; line-height: 1.2;">ESTADO DO RIO DE JANEIRO</div>` : ''}
         ${persCap.mostrarPrefeituraCabecalho ? `<div style="font-size: ${pxCabPref}; font-weight: 900; text-transform: uppercase; letter-spacing: 0px; line-height: 1.2; margin-top: 2px;">PREFEITURA MUNICIPAL DE RIO CLARO</div>` : ''}
         ${persCap.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' ? `${setorCapAcimaHtml}${secCapHtml}` : `${secCapHtml}${setorCapAbaixoHtml}`}
@@ -10250,8 +10368,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       </div>
     `;
 
-    const cabecalhoCapturaHtml = (activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO')
-      ? `<div id="cabecalho-timbrado" style="display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding-bottom: 14px; border-bottom: ${borderBottomCabecalho}; margin-bottom: 24px; break-inside: avoid; page-break-inside: avoid;">
+    const cabecalhoCapturaHtml = isCapCenter
+      ? `<div id="cabecalho-timbrado" style="display: flex; flex-direction: column; align-items: ${cabFlexItemsCap}; text-align: ${cabAlignCap}; gap: 6px; padding-bottom: 14px; border-bottom: ${borderBottomCabecalho}; margin-bottom: 24px; break-inside: avoid; page-break-inside: avoid;">
           ${persCap.mostrarBrasao ? `<img src="${BRASAO_RIO_CLARO}" alt="Brasão Oficial da Prefeitura Municipal de Rio Claro RJ" width="68" height="79" style="width: 68px; height: 79px; object-fit: contain; display: block;" />` : ''}
           ${cabecalhoTextosCapHtml}
         </div>`
@@ -10269,8 +10387,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         ${corpoHTML}
       </div>
 
-      <div style="margin-bottom: 36px; font-family: ${fechoFontCss}; font-size: ${pxFecho}; color: #1e293b;">
-        <p style="font-weight: 500;">${redatorFecho}</p>
+      <div style="margin-bottom: 36px; font-family: ${fechoFontCss}; font-size: ${pxFecho}; color: #1e293b; text-align: ${fechoAlignCap};">
+        <p style="font-weight: 500; text-align: ${fechoAlignCap};">${redatorFecho}</p>
       </div>
 
       ${assinaturasCapturaHtml}
@@ -10452,6 +10570,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             fonteVocativo: normalizeSectionFont(parsedTip.fonteVocativo, 'Arial'),
             fonteFecho: normalizeSectionFont(parsedTip.fonteFecho, 'Arial'),
             fonteAssinatura: normalizeSectionFont(parsedTip.fonteAssinatura, 'Arial'),
+            alinhamentoCabecalho:
+              parsedTip.alinhamentoCabecalho === 'left' || parsedTip.alinhamentoCabecalho === 'center' || parsedTip.alinhamentoCabecalho === 'right'
+                ? parsedTip.alinhamentoCabecalho
+                : undefined,
+            alinhamentoMetadados: normalizeSectionAlignment(parsedTip.alinhamentoMetadados, 'left', true),
+            alinhamentoVocativo: normalizeSectionAlignment(parsedTip.alinhamentoVocativo, 'left', false) as 'left' | 'center' | 'right',
+            alinhamentoFecho: normalizeSectionAlignment(parsedTip.alinhamentoFecho, 'left', true),
           });
         }
       } catch {}
@@ -12446,7 +12571,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     }}
                   />
 
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     {redatorFecho && <p className="font-semibold">{redatorFecho}</p>}
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -12469,7 +12594,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     <p className="font-semibold">{redatorFecho || 'Termos em que, pede e espera deferimento.'}</p>
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -12482,7 +12607,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </h3>
                     <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode) }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-4 p-2.5 bg-slate-50 border border-slate-200 rounded font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                  <div className="mb-4 p-2.5 bg-slate-50 border border-slate-200 rounded font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
                     <p><strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}</p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
@@ -12500,7 +12625,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     <p className="font-medium">{redatorFecho}</p>
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -12513,7 +12638,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </h3>
                     <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode) }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-4 pb-2 border-b border-slate-200 font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                  <div className="mb-4 pb-2 border-b border-slate-200 font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     {destinatarioCombinadoTexto && <p><strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}</p>}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
@@ -12530,7 +12655,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     <p className="font-medium">{redatorFecho}</p>
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -12549,7 +12674,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   {renderDestinatariosA4React(listaDestinatariosAtivos, redatorTipografia.metadados, renderMode)}
 
                   {/* Assunto */}
-                  <div className="mb-4 font-sans pb-1.5 border-b border-slate-200" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                  <div className="mb-4 font-sans pb-1.5 border-b border-slate-200" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     <span className="font-bold text-slate-900">Assunto: </span>
                     <span className="font-semibold text-slate-800">{redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
                     {redatorReferenciaDoc && (
@@ -12562,8 +12687,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <div
                       onClick={focusVocativoEditor}
                       title="Clique para editar ou trocar o chamamento inicial"
-                      className="mb-2 font-sans font-semibold text-slate-800 cursor-pointer hover:bg-blue-50 hover:text-blue-800 rounded px-1 -mx-1 py-0.5 transition-colors inline-block"
-                      style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo) }}
+                      className="mb-2 font-sans font-semibold text-slate-800 cursor-pointer hover:bg-blue-50 hover:text-blue-800 rounded px-1 -mx-1 py-0.5 transition-colors block"
+                      style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo), textAlign: redatorTipografia.alinhamentoVocativo || 'left' }}
                     >
                       {redatorVocativo}
                     </div>
@@ -12584,7 +12709,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   />
 
                   {/* Fecho Oficial */}
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     <p>{redatorFecho}</p>
                   </div>
                 </div>
@@ -17238,7 +17363,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         <div className="flex items-center gap-2 flex-wrap">
                           <Type className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                           <span className="font-bold text-slate-800 dark:text-slate-200">
-                            Fontes e Tamanhos por Item do Documento:
+                            Fontes, Tamanhos e Alinhamento por Item do Documento:
                           </span>
                           <div className="inline-flex items-center gap-1 bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 rounded-md px-1.5 py-0.5 shadow-2xs">
                             <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 whitespace-nowrap">
@@ -17273,7 +17398,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                             type="button"
                             onClick={restaurarTipografiaPadrao}
                             className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold cursor-pointer"
-                            title="Restaurar fontes e tamanhos oficiais padrão PMRC"
+                            title="Restaurar fontes, tamanhos e alinhamentos oficiais padrão PMRC"
                           >
                             Oficial PMRC ★
                           </button>
@@ -17314,12 +17439,60 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                         {([
-                          { key: 'cabecalho', fontKey: 'fonteCabecalho', label: 'Cabeçalho (Timbre)', value: redatorTipografia.cabecalho, font: redatorTipografia.fonteCabecalho || 'Arial' },
-                          { key: 'metadados', fontKey: 'fonteMetadados', label: 'Dados / Assunto', value: redatorTipografia.metadados, font: redatorTipografia.fonteMetadados || 'Arial' },
-                          { key: 'vocativo', fontKey: 'fonteVocativo', label: 'Vocativo', value: redatorTipografia.vocativo, font: redatorTipografia.fonteVocativo || 'Arial' },
-                          { key: 'corpo', fontKey: null, label: 'Corpo do Texto', value: parsePtNumber(redatorTamanhoFonte), font: redatorFonte },
-                          { key: 'fecho', fontKey: 'fonteFecho', label: 'Fecho Oficial', value: redatorTipografia.fecho, font: redatorTipografia.fonteFecho || 'Arial' },
-                          { key: 'assinatura', fontKey: 'fonteAssinatura', label: 'Assinatura', value: redatorTipografia.assinatura, font: redatorTipografia.fonteAssinatura || 'Arial' },
+                          {
+                            key: 'cabecalho',
+                            fontKey: 'fonteCabecalho',
+                            label: 'Cabeçalho (Timbre)',
+                            value: redatorTipografia.cabecalho,
+                            font: redatorTipografia.fonteCabecalho || 'Arial',
+                            align: (redatorTipografia.alinhamentoCabecalho || ((activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO') ? 'center' : 'left')) as DocumentSectionAlignment,
+                            alignOptions: ['left', 'center', 'right'] as ReadonlyArray<DocumentSectionAlignment>,
+                          },
+                          {
+                            key: 'metadados',
+                            fontKey: 'fonteMetadados',
+                            label: 'Dados / Assunto',
+                            value: redatorTipografia.metadados,
+                            font: redatorTipografia.fonteMetadados || 'Arial',
+                            align: (redatorTipografia.alinhamentoMetadados || 'left') as DocumentSectionAlignment,
+                            alignOptions: ['left', 'center', 'right', 'justify'] as ReadonlyArray<DocumentSectionAlignment>,
+                          },
+                          {
+                            key: 'vocativo',
+                            fontKey: 'fonteVocativo',
+                            label: 'Vocativo',
+                            value: redatorTipografia.vocativo,
+                            font: redatorTipografia.fonteVocativo || 'Arial',
+                            align: (redatorTipografia.alinhamentoVocativo || 'left') as DocumentSectionAlignment,
+                            alignOptions: ['left', 'center', 'right'] as ReadonlyArray<DocumentSectionAlignment>,
+                          },
+                          {
+                            key: 'corpo',
+                            fontKey: null,
+                            label: 'Corpo do Texto',
+                            value: parsePtNumber(redatorTamanhoFonte),
+                            font: redatorFonte,
+                            align: redatorAlinhamento as DocumentSectionAlignment,
+                            alignOptions: ['left', 'center', 'justify'] as ReadonlyArray<DocumentSectionAlignment>,
+                          },
+                          {
+                            key: 'fecho',
+                            fontKey: 'fonteFecho',
+                            label: 'Fecho Oficial',
+                            value: redatorTipografia.fecho,
+                            font: redatorTipografia.fonteFecho || 'Arial',
+                            align: (redatorTipografia.alinhamentoFecho || 'left') as DocumentSectionAlignment,
+                            alignOptions: ['left', 'center', 'right', 'justify'] as ReadonlyArray<DocumentSectionAlignment>,
+                          },
+                          {
+                            key: 'assinatura',
+                            fontKey: 'fonteAssinatura',
+                            label: 'Assinatura',
+                            value: redatorTipografia.assinatura,
+                            font: redatorTipografia.fonteAssinatura || 'Arial',
+                            align: (redatorPersonalizacao.assinaturaAlinhamento === 'LEFT' ? 'left' : redatorPersonalizacao.assinaturaAlinhamento === 'RIGHT' ? 'right' : 'center') as DocumentSectionAlignment,
+                            alignOptions: ['left', 'center', 'right'] as ReadonlyArray<DocumentSectionAlignment>,
+                          },
                         ] as const).map(item => {
                           const isCorpo = item.key === 'corpo';
                           const minPt = isCorpo ? 9 : 8;
@@ -17337,6 +17510,28 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               setRedatorFonte(nextFont);
                             } else if (item.fontKey) {
                               handleAtualizarTipografia({ [item.fontKey]: nextFont } as Partial<DocumentTypographySizes>);
+                            }
+                          };
+                          const setAlign = (nextAlign: DocumentSectionAlignment) => {
+                            if (item.key === 'corpo') {
+                              if (nextAlign === 'left' || nextAlign === 'center' || nextAlign === 'justify') {
+                                setRedatorAlinhamento(nextAlign);
+                              }
+                            } else if (item.key === 'assinatura') {
+                              const mapped = nextAlign === 'left' ? 'LEFT' : nextAlign === 'right' ? 'RIGHT' : 'CENTER';
+                              updateRedatorPersonalizacao({ assinaturaAlinhamento: mapped });
+                            } else if (item.key === 'cabecalho') {
+                              if (nextAlign === 'left' || nextAlign === 'center' || nextAlign === 'right') {
+                                handleAtualizarTipografia({ alinhamentoCabecalho: nextAlign });
+                              }
+                            } else if (item.key === 'metadados') {
+                              handleAtualizarTipografia({ alinhamentoMetadados: nextAlign });
+                            } else if (item.key === 'vocativo') {
+                              if (nextAlign === 'left' || nextAlign === 'center' || nextAlign === 'right') {
+                                handleAtualizarTipografia({ alinhamentoVocativo: nextAlign });
+                              }
+                            } else if (item.key === 'fecho') {
+                              handleAtualizarTipografia({ alinhamentoFecho: nextAlign });
                             }
                           };
                           return (
@@ -17389,6 +17584,31 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                 >
                                   +
                                 </button>
+                              </div>
+                              <div className="flex items-center justify-center gap-0.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                                {item.alignOptions.map(alOpt => {
+                                  const isActive = item.align === alOpt;
+                                  const labelTitle =
+                                    alOpt === 'left' ? 'Esquerda' : alOpt === 'center' ? 'Centralizado' : alOpt === 'right' ? 'Direita' : 'Justificado';
+                                  return (
+                                    <button
+                                      key={alOpt}
+                                      type="button"
+                                      onClick={() => setAlign(alOpt)}
+                                      className={`flex-1 h-6 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                                        isActive
+                                          ? 'bg-indigo-600 text-white shadow-2xs'
+                                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
+                                      }`}
+                                      title={`Alinhamento de ${item.label}: ${labelTitle}`}
+                                    >
+                                      {alOpt === 'left' && <AlignLeft className="w-3 h-3" />}
+                                      {alOpt === 'center' && <AlignCenter className="w-3 h-3" />}
+                                      {alOpt === 'right' && <AlignRight className="w-3 h-3" />}
+                                      {alOpt === 'justify' && <AlignJustify className="w-3 h-3" />}
+                                    </button>
+                                  );
+                                })}
                               </div>
                             </div>
                           );
@@ -18675,12 +18895,80 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     )}
                   </div>
 
-                  {/* Fecho Oficial (Comum a todos os modos) */}
+                  {/* Fecho Oficial (Comum a todos os modos) + Controles de Alinhamento e Tamanho de Fonte */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                    <div className="sm:col-span-12">
-                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Fecho Oficial do Documento:
-                      </label>
+                    <div className="sm:col-span-12 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                          Fecho Oficial do Documento:
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <div
+                            className="inline-flex items-center bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md p-0.5 shadow-2xs"
+                            title="Alinhamento do Fecho Oficial"
+                          >
+                            {([
+                              { val: 'left', label: 'Esquerda' },
+                              { val: 'center', label: 'Centralizado' },
+                              { val: 'right', label: 'Direita' },
+                              { val: 'justify', label: 'Justificado' },
+                            ] as const).map(opt => {
+                              const isActive = (redatorTipografia.alinhamentoFecho || 'left') === opt.val;
+                              return (
+                                <button
+                                  key={opt.val}
+                                  type="button"
+                                  onClick={() => handleAtualizarTipografia({ alinhamentoFecho: opt.val })}
+                                  className={`w-6 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                                    isActive
+                                      ? 'bg-purple-600 text-white shadow-2xs'
+                                      : 'text-slate-600 dark:text-slate-300 hover:bg-purple-50 dark:hover:bg-purple-950/60'
+                                  }`}
+                                  title={`Alinhar Fecho: ${opt.label}`}
+                                >
+                                  {opt.val === 'left' && <AlignLeft className="w-3 h-3" />}
+                                  {opt.val === 'center' && <AlignCenter className="w-3 h-3" />}
+                                  {opt.val === 'right' && <AlignRight className="w-3 h-3" />}
+                                  {opt.val === 'justify' && <AlignJustify className="w-3 h-3" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div
+                            className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-1 py-0.5 shadow-2xs"
+                            title="Tamanho da fonte do Fecho Oficial"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleAtualizarTipografia({ fecho: Math.max(8, redatorTipografia.fecho - 1) })}
+                              disabled={redatorTipografia.fecho <= 8}
+                              className="w-4 h-5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-30 font-bold text-[11px] flex items-center justify-center cursor-pointer text-slate-700 dark:text-slate-200"
+                              title="Diminuir tamanho do Fecho"
+                            >
+                              -
+                            </button>
+                            <select
+                              value={redatorTipografia.fecho}
+                              onChange={e => handleAtualizarTipografia({ fecho: Number(e.target.value) })}
+                              className="bg-transparent font-mono font-bold text-[11px] text-purple-700 dark:text-purple-300 focus:outline-hidden cursor-pointer px-0.5"
+                              title="Tamanho da fonte do Fecho (pt)"
+                            >
+                              {FONT_SIZE_PT_OPTIONS.map(pt => (
+                                <option key={pt} value={pt}>{pt} pt</option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => handleAtualizarTipografia({ fecho: Math.min(16, redatorTipografia.fecho + 1) })}
+                              disabled={redatorTipografia.fecho >= 16}
+                              className="w-4 h-5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-30 font-bold text-[11px] flex items-center justify-center cursor-pointer text-slate-700 dark:text-slate-200"
+                              title="Aumentar tamanho do Fecho"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      </div>
                       <select
                         value={redatorFecho}
                         onChange={e => setRedatorFecho(e.target.value)}
@@ -18699,6 +18987,216 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         </option>
                         <option value="Cordialmente,">Cordialmente,</option>
                       </select>
+
+                      {/* Barra Rápida de Alinhamento e Tamanho de Fonte: Assinatura + Demais Itens do Documento */}
+                      <div className="bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200/80 dark:border-purple-800/50 rounded-lg p-2 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-bold text-purple-900 dark:text-purple-200 flex items-center gap-1">
+                              <Type className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                              Assinatura:
+                            </span>
+                            <div
+                              className="inline-flex items-center bg-white dark:bg-slate-800 border border-purple-200 dark:border-purple-800 rounded-md p-0.5"
+                              title="Alinhamento do bloco de Assinatura"
+                            >
+                              {([
+                                { val: 'LEFT', label: 'Esquerda' },
+                                { val: 'CENTER', label: 'Centralizado' },
+                                { val: 'RIGHT', label: 'Direita' },
+                              ] as const).map(opt => {
+                                const isActive = redatorPersonalizacao.assinaturaAlinhamento === opt.val;
+                                return (
+                                  <button
+                                    key={opt.val}
+                                    type="button"
+                                    onClick={() => updateRedatorPersonalizacao({ assinaturaAlinhamento: opt.val })}
+                                    className={`w-6 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                                      isActive
+                                        ? 'bg-purple-600 text-white shadow-2xs'
+                                        : 'text-slate-600 dark:text-slate-300 hover:bg-purple-50 dark:hover:bg-purple-950/60'
+                                    }`}
+                                    title={`Alinhar Assinatura: ${opt.label}`}
+                                  >
+                                    {opt.val === 'LEFT' && <AlignLeft className="w-3 h-3" />}
+                                    {opt.val === 'CENTER' && <AlignCenter className="w-3 h-3" />}
+                                    {opt.val === 'RIGHT' && <AlignRight className="w-3 h-3" />}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div
+                              className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-800 border border-purple-200 dark:border-purple-800 rounded-md px-1 py-0.5"
+                              title="Tamanho da fonte da Assinatura"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleAtualizarTipografia({ assinatura: Math.max(8, redatorTipografia.assinatura - 1) })}
+                                disabled={redatorTipografia.assinatura <= 8}
+                                className="w-4 h-5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-30 font-bold text-[11px] flex items-center justify-center cursor-pointer text-slate-700 dark:text-slate-200"
+                                title="Diminuir fonte da Assinatura"
+                              >
+                                -
+                              </button>
+                              <select
+                                value={redatorTipografia.assinatura}
+                                onChange={e => handleAtualizarTipografia({ assinatura: Number(e.target.value) })}
+                                className="bg-transparent font-mono font-bold text-[11px] text-purple-700 dark:text-purple-300 focus:outline-hidden cursor-pointer px-0.5"
+                                title="Tamanho da fonte da Assinatura (pt)"
+                              >
+                                {FONT_SIZE_PT_OPTIONS.map(pt => (
+                                  <option key={pt} value={pt}>{pt} pt</option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => handleAtualizarTipografia({ assinatura: Math.min(16, redatorTipografia.assinatura + 1) })}
+                                disabled={redatorTipografia.assinatura >= 16}
+                                className="w-4 h-5 rounded hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-30 font-bold text-[11px] flex items-center justify-center cursor-pointer text-slate-700 dark:text-slate-200"
+                                title="Aumentar fonte da Assinatura"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setIsPainelAlinhamentoAssinaturaAberto(prev => !prev)}
+                              className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-colors flex items-center gap-1 cursor-pointer ${
+                                isPainelAlinhamentoAssinaturaAberto
+                                  ? 'bg-purple-600 text-white border-purple-700 shadow-2xs'
+                                  : 'bg-white dark:bg-slate-800 text-purple-700 dark:text-purple-300 border-purple-300 dark:border-purple-700 hover:bg-purple-100/70 dark:hover:bg-purple-900/40'
+                              }`}
+                              title="Controlar alinhamento e tamanho da fonte de Cabeçalho, Dados/Assunto, Vocativo e Corpo do Texto"
+                            >
+                              <Sliders className="w-3 h-3" />
+                              <span>Demais Itens ({isPainelAlinhamentoAssinaturaAberto ? 'Ocultar' : 'Alinhar / Fonte'})</span>
+                            </button>
+                            {isPainelAlinhamentoAssinaturaAberto && (
+                              <button
+                                type="button"
+                                onClick={restaurarTipografiaPadrao}
+                                className="px-2 py-1 rounded-md text-[10px] font-semibold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700 cursor-pointer"
+                                title="Restaurar tamanhos e alinhamentos padrão PMRC"
+                              >
+                                Padrão
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isPainelAlinhamentoAssinaturaAberto && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-purple-200/70 dark:border-purple-800/50">
+                            {([
+                              {
+                                key: 'cabecalho',
+                                label: 'Cabeçalho (Timbre)',
+                                pt: redatorTipografia.cabecalho,
+                                minPt: 8,
+                                maxPt: 16,
+                                align: (redatorTipografia.alinhamentoCabecalho || ((activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO') ? 'center' : 'left')) as DocumentSectionAlignment,
+                                options: ['left', 'center', 'right'] as ReadonlyArray<DocumentSectionAlignment>,
+                              },
+                              {
+                                key: 'metadados',
+                                label: 'Dados / Assunto',
+                                pt: redatorTipografia.metadados,
+                                minPt: 8,
+                                maxPt: 16,
+                                align: (redatorTipografia.alinhamentoMetadados || 'left') as DocumentSectionAlignment,
+                                options: ['left', 'center', 'right', 'justify'] as ReadonlyArray<DocumentSectionAlignment>,
+                              },
+                              {
+                                key: 'vocativo',
+                                label: 'Vocativo',
+                                pt: redatorTipografia.vocativo,
+                                minPt: 8,
+                                maxPt: 16,
+                                align: (redatorTipografia.alinhamentoVocativo || 'left') as DocumentSectionAlignment,
+                                options: ['left', 'center', 'right'] as ReadonlyArray<DocumentSectionAlignment>,
+                              },
+                              {
+                                key: 'corpo',
+                                label: 'Corpo do Texto',
+                                pt: parsePtNumber(redatorTamanhoFonte),
+                                minPt: 9,
+                                maxPt: 14,
+                                align: redatorAlinhamento as DocumentSectionAlignment,
+                                options: ['left', 'center', 'justify'] as ReadonlyArray<DocumentSectionAlignment>,
+                              },
+                            ] as const).map(sec => {
+                              const setSecPt = (next: number) => {
+                                const clamped = Math.max(sec.minPt, Math.min(sec.maxPt, next));
+                                if (sec.key === 'corpo') {
+                                  setRedatorTamanhoFonte(`${clamped}pt` as TamanhoFonteEstilo);
+                                } else {
+                                  handleAtualizarTipografia({ [sec.key]: clamped } as Partial<DocumentTypographySizes>);
+                                }
+                              };
+                              const setSecAlign = (al: DocumentSectionAlignment) => {
+                                if (sec.key === 'corpo') {
+                                  if (al === 'left' || al === 'center' || al === 'justify') setRedatorAlinhamento(al);
+                                } else if (sec.key === 'cabecalho') {
+                                  if (al === 'left' || al === 'center' || al === 'right') handleAtualizarTipografia({ alinhamentoCabecalho: al });
+                                } else if (sec.key === 'metadados') {
+                                  handleAtualizarTipografia({ alinhamentoMetadados: al });
+                                } else if (sec.key === 'vocativo') {
+                                  if (al === 'left' || al === 'center' || al === 'right') handleAtualizarTipografia({ alinhamentoVocativo: al });
+                                }
+                              };
+                              return (
+                                <div
+                                  key={sec.key}
+                                  className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-purple-200/80 dark:border-purple-900/60 rounded-md px-2 py-1.5"
+                                >
+                                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 truncate">
+                                    {sec.label}
+                                  </span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <div className="inline-flex items-center bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded p-0.5">
+                                      {sec.options.map(alOpt => {
+                                        const isActive = sec.align === alOpt;
+                                        const alTitle =
+                                          alOpt === 'left' ? 'Esquerda' : alOpt === 'center' ? 'Centralizado' : alOpt === 'right' ? 'Direita' : 'Justificado';
+                                        return (
+                                          <button
+                                            key={alOpt}
+                                            type="button"
+                                            onClick={() => setSecAlign(alOpt)}
+                                            className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                                              isActive
+                                                ? 'bg-purple-600 text-white'
+                                                : 'text-slate-600 dark:text-slate-300 hover:bg-purple-100 dark:hover:bg-purple-900/50'
+                                            }`}
+                                            title={`${sec.label}: ${alTitle}`}
+                                          >
+                                            {alOpt === 'left' && <AlignLeft className="w-3 h-3" />}
+                                            {alOpt === 'center' && <AlignCenter className="w-3 h-3" />}
+                                            {alOpt === 'right' && <AlignRight className="w-3 h-3" />}
+                                            {alOpt === 'justify' && <AlignJustify className="w-3 h-3" />}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    <select
+                                      value={sec.pt}
+                                      onChange={e => setSecPt(Number(e.target.value))}
+                                      className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-1 py-0.5 font-mono font-bold text-[11px] text-purple-700 dark:text-purple-300 focus:outline-hidden cursor-pointer"
+                                      title={`Tamanho da fonte de ${sec.label}`}
+                                    >
+                                      {(sec.key === 'corpo' ? [9, 10, 11, 12, 13, 14] : FONT_SIZE_PT_OPTIONS).map(pt => (
+                                        <option key={pt} value={pt}>{pt}pt</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -20969,7 +21467,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     }}
                   />
 
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     <p className="font-semibold text-slate-800">
                       {redatorFecho || getDocumentTypeDefinition(redatorTipo).defaultFecho}
                     </p>
@@ -20994,7 +21492,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     <p className="font-semibold">{redatorFecho || 'Termos em que, pede e espera deferimento.'}</p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -21007,7 +21505,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </h3>
                     <span className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-6 p-3.5 bg-slate-50 border border-slate-300 rounded font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                  <div className="mb-6 p-3.5 bg-slate-50 border border-slate-300 rounded font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
                     <p><strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}</p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
@@ -21025,7 +21523,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     <p className="font-medium">{redatorFecho}</p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -21038,7 +21536,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </h3>
                     <span className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
-                  <div className="mb-6 pb-2.5 border-b border-slate-300 font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                  <div className="mb-6 pb-2.5 border-b border-slate-300 font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     {destinatarioCombinadoTexto && <p><strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}</p>}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
                     <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
@@ -21055,7 +21553,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     <p className="font-medium">{redatorFecho}</p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -21079,7 +21577,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
                   {/* Destinatário(s) */}
                   {redatorTipo === 'EMAIL' ? (
-                    <div className="mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                    <div className="mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                       <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 0.5, 'print') }}>
                         <span>Para: <span className="text-blue-700 font-semibold">{destinatarioCombinadoTexto || 'destinatario@rioclaro.rj.gov.br'}</span></span>
                       </p>
@@ -21094,14 +21592,14 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   )}
 
                   {/* Assunto / Ementa */}
-                  <div className="mb-6 pb-2 border-b border-slate-300 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
+                  <div className="mb-6 pb-2 border-b border-slate-300 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     <span className="font-bold text-slate-900 uppercase">Assunto: </span>
                     <span className="font-semibold text-slate-900">{redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
                   </div>
 
                   {/* Saudação / Chamamento Inicial */}
                   {redatorVocativo.trim() ? (
-                    <div className="mb-4 font-sans font-semibold text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo) }}>
+                    <div className="mb-4 font-sans font-semibold text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo), textAlign: redatorTipografia.alinhamentoVocativo || 'left' }}>
                       {redatorVocativo}
                     </div>
                   ) : null}
@@ -21121,7 +21619,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   />
 
                   {/* Fecho */}
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
                     <p className="font-medium">{redatorFecho}</p>
                   </div>
                 </div>

@@ -351,6 +351,188 @@ AÇÃO SOLICITADA: ${acao}
   }
 });
 
+// Endpoint dedicado de preenchimento inteligente de peças da trilha de Processos & Dossiês (Sindicância, PAD, CAC/TAC)
+app.post('/api/ai/preencher-peca-dossie', async (req, res) => {
+  const textoBaseSafe = String(req.body?.textoModeloPrePreenchido || '').trim().slice(0, 32000);
+
+  const contarPendentes = (texto: string): number => {
+    const matches = texto.match(/\[[^\[\]\n]{2,140}\]/g) || [];
+    return matches.filter(m => !/^\[(?:CPF|CNPJ|EMAIL|TELEFONE|RG|MATRICULA)_MASCARADO_\d+\]$/i.test(m)).length;
+  };
+
+  const limparSaidaIA = (raw: string): string => {
+    return raw
+      .trim()
+      .replace(/^```(?:text|markdown|txt)?\s*\n?/i, '')
+      .replace(/\n?```\s*$/i, '')
+      .trim();
+  };
+
+  if (!textoBaseSafe) {
+    return res.status(400).json({
+      success: false,
+      error: 'Texto base do modelo não informado para preenchimento.',
+    });
+  }
+
+  try {
+    const {
+      tipoProcesso = 'PAD',
+      etapaTitulo = '',
+      etapaDescricao = '',
+      etapaBaseLegal = '',
+      tipoDocumento = 'ATO',
+      dossie = {},
+      comissao = [],
+      variaveis = {},
+    } = req.body || {};
+
+    const nvidiaDisponivel = isNvidiaConfigured();
+    const ai = createGeminiClient();
+
+    if (!nvidiaDisponivel && !ai) {
+      return res.json({
+        success: true,
+        texto: textoBaseSafe,
+        fonte: 'motor_deterministico_local',
+        fallback: true,
+        piiProtegido: false,
+        camposPendentesRestantes: contarPendentes(textoBaseSafe),
+      });
+    }
+
+    const systemInstruction = `Você é o Assessor Jurídico e Redator Processual Disciplinar Oficial da Prefeitura Municipal de Rio Claro – Estado do Rio de Janeiro (especialista em Sindicância, Processo Administrativo Disciplinar - PAD e Termo de Ajustamento de Conduta - CAC/TAC, sob a Lei Orgânica Municipal, Estatuto dos Servidores e aplicação subsidiária da Lei nº 8.112/1990 e Lei nº 9.784/1999).
+
+MISSÃO:
+Você receberá um MODELO OFICIAL JÁ PRÉ-PREENCHIDO com os dados objetivos da Comissão e do Processo, juntamente com os DADOS ESTRUTURADOS DO DOSSIÊ E VARIÁVEIS DOCUMENTAIS.
+Sua tarefa é refinar e completar os campos narrativos/contextuais restantes no texto (como resumos de fatos, considerandos, enquadramento legal, rol de testemunhas, adequações de concordância de gênero/número e tratamentos como "Excelência / Senhoria") usando EXCLUSIVAMENTE os dados fornecidos.
+
+REGRAS ABSOLUTAS (INVIOLÁVEIS):
+1. PRESERVE INTEGRALMENTE a estrutura, numeração de artigos, cláusulas, cabeçalhos internos, fundamentos legais e formatação do modelo oficial recebido.
+2. NUNCA INVENTE fatos, datas, números de folhas (fls.), números de portaria, nomes, depoimentos, valores ou artigos de lei que não constem nos dados fornecidos.
+3. Para qualquer lacuna entre colchetes [...] cujo dado NÃO foi informado, MANTENHA o marcador [...] intacto para revisão manual pela Comissão.
+4. Quando os dados fornecidos permitirem redigir trechos narrativos (ex.: [DESCREVER RESUMIDAMENTE OS FATOS...], [INDICAR CONDUTA...], [ENQUADRAMENTO...], [TESTEMUNHAS...]), redija em linguagem administrativa solene, impessoal, clara e objetiva.
+5. Preserve rigorosamente todos os tokens de privacidade LGPD (ex.: [CPF_MASCARADO_1], [EMAIL_MASCARADO_1], [TELEFONE_MASCARADO_1]) exatamente como aparecerem.
+6. NÃO adicione explicações antes ou depois do documento, NÃO use blocos markdown (\`\`\`), e NÃO adicione brasão nem bloco de assinatura extra se já não existir no modelo. Retorne EXCLUSIVAMENTE o texto pronto da peça.`;
+
+    const membrosFmt = Array.isArray(comissao)
+      ? comissao
+          .slice(0, 6)
+          .map((m: any, idx: number) => {
+            const nome = String(m?.nome || '').trim();
+            if (!nome) return null;
+            const funcao = String(m?.funcao || `Membro ${idx + 1}`).trim();
+            const mat = String(m?.matricula || '').trim();
+            const cargo = String(m?.cargoEfetivo || '').trim();
+            return `- ${funcao}: ${nome}${mat ? ` | Matrícula: ${mat}` : ''}${cargo ? ` | Cargo: ${cargo}` : ''}`;
+          })
+          .filter(Boolean)
+          .join('\n')
+      : '';
+
+    const varsObj = (variaveis && typeof variaveis === 'object') ? variaveis : {};
+    const varsEntries = Object.entries(varsObj)
+      .filter(([, v]) => typeof v === 'string' && v.trim().length > 0)
+      .map(([k, v]) => `- ${k}: ${String(v).trim().slice(0, 1800)}`)
+      .join('\n');
+
+    const promptUser = `CONTEXTO DO PROCESSO & ETAPA:
+- Tipo de Processo: ${String(tipoProcesso).slice(0, 80)}
+- Título do Dossiê: ${String(dossie?.titulo || '').slice(0, 300)}
+- Número do Processo / SEI: ${String(dossie?.numeroProcesso || 'Não informado').slice(0, 120)}
+- Portaria de Instauração: ${String(dossie?.portariaInstauracao || 'Não informada').slice(0, 200)}
+- Secretaria / Órgão: ${String(dossie?.secretaria || 'Prefeitura Municipal de Rio Claro - RJ').slice(0, 200)}
+- Data de Início: ${String(dossie?.dataInicio || '').slice(0, 40)} | Prazo Atual: ${String(dossie?.prazoDias || '').slice(0, 20)} dias | Prorrogações: ${String(dossie?.prorrogacoesRealizadas ?? 0)}
+- Objeto / Síntese do Dossiê: ${String(dossie?.objetoResumo || 'Não informado').slice(0, 1200)}
+- Peça / Etapa da Trilha: ${String(etapaTitulo).slice(0, 240)} (${String(tipoDocumento).slice(0, 60)})
+- Finalidade da Etapa: ${String(etapaDescricao).slice(0, 500)}
+- Base Legal da Etapa: ${String(etapaBaseLegal).slice(0, 300)}
+
+COMISSÃO DESIGNADA:
+${membrosFmt || '(Nenhum membro cadastrado)'}
+
+VARIÁVEIS DOCUMENTAIS PREENCHIDAS PELO SERVIDOR:
+${varsEntries || '(Nenhuma variável adicional informada)'}
+
+MODELO OFICIAL PRÉ-PREENCHIDO PARA COMPLETAR E REFINAR:
+"""
+${textoBaseSafe}
+"""
+
+Retorne agora EXCLUSIVAMENTE o texto oficial da peça preenchido com rigor técnico e sem invenções.`;
+
+    const piiGuard = maskPIIReversible(promptUser);
+
+    // 1. Motor Primário Híbrido: NVIDIA NIM
+    if (nvidiaDisponivel) {
+      const nvResult = await askNvidiaAI({
+        system: systemInstruction,
+        prompt: piiGuard.masked,
+        temperature: 0.25,
+        maxTokens: 3500,
+        skipMasking: true,
+      });
+
+      if (nvResult.success && nvResult.text) {
+        const textoFinal = limparSaidaIA(piiGuard.restore(nvResult.text));
+        if (textoFinal.length >= Math.min(80, Math.floor(textoBaseSafe.length * 0.4))) {
+          return res.json({
+            success: true,
+            texto: textoFinal,
+            fonte: nvResult.model || 'nvidia/nemotron-3.5-bolt-e4b',
+            piiProtegido: piiGuard.maskedCount > 0,
+            camposPendentesRestantes: contarPendentes(textoFinal),
+          });
+        }
+      }
+      console.warn('Gateway NVIDIA NIM indisponível em /api/ai/preencher-peca-dossie, acionando fallback Gemini:', nvResult.error);
+    }
+
+    // 2. Motor Secundário Híbrido: Gemini 4 Hydrogen
+    if (ai) {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: piiGuard.masked,
+        config: {
+          systemInstruction,
+        },
+      });
+
+      const textoGerado = limparSaidaIA(response.text || '');
+      if (textoGerado.length >= Math.min(80, Math.floor(textoBaseSafe.length * 0.4))) {
+        const textoFinal = piiGuard.restore(textoGerado);
+        return res.json({
+          success: true,
+          texto: textoFinal,
+          fonte: 'gemini-4-hydrogen',
+          piiProtegido: piiGuard.maskedCount > 0,
+          camposPendentesRestantes: contarPendentes(textoFinal),
+        });
+      }
+    }
+
+    // 3. Contingência Determinística Local
+    return res.json({
+      success: true,
+      texto: textoBaseSafe,
+      fonte: 'motor_deterministico_local',
+      fallback: true,
+      piiProtegido: false,
+      camposPendentesRestantes: contarPendentes(textoBaseSafe),
+    });
+  } catch (error: any) {
+    console.error('Erro em /api/ai/preencher-peca-dossie:', error);
+    return res.json({
+      success: true,
+      texto: textoBaseSafe,
+      fonte: 'motor_deterministico_local',
+      fallback: true,
+      piiProtegido: false,
+      camposPendentesRestantes: contarPendentes(textoBaseSafe),
+    });
+  }
+});
+
 // Endpoint genérico /api/ai/nvidia desativado por segurança (utilize as rotas dedicadas de Redação, Catalogação e Ajuda).
 
 // Endpoint para extração fiel (somente leitura) de arquivos .doc binários legados (Word 97-2003 OLE2)

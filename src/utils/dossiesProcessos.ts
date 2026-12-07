@@ -38,6 +38,66 @@ export interface ProrrogacaoDossie {
   motivo?: string;
 }
 
+export interface DossieVariaveisDocumentos {
+  // Parte / Servidor Investigado, Indiciado ou Compromissário
+  investigadoNome: string;
+  investigadoMatricula: string;
+  investigadoCargo: string;
+  investigadoLotacao: string;
+  investigadoRg: string;
+  investigadoCpf: string;
+  investigadoEstadoCivil: string;
+  investigadoEndereco: string;
+  investigadoContato: string;
+  // Defesa Técnica / Procurador (quando constituído)
+  advogadoNome: string;
+  advogadoOab: string;
+  advogadoUf: string;
+  // Autoridade Instauradora, Local & Dados Complementares da Comissão
+  autoridadeNome: string;
+  autoridadeCargo: string;
+  localReuniao: string;
+  documentoOrigem: string;
+  dataInstalacao: string; // YYYY-MM-DD
+  suplente1Nome: string;
+  suplente2Nome: string;
+  // Fatos, Enquadramento & Testemunhas (base p/ preenchimento e redação IA)
+  dataFato: string;
+  localFato: string;
+  resumoFatos: string;
+  enquadramentoLegal: string;
+  testemunhasResumo: string;
+  valorPrejuizo: string;
+}
+
+export const DEFAULT_DOSSIE_VARIAVEIS: DossieVariaveisDocumentos = {
+  investigadoNome: '',
+  investigadoMatricula: '',
+  investigadoCargo: '',
+  investigadoLotacao: '',
+  investigadoRg: '',
+  investigadoCpf: '',
+  investigadoEstadoCivil: '',
+  investigadoEndereco: '',
+  investigadoContato: '',
+  advogadoNome: '',
+  advogadoOab: '',
+  advogadoUf: 'RJ',
+  autoridadeNome: '',
+  autoridadeCargo: '',
+  localReuniao: 'Sala de Reuniões da Sede Administrativa da Prefeitura Municipal de Rio Claro – RJ',
+  documentoOrigem: '',
+  dataInstalacao: '',
+  suplente1Nome: '',
+  suplente2Nome: '',
+  dataFato: '',
+  localFato: '',
+  resumoFatos: '',
+  enquadramentoLegal: '',
+  testemunhasResumo: '',
+  valorPrejuizo: '',
+};
+
 export interface DossieProcesso {
   id: string;
   tipo: TipoProcessoDossie;
@@ -51,6 +111,7 @@ export interface DossieProcesso {
   prorrogacoes: ProrrogacaoDossie[];
   sigiloso: boolean;
   comissao: MembroComissao[]; // [Presidente, Secretário, Vogal]
+  variaveisDocumentos?: Partial<DossieVariaveisDocumentos>;
   observacoes: string;
   documentosVinculadosKeys: string[]; // chaves estáveis de RegistroNumeracao
   etapasConcluidasManuais: string[]; // ids de EtapaRitoTemplate marcadas manualmente
@@ -87,6 +148,7 @@ export interface DossieContextoIA {
   temNumeroProcesso: boolean;
   temPortariaInstauracao: boolean;
   totalMembrosComissao: number;
+  totalVariaveisPreenchidas?: number;
   prazoTotalDias: number;
   diasDecorridos: number;
   diasRestantes: number;
@@ -968,6 +1030,7 @@ export function buildDossieContextoAnonimizadoParaIA(
     temNumeroProcesso: Boolean(dossie.numeroProcesso?.trim()),
     temPortariaInstauracao: Boolean(dossie.portariaInstauracao?.trim()),
     totalMembrosComissao: (dossie.comissao || []).filter(m => m.nome.trim()).length,
+    totalVariaveisPreenchidas: contarVariaveisPreenchidasDossie(dossie).preenchidas,
     prazoTotalDias: prazo.prazoTotalDias,
     diasDecorridos: prazo.diasDecorridos,
     diasRestantes: prazo.diasRestantes,
@@ -1359,3 +1422,397 @@ export function parseDossieJsonBackup(rawText: string): DossieBackupPayload | nu
     return null;
   }
 }
+
+export function contarVariaveisPreenchidasDossie(dossie: DossieProcesso): {
+  preenchidas: number;
+  total: number;
+  percentual: number;
+} {
+  const v = dossie.variaveisDocumentos || {};
+  const membrosOk = (dossie.comissao || []).filter(m => m.nome.trim()).length;
+  const checks = [
+    Boolean(dossie.numeroProcesso?.trim()),
+    Boolean(dossie.portariaInstauracao?.trim()),
+    membrosOk >= 1,
+    membrosOk >= 3,
+    Boolean(v.investigadoNome?.trim()),
+    Boolean(v.investigadoMatricula?.trim()),
+    Boolean(v.investigadoCargo?.trim()),
+    Boolean(v.investigadoLotacao?.trim()),
+    Boolean(v.autoridadeNome?.trim()),
+    Boolean(v.autoridadeCargo?.trim()),
+    Boolean(v.localReuniao?.trim()),
+    Boolean(v.documentoOrigem?.trim()),
+    Boolean(v.dataFato?.trim()),
+    Boolean(v.resumoFatos?.trim()),
+    Boolean(v.enquadramentoLegal?.trim()),
+    Boolean(v.testemunhasResumo?.trim()),
+  ];
+  const preenchidas = checks.filter(Boolean).length;
+  const total = checks.length;
+  return {
+    preenchidas,
+    total,
+    percentual: Math.round((preenchidas / total) * 100),
+  };
+}
+
+export interface ResultadoPreenchimentoDossie {
+  textoPreenchido: string;
+  totalSubstituicoes: number;
+  camposPendentesRestantes: string[];
+}
+
+function formatarDataExtensoPtBr(date: Date): {
+  dia: string;
+  mes: string;
+  ano: string;
+  completa: string;
+  curta: string;
+} {
+  const meses = [
+    'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
+    'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro',
+  ];
+  const dia = String(date.getDate()).padStart(2, '0');
+  const mes = meses[date.getMonth()] || 'janeiro';
+  const ano = String(date.getFullYear());
+  const mesNum = String(date.getMonth() + 1).padStart(2, '0');
+  return {
+    dia,
+    mes,
+    ano,
+    completa: `${dia} de ${mes} de ${ano}`,
+    curta: `${dia}/${mesNum}/${ano}`,
+  };
+}
+
+function extrairNumeroEAno(valor?: string): { numero: string; ano: string } {
+  const raw = (valor || '').trim();
+  if (!raw) return { numero: '', ano: '' };
+  const matchBarra = raw.match(/(\d+(?:[.\-/]\d+)*)\s*\/\s*(\d{4})/);
+  if (matchBarra) {
+    return { numero: matchBarra[1], ano: matchBarra[2] };
+  }
+  const matchNum = raw.match(/\d[\d.-]*/);
+  return { numero: matchNum ? matchNum[0] : raw, ano: '' };
+}
+
+/**
+ * Motor determinístico instantâneo que preenche automaticamente os marcadores [CAMPO]
+ * dos 22 modelos disciplinares (MOD-087 a MOD-108) com os dados do Dossiê, da Comissão
+ * e das Variáveis cadastradas, sem depender de rede.
+ */
+export function preencherModeloComVariaveisDossie(
+  textoModelo: string,
+  dossie: DossieProcesso,
+  _etapa?: EtapaRitoTemplate
+): ResultadoPreenchimentoDossie {
+  let texto = textoModelo || '';
+  let totalSubstituicoes = 0;
+
+  const replaceCounted = (pattern: RegExp, replacement: string) => {
+    const val = (replacement || '').trim();
+    if (!val) return;
+    texto = texto.replace(pattern, () => {
+      totalSubstituicoes += 1;
+      return val;
+    });
+  };
+
+  const v = { ...DEFAULT_DOSSIE_VARIAVEIS, ...(dossie.variaveisDocumentos || {}) };
+  const hoje = formatarDataExtensoPtBr(new Date());
+  const prazo = calcularSituacaoPrazoDossie(dossie);
+
+  const pres =
+    dossie.comissao?.find(m => m.funcao.toLowerCase().includes('presidente')) || dossie.comissao?.[0];
+  const secr =
+    dossie.comissao?.find(m => m.funcao.toLowerCase().includes('secret')) || dossie.comissao?.[1];
+  const vog =
+    dossie.comissao?.find(
+      m => m.funcao.toLowerCase().includes('vogal') || m.funcao.toLowerCase().includes('membro')
+    ) || dossie.comissao?.[2];
+
+  const isPad = dossie.tipo === 'PAD';
+  const isSind = dossie.tipo === 'SINDICANCIA';
+  const isTac = dossie.tipo === 'CAC_TAC';
+  const procInfo = extrairNumeroEAno(dossie.numeroProcesso);
+  const portInfo = extrairNumeroEAno(dossie.portariaInstauracao);
+
+  // 1. Datas e horários atuais / prazos calculados
+  replaceCounted(/\[DATA COMPLETA\]/gi, hoje.completa);
+  replaceCounted(/\[DIA\]/g, hoje.dia);
+  replaceCounted(/\[MÊS\]/g, hoje.mes);
+  replaceCounted(/\[DATA DO VENCIMENTO\]/gi, prazo.dataLimiteFormatada);
+  if (v.dataInstalacao) {
+    replaceCounted(/\[DATA DA INSTALAÇÃO\]/gi, formatarDataPtBr(v.dataInstalacao));
+  }
+
+  // 2. Tipo de procedimento (PAD vs Sindicância) e prazos
+  replaceCounted(
+    /\[PAD \/ Sindicância\]/gi,
+    isPad ? 'PAD' : isSind ? 'Sindicância' : isTac ? 'CAC/TAC' : 'Processo Administrativo'
+  );
+  replaceCounted(
+    /\[SINDICÂNCIA \/ PAD\]/gi,
+    isPad ? 'PAD' : isSind ? 'Sindicância' : 'Processo Administrativo'
+  );
+  replaceCounted(
+    /\[Processo Administrativo Disciplinar \/ Sindicância Administrativa\]/gi,
+    isPad ? 'Processo Administrativo Disciplinar' : 'Sindicância Administrativa'
+  );
+  replaceCounted(
+    /\[de Processo Administrativo Disciplinar \/ Sindicante\]/gi,
+    isPad ? 'de Processo Administrativo Disciplinar' : 'Sindicante'
+  );
+  const prazoExtenso =
+    dossie.prazoDias === 60
+      ? '60 (sessenta)'
+      : dossie.prazoDias === 30
+      ? '30 (trinta)'
+      : `${dossie.prazoDias}`;
+  replaceCounted(/\[30 \(TRINTA\) \/ 60 \(SESSENTA\)\]/gi, prazoExtenso);
+  replaceCounted(/\[60 \(SESSENTA\)\]/gi, prazoExtenso);
+  replaceCounted(/\[30 \(TRINTA\)\]/gi, prazoExtenso);
+
+  // 3. Número do Processo, Portaria e Documento de Origem
+  if (dossie.numeroProcesso?.trim()) {
+    const numProcLimpo = dossie.numeroProcesso.trim();
+    const numParaBarra = procInfo.numero || numProcLimpo;
+    // Quando seguido por /[ANO], evita duplicar o ano (ex: 012/2026/2026)
+    texto = texto.replace(
+      /\[(?:NÚMERO DO PAD|NÚMERO DA SINDICÂNCIA|NÚMERO DO TAC|NÚMERO DO PROCESSO)\]\s*\/\s*\[ANO\]/gi,
+      () => {
+        totalSubstituicoes += 2;
+        return procInfo.ano ? `${numParaBarra}/${procInfo.ano}` : numProcLimpo;
+      }
+    );
+    replaceCounted(/\[NÚMERO DO PAD\]/gi, numProcLimpo);
+    replaceCounted(/\[NÚMERO DA SINDICÂNCIA\]/gi, numProcLimpo);
+    replaceCounted(/\[NÚMERO DO TAC\]/gi, numProcLimpo);
+    replaceCounted(/\[NÚMERO DO PROCESSO\]/gi, numProcLimpo);
+  }
+
+  if (dossie.portariaInstauracao?.trim()) {
+    const portLimpa = dossie.portariaInstauracao.trim();
+    const portNumSemPrefixo = portInfo.numero || portLimpa.replace(/^portaria\s*(?:n[º°o.]*\s*)?/i, '');
+    texto = texto.replace(
+      /\[(?:NÚMERO DA PORTARIA|NÚMERO ORIGINAL)\]\s*\/\s*\[ANO\]/gi,
+      () => {
+        totalSubstituicoes += 2;
+        return portInfo.ano ? `${portNumSemPrefixo}/${portInfo.ano}` : portNumSemPrefixo;
+      }
+    );
+    replaceCounted(/\[NÚMERO DA PORTARIA\]/gi, portNumSemPrefixo);
+    replaceCounted(/\[NÚMERO ORIGINAL\]/gi, portNumSemPrefixo);
+  }
+
+  // Substitui [ANO] restantes pelo ano corrente
+  replaceCounted(/\[ANO\]/g, hoje.ano);
+
+  if (v.documentoOrigem?.trim()) {
+    replaceCounted(/\[DOCUMENTO BASE[^\]]*\]/gi, v.documentoOrigem);
+    replaceCounted(/\[DOCUMENTO DE ORIGEM\]/gi, v.documentoOrigem);
+    replaceCounted(/\[MEMORANDO \/ OFÍCIO \/ REGISTRO DE OCORRÊNCIA[^\]]*\]/gi, v.documentoOrigem);
+  }
+
+  // 4. Membros da Comissão (com captura contextual de [CARGO] e [MATRÍCULA] na mesma linha!)
+  const formatarLinhaMembro = (
+    regexNome: RegExp,
+    membro?: MembroComissao
+  ) => {
+    if (!membro?.nome?.trim()) return;
+    // Primeiro trata padrões "NOME ... [CARGO] ... [MATRÍCULA]" na mesma linha
+    texto = texto.replace(
+      new RegExp(`(${regexNome.source})([^\\n]{0,120})`, 'gi'),
+      (_full, _tagNome, resto: string) => {
+        totalSubstituicoes += 1;
+        let outResto = resto;
+        if (membro.cargoEfetivo?.trim()) {
+          outResto = outResto.replace(/\[(?:CARGO|CARGO \/ FUNÇÃO|CARGO OU FUNÇÃO)\]/i, () => {
+            totalSubstituicoes += 1;
+            return membro.cargoEfetivo.trim();
+          });
+        }
+        if (membro.matricula?.trim()) {
+          outResto = outResto.replace(/\[MATRÍCULA\]/i, () => {
+            totalSubstituicoes += 1;
+            return membro.matricula.trim();
+          });
+        }
+        return `${membro.nome.trim()}${outResto}`;
+      }
+    );
+  };
+
+  formatarLinhaMembro(
+    /\[(?:NOME DO\(A\) )?PRESIDENTE(?: DA COMISSÃO)?(?: \/ RESPONSÁVEL PELO ACOMPANHAMENTO)?\]/,
+    pres
+  );
+  formatarLinhaMembro(
+    /\[(?:NOME DO\(A\) )?SECRETÁRI[OA](?: DA COMISSÃO| DESIGNADO| \/ RESPONSÁVEL PELA JUNTADA)?\]/,
+    secr
+  );
+  formatarLinhaMembro(
+    /\[(?:NOME DO )?(?:VOGAL 2 \/ SECRETÁRIO|VOGAL \/ SECRETÁRIO|REDATOR \/ SECRETÁRIO)\]/,
+    secr
+  );
+  formatarLinhaMembro(
+    /\[(?:NOME DO )?(?:PRIMEIRO VOGAL|VOGAL 1|VOGAL)\]/,
+    vog
+  );
+  formatarLinhaMembro(
+    /\[(?:NOME DO )?(?:SEGUNDO VOGAL|VOGAL 2)\]/,
+    secr
+  );
+
+  if (v.suplente1Nome?.trim()) {
+    replaceCounted(/\[NOME DO SUPLENTE 1\]/gi, v.suplente1Nome);
+  }
+  if (v.suplente2Nome?.trim()) {
+    replaceCounted(/\[NOME DO SUPLENTE 2\]/gi, v.suplente2Nome);
+  }
+
+  // 5. Servidor Investigado / Indiciado / Compromissário (com captura contextual de [CARGO] e [MATRÍCULA])
+  if (v.investigadoNome?.trim()) {
+    texto = texto.replace(
+      /\[(NOME DO SERVIDOR(?: INDICIADO| INVESTIGADO)?|NOME DO INVESTIGADO|NOME DO INDICIADO|NOME DO COMPROMISSÁRIO|NOME COMPLETO)\]([^\n]{0,160})/gi,
+      (_full, _tag, resto: string) => {
+        totalSubstituicoes += 1;
+        let outResto = resto;
+        if (v.investigadoMatricula?.trim()) {
+          outResto = outResto.replace(/\[MATRÍCULA(?: DO INVESTIGADO)?\]/i, () => {
+            totalSubstituicoes += 1;
+            return v.investigadoMatricula.trim();
+          });
+        }
+        if (v.investigadoCargo?.trim()) {
+          outResto = outResto.replace(/\[(?:CARGO DO SERVIDOR|CARGO DO INVESTIGADO|CARGO \/ FUNÇÃO|CARGO OU FUNÇÃO|CARGO)\]/i, () => {
+            totalSubstituicoes += 1;
+            return v.investigadoCargo.trim();
+          });
+        }
+        return `${v.investigadoNome.trim()}${outResto}`;
+      }
+    );
+    replaceCounted(/\[Sr\.\(a\)\s*\[NOME DO SERVIDOR\]/gi, `Sr.(a) ${v.investigadoNome.trim()}`);
+  }
+  if (v.investigadoMatricula?.trim()) {
+    replaceCounted(/\[MATRÍCULA DO INVESTIGADO\]/gi, v.investigadoMatricula);
+  }
+  if (v.investigadoCargo?.trim()) {
+    replaceCounted(/\[CARGO DO SERVIDOR\]/gi, v.investigadoCargo);
+    replaceCounted(/\[CARGO DO INVESTIGADO\]/gi, v.investigadoCargo);
+  }
+  if (v.investigadoLotacao?.trim()) {
+    replaceCounted(/\[SECRETARIA DE LOTAÇÃO\]/gi, v.investigadoLotacao);
+    replaceCounted(/\[SECRETARIA OU DEPARTAMENTO DE LOTAÇÃO\]/gi, v.investigadoLotacao);
+    replaceCounted(/\[SECRETARIA OU DEPARTAMENTO DE EXERCÍCIO\]/gi, v.investigadoLotacao);
+    replaceCounted(/\[SECRETARIA OU DIVISÃO DE LOTAÇÃO\]/gi, v.investigadoLotacao);
+    replaceCounted(/\[SECRETARIA \/ UNIDADE DE TRABALHO\]/gi, v.investigadoLotacao);
+  }
+  if (v.investigadoRg?.trim()) {
+    replaceCounted(/\[(?:NÚMERO )?RG\]/gi, v.investigadoRg);
+  }
+  if (v.investigadoCpf?.trim()) {
+    replaceCounted(/\[(?:NÚMERO )?CPF\]/gi, v.investigadoCpf);
+  }
+  if (v.investigadoEstadoCivil?.trim()) {
+    replaceCounted(/\[ESTADO CIVIL\]/gi, v.investigadoEstadoCivil);
+  }
+  if (v.investigadoEndereco?.trim()) {
+    replaceCounted(/\[ENDEREÇO COMPLETO DO SERVIDOR\]/gi, v.investigadoEndereco);
+    replaceCounted(/\[ENDEREÇO RESIDENCIAL COMPLETO\]/gi, v.investigadoEndereco);
+    replaceCounted(/\[ENDEREÇO COMPLETO\]/gi, v.investigadoEndereco);
+  }
+  if (v.investigadoContato?.trim()) {
+    replaceCounted(/\[TELEFONE\]/gi, v.investigadoContato);
+    replaceCounted(/\[E-MAIL\]/gi, v.investigadoContato);
+  }
+
+  // 6. Defesa Técnica / Advogado
+  if (v.advogadoNome?.trim()) {
+    replaceCounted(/\[NOME DO ADVOGADO\]/gi, v.advogadoNome);
+    replaceCounted(/\[NOME DO DEFENSOR \/ ADVOGADO\]/gi, v.advogadoNome);
+  }
+  if (v.advogadoOab?.trim()) {
+    replaceCounted(/\[NÚMERO OAB\]/gi, v.advogadoOab);
+  }
+  if (v.advogadoUf?.trim()) {
+    replaceCounted(/\[UF\]/g, v.advogadoUf.toUpperCase());
+  }
+
+  // 7. Autoridade Instauradora, Secretaria e Local de Reunião
+  const secDossie = dossie.secretaria?.trim() || 'Secretaria Municipal de Administração';
+  replaceCounted(/\[SECRETARIA MUNICIPAL EXPEDIDORA\]/gi, secDossie);
+  replaceCounted(/\[SECRETARIA DE ORIGEM\]/gi, secDossie);
+  replaceCounted(/\[SECRETARIA OU DEPARTAMENTO\]/gi, secDossie);
+  replaceCounted(/\[SECRETARIA\/DEPARTAMENTO\]/gi, secDossie);
+  replaceCounted(/\[INDICAR SECRETARIA OU DEPARTAMENTO\]/gi, secDossie);
+
+  if (v.autoridadeNome?.trim()) {
+    replaceCounted(/\[NOME DA AUTORIDADE INSTAURADORA\]/gi, v.autoridadeNome);
+    replaceCounted(/\[NOME DO PREFEITO MUNICIPAL(?: \/ SECRETÁRIO)?\]/gi, v.autoridadeNome);
+    replaceCounted(/\[NOME DA AUTORIDADE REPRESENTANTE\]/gi, v.autoridadeNome);
+    replaceCounted(/\[NOME DO REPRESENTANTE DO MUNICÍPIO\]/gi, v.autoridadeNome);
+    replaceCounted(/\[NOME DA AUTORIDADE, EX:[^\]]*\]/gi, v.autoridadeNome);
+  }
+  if (v.autoridadeCargo?.trim()) {
+    const isPrefeito = /prefeit/i.test(v.autoridadeCargo);
+    replaceCounted(/\[CARGO DA AUTORIDADE[^\]]*\]/gi, v.autoridadeCargo);
+    replaceCounted(/\[AUTORIDADE INSTAURADORA\]/gi, v.autoridadeCargo);
+    replaceCounted(/\[AUTORIDADE DESTINATÁRIA\]/gi, v.autoridadeCargo);
+    replaceCounted(/\[AUTORIDADE ORIGINÁRIA\]/gi, v.autoridadeCargo);
+    replaceCounted(/\[PREFEITO MUNICIPAL \/ SECRETÁRIO MUNICIPAL DE[^\]]*\]/gi, v.autoridadeCargo);
+    replaceCounted(/\[Excelência \/ Senhoria\]/gi, isPrefeito ? 'Excelência' : 'Senhoria');
+  }
+  if (v.localReuniao?.trim()) {
+    replaceCounted(/\[LOCAL\/SALA DA COMISSÃO\]/gi, v.localReuniao);
+    replaceCounted(/\[LOCAL\/SALA DA REUNIÃO\]/gi, v.localReuniao);
+    replaceCounted(/\[SECRETARIA(?: MUNICIPAL)? \/ SEDE ADMINISTRATIVA DA PREFEITURA DE RIO CLARO\]/gi, v.localReuniao);
+  }
+
+  // 8. Fatos, Enquadramento, Testemunhas e Valor do Prejuízo
+  if (v.dataFato?.trim()) {
+    replaceCounted(/\[DATA DO FATO\]/gi, v.dataFato);
+    replaceCounted(/\[DATA DOS FATOS\]/gi, v.dataFato);
+    replaceCounted(/\[DATA OU PERÍODO DO FATO\]/gi, v.dataFato);
+  }
+  if (v.localFato?.trim()) {
+    replaceCounted(/\[LOCAL EXATO DO OCORRIDO\]/gi, v.localFato);
+  }
+  if (v.resumoFatos?.trim()) {
+    replaceCounted(/\[RESUMO DOS FATOS APURADOS[^\]]*\]/gi, v.resumoFatos);
+    replaceCounted(/\[SÍNTESE DOS FATOS INICIAIS\]/gi, v.resumoFatos);
+    replaceCounted(/\[SÍNTESE DO OBJETO INVESTIGADO\]/gi, v.resumoFatos);
+    replaceCounted(/\[DESCREVER RESUMIDAMENTE O FATO[^\]]*\]/gi, v.resumoFatos);
+    replaceCounted(/\[DESCREVER OBJETIVAMENTE O FATO[^\]]*\]/gi, v.resumoFatos);
+    replaceCounted(/\[DESCREVER DETALHADAMENTE A CONDUTA[^\]]*\]/gi, v.resumoFatos);
+    replaceCounted(/\[RESUMO DA CONDUTA OU INFRAÇÃO[^\]]*\]/gi, v.resumoFatos);
+  }
+  if (v.enquadramentoLegal?.trim()) {
+    replaceCounted(/\[(?:INDICAR )?ARTIGO E INCISO[^\]]*\]/gi, v.enquadramentoLegal);
+  }
+  if (v.testemunhasResumo?.trim()) {
+    replaceCounted(/\[NOMES(?:, CARGOS, MATRÍCULAS E CONTATOS)? DAS TESTEMUNHAS\]/gi, v.testemunhasResumo);
+    replaceCounted(/\[NOMES DOS DECLARANTES\/TESTEMUNHAS\]/gi, v.testemunhasResumo);
+  }
+  if (v.valorPrejuizo?.trim()) {
+    replaceCounted(/\[VALOR DO PREJUÍZO[^\]]*\]/gi, v.valorPrejuizo);
+    replaceCounted(/\[VALOR DO DANO\]/gi, v.valorPrejuizo);
+  }
+
+  // Coleta placeholders remanescentes para revisão humana
+  const pendentesSet = new Set<string>();
+  const matches = texto.match(/\[[^\]\n]{2,90}\]/g) || [];
+  for (const m of matches) {
+    pendentesSet.add(m);
+  }
+
+  return {
+    textoPreenchido: texto,
+    totalSubstituicoes,
+    camposPendentesRestantes: Array.from(pendentesSet),
+  };
+}
+
