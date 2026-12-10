@@ -27,6 +27,14 @@ export interface DocumentoIntegracaoRecebido {
   temPdfOriginal: boolean;
   pdfNomeArquivo?: string;
   pdfTamanhoBytes?: number;
+  pdfCompactadoBytes?: number;
+  pdfEconomiaPct?: number;
+  driveFileId?: string;
+  driveFileUrl?: string;
+  driveFolderId?: string;
+  driveFolderUrl?: string;
+  driveArquivoNome?: string;
+  driveArquivadoEm?: string;
   hashSha256: string;
   recebidoEm: string;
   status: StatusRecepcaoIntegracao;

@@ -46,7 +46,25 @@ interface IntegracaoSistemasModalProps {
   secretariasDisponiveis: string[];
   dossiesDisponiveis: DossieProcesso[];
   cloudInboxExtra?: DocumentoIntegracaoRecebido[];
+  driveDossiesConfigurado?: boolean;
   onMirrorToGasCloud?: (doc: DocumentoIntegracaoRecebido) => Promise<void>;
+  onArchivePdfToDriveDossier?: (params: {
+    doc: DocumentoIntegracaoRecebido;
+    serverName: string;
+    serverMatricula: string;
+    pdfBase64: string;
+    fileName: string;
+  }) => Promise<{
+    success: boolean;
+    fileId?: string;
+    fileUrl?: string;
+    folderId?: string;
+    folderUrl?: string;
+    zipFileName?: string;
+    savingsPercent?: number;
+    error?: string;
+  }>;
+  onSaveDriveDossiersFolderId?: (folderId: string) => Promise<{ success: boolean; folderName?: string; error?: string }>;
   onRecriarNoRedator: (doc: DocumentoIntegracaoRecebido, payload: ReturnType<typeof montarRecriacaoParaRedator>) => void;
   onCatalogarNoLivro: (doc: DocumentoIntegracaoRecebido) => Promise<string | null>;
   onEmitirMemorandoNoRedator: (memo: ReturnType<typeof gerarMemorandoIntegracaoEditores>) => void;
@@ -96,7 +114,10 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
   secretariasDisponiveis,
   dossiesDisponiveis,
   cloudInboxExtra = [],
+  driveDossiesConfigurado = false,
   onMirrorToGasCloud,
+  onArchivePdfToDriveDossier,
+  onSaveDriveDossiersFolderId,
   onRecriarNoRedator,
   onCatalogarNoLivro,
   onEmitirMemorandoNoRedator,
@@ -114,6 +135,12 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
   const [isProcessingCatalog, setIsProcessingCatalog] = useState<boolean>(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [selectedDossieVincular, setSelectedDossieVincular] = useState<string>('');
+  const [driveServerNomeInput, setDriveServerNomeInput] = useState<string>('');
+  const [driveServerMatInput, setDriveServerMatInput] = useState<string>('');
+  const [isArchivingDrive, setIsArchivingDrive] = useState<boolean>(false);
+  const [showDriveConfigBox, setShowDriveConfigBox] = useState<boolean>(false);
+  const [driveFolderIdInput, setDriveFolderIdInput] = useState<string>('');
+  const [isSavingDriveFolder, setIsSavingDriveFolder] = useState<boolean>(false);
 
   // Aba Recepção Manual (PDF ou Pacote .pmrc.json)
   const [manualSistema, setManualSistema] = useState<SistemaIntegradoOrigem>('SGEP');
@@ -149,8 +176,9 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
       'Content-Type': 'application/json',
       'X-Requested-With': 'DocsPMRC',
       'X-PMRC-User-Matricula': currentUser?.matricula || '0000',
+      ...(currentUser?.token ? { 'X-PMRC-Session-Token': currentUser.token } : {}),
     }),
-    [currentUser?.matricula]
+    [currentUser?.matricula, currentUser?.token]
   );
 
   const carregarCaixaEntrada = useCallback(async () => {
@@ -161,6 +189,7 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
         headers: {
           'X-Requested-With': 'DocsPMRC',
           'X-PMRC-User-Matricula': currentUser.matricula || '0000',
+          ...(currentUser.token ? { 'X-PMRC-Session-Token': currentUser.token } : {}),
         },
       });
       const data = await resp.json().catch(() => null);
@@ -215,6 +244,13 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
     [docsFiltrados, selectedDocId]
   );
 
+  useEffect(() => {
+    if (selectedDoc) {
+      setDriveServerNomeInput(selectedDoc.servidorAlvoNome || '');
+      setDriveServerMatInput(selectedDoc.servidorAlvoMatricula || '');
+    }
+  }, [selectedDoc?.id]);
+
   const memorandoGerado = useMemo(
     () =>
       gerarMemorandoIntegracaoEditores({
@@ -235,7 +271,18 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
   const atualizarStatusServidor = async (
     id: string,
     status: StatusRecepcaoIntegracao,
-    extra?: { numeroDocsPmrc?: string; dossieId?: string }
+    extra?: {
+      numeroDocsPmrc?: string;
+      dossieId?: string;
+      servidorAlvoNome?: string;
+      servidorAlvoMatricula?: string;
+      driveFileId?: string;
+      driveFileUrl?: string;
+      driveFolderId?: string;
+      driveFolderUrl?: string;
+      driveArquivoNome?: string;
+      driveArquivadoEm?: string;
+    }
   ) => {
     try {
       const resp = await fetch(`/api/integracao/caixa-entrada/${encodeURIComponent(id)}/status`, {
@@ -249,6 +296,84 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
     } catch {}
   };
 
+  const handleArquivarPdfNoDriveDossie = async (doc: DocumentoIntegracaoRecebido) => {
+    if (!onArchivePdfToDriveDossier) {
+      onShowToast('Arquivamento no Google Drive requer conexão ativa com a nuvem.', 'Nuvem Indisponível', true);
+      return;
+    }
+    const nomeSrv = driveServerNomeInput.trim() || doc.servidorAlvoNome || '';
+    const matSrv = driveServerMatInput.trim() || doc.servidorAlvoMatricula || '';
+    if (!nomeSrv || !matSrv) {
+      onShowToast('Informe o Nome completo e a Matrícula do servidor para salvar na pasta "Nome - Matrícula" do Google Drive.', 'Dados do Servidor', true);
+      return;
+    }
+    setIsArchivingDrive(true);
+    try {
+      const resp = await fetch(`/api/integracao/caixa-entrada/${encodeURIComponent(doc.id)}/pdf-base64`, {
+        headers: {
+          'X-Requested-With': 'DocsPMRC',
+          'X-PMRC-User-Matricula': currentUser?.matricula || '0000',
+          ...(currentUser?.token ? { 'X-PMRC-Session-Token': currentUser.token } : {}),
+        },
+      });
+      const b64Json = await resp.json().catch(() => null);
+      if (!resp.ok || !b64Json?.success || !b64Json?.pdfBase64) {
+        onShowToast(b64Json?.error || 'PDF original indisponível neste servidor para arquivamento no Drive.', 'Erro', true);
+        return;
+      }
+
+      const driveRes = await onArchivePdfToDriveDossier({
+        doc,
+        serverName: nomeSrv,
+        serverMatricula: matSrv,
+        pdfBase64: b64Json.pdfBase64,
+        fileName: b64Json.fileName || doc.pdfNomeArquivo || `${doc.protocolo}.pdf`,
+      });
+
+      if (!driveRes.success) {
+        onShowToast(driveRes.error || 'Falha ao arquivar PDF compactado no Google Drive.', 'Erro no Drive', true);
+        return;
+      }
+
+      await atualizarStatusServidor(doc.id, doc.status === 'RECEBIDO' ? 'ARQUIVADO' : doc.status, {
+        servidorAlvoNome: nomeSrv,
+        servidorAlvoMatricula: matSrv,
+        driveFileId: driveRes.fileId,
+        driveFileUrl: driveRes.fileUrl,
+        driveFolderId: driveRes.folderId,
+        driveFolderUrl: driveRes.folderUrl,
+        driveArquivoNome: driveRes.zipFileName,
+        driveArquivadoEm: new Date().toISOString(),
+      });
+
+      onShowToast(
+        `PDF compactado (${driveRes.zipFileName}, economia de ${driveRes.savingsPercent ?? 0}%) salvo no Dossiê "${nomeSrv} - ${matSrv}" no Google Drive!`,
+        'Arquivado no Drive'
+      );
+    } catch (err: any) {
+      onShowToast(err?.message || 'Erro ao compactar e enviar PDF ao Google Drive.', 'Erro', true);
+    } finally {
+      setIsArchivingDrive(false);
+    }
+  };
+
+  const handleSalvarPastaDriveDossies = async () => {
+    if (!onSaveDriveDossiersFolderId || !driveFolderIdInput.trim()) return;
+    setIsSavingDriveFolder(true);
+    try {
+      const res = await onSaveDriveDossiersFolderId(driveFolderIdInput.trim());
+      if (res.success) {
+        onShowToast(`Pasta de Dossiês vinculada com sucesso: "${res.folderName || driveFolderIdInput.trim()}" (compatível com SGEP)!`);
+        setShowDriveConfigBox(false);
+        setDriveFolderIdInput('');
+      } else {
+        onShowToast(res.error || 'Não foi possível validar o ID da pasta no Google Drive.', 'Erro', true);
+      }
+    } finally {
+      setIsSavingDriveFolder(false);
+    }
+  };
+
   const handleAbrirPdfOriginal = async (doc: DocumentoIntegracaoRecebido) => {
     if (!doc.temPdfOriginal) return;
     setIsLoadingPdf(true);
@@ -257,6 +382,7 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
         headers: {
           'X-Requested-With': 'DocsPMRC',
           'X-PMRC-User-Matricula': currentUser?.matricula || '0000',
+          ...(currentUser?.token ? { 'X-PMRC-Session-Token': currentUser.token } : {}),
         },
       });
       if (!resp.ok) {
@@ -281,6 +407,7 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
         headers: {
           'X-Requested-With': 'DocsPMRC',
           'X-PMRC-User-Matricula': currentUser?.matricula || '0000',
+          ...(currentUser?.token ? { 'X-PMRC-Session-Token': currentUser.token } : {}),
         },
       });
       if (!resp.ok) {
@@ -933,6 +1060,11 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
                               <Download className="w-3.5 h-3.5 text-blue-600" />
                               Baixar PDF ({selectedDoc.pdfNomeArquivo || 'original.pdf'})
                             </button>
+                            {typeof selectedDoc.pdfEconomiaPct === 'number' && selectedDoc.pdfEconomiaPct > 0 && (
+                              <span className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                                Gzip −{selectedDoc.pdfEconomiaPct}%
+                              </span>
+                            )}
                           </>
                         )}
                       </div>
@@ -968,6 +1100,101 @@ export const IntegracaoSistemasModal: React.FC<IntegracaoSistemasModalProps> = (
                         </div>
                       )}
                     </div>
+
+                    {/* Arquivamento Compactado (.ZIP) no Dossiê do Servidor no Google Drive (compatível com SGEP v1.66.1) */}
+                    {selectedDoc.temPdfOriginal && onArchivePdfToDriveDossier && (
+                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                            <FolderKanban className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                            <span>Arquivar PDF Compactado (.zip) no Dossiê do Servidor (Google Drive · padrão SGEP)</span>
+                          </div>
+                          {currentUser?.nivel === 'ADMIN' && onSaveDriveDossiersFolderId && (
+                            <button
+                              type="button"
+                              onClick={() => setShowDriveConfigBox(v => !v)}
+                              className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
+                            >
+                              {driveDossiesConfigurado ? 'Alterar Pasta Raiz do Drive' : 'Configurar ID da Pasta de Dossiês (SGEP)'}
+                            </button>
+                          )}
+                        </div>
+
+                        {showDriveConfigBox && currentUser?.nivel === 'ADMIN' && (
+                          <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row gap-2">
+                            <input
+                              type="text"
+                              value={driveFolderIdInput}
+                              onChange={e => setDriveFolderIdInput(e.target.value)}
+                              placeholder="Cole o SERVER_DOSSIERS_FOLDER_ID (mesmo ID usado no SGEP)"
+                              className="flex-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                            />
+                            <button
+                              type="button"
+                              disabled={isSavingDriveFolder || !driveFolderIdInput.trim()}
+                              onClick={handleSalvarPastaDriveDossies}
+                              className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-600 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              {isSavingDriveFolder ? 'Validando...' : 'Salvar Pasta Drive'}
+                            </button>
+                          </div>
+                        )}
+
+                        {selectedDoc.driveFileUrl ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 rounded-lg px-3 py-2">
+                            <span>
+                              Arquivado em <strong>{selectedDoc.driveArquivoNome || 'dossie.zip'}</strong> na pasta <strong>{selectedDoc.servidorAlvoNome} - {selectedDoc.servidorAlvoMatricula}</strong>
+                            </span>
+                            <div className="flex items-center gap-3">
+                              <a
+                                href={selectedDoc.driveFileUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-semibold underline hover:text-emerald-950 dark:hover:text-emerald-100"
+                              >
+                                Abrir ZIP no Drive
+                              </a>
+                              {selectedDoc.driveFolderUrl && (
+                                <a
+                                  href={selectedDoc.driveFolderUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="font-semibold underline hover:text-emerald-950 dark:hover:text-emerald-100"
+                                >
+                                  Abrir Pasta do Dossiê
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                            <input
+                              type="text"
+                              value={driveServerNomeInput}
+                              onChange={e => setDriveServerNomeInput(e.target.value)}
+                              placeholder="Nome completo do servidor"
+                              className="sm:col-span-5 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                            />
+                            <input
+                              type="text"
+                              value={driveServerMatInput}
+                              onChange={e => setDriveServerMatInput(e.target.value)}
+                              placeholder="Matrícula"
+                              className="sm:col-span-3 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                            />
+                            <button
+                              type="button"
+                              disabled={isArchivingDrive}
+                              onClick={() => handleArquivarPdfNoDriveDossie(selectedDoc)}
+                              className="sm:col-span-4 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <FolderKanban className="w-3.5 h-3.5" />
+                              {isArchivingDrive ? 'Compactando...' : 'Compactar e Salvar no Drive'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Visualizador Seguro do PDF Original */}

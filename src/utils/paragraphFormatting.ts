@@ -40,6 +40,7 @@ export interface DocumentTypographySizes {
   alinhamentoMetadados?: DocumentSectionAlignment;
   alinhamentoVocativo?: 'left' | 'center' | 'right';
   alinhamentoFecho?: DocumentSectionAlignment;
+  recuoFechoCm?: number; // cm — Tabulação / recuo esquerdo do Fecho oficial (0 a 10 cm)
 }
 
 export const DEFAULT_DOCUMENT_TYPOGRAPHY: DocumentTypographySizes = {
@@ -57,6 +58,7 @@ export const DEFAULT_DOCUMENT_TYPOGRAPHY: DocumentTypographySizes = {
   alinhamentoMetadados: 'left',
   alinhamentoVocativo: 'left',
   alinhamentoFecho: 'left',
+  recuoFechoCm: 0,
 };
 
 export function normalizeSectionFont(val: unknown, fallback: DocumentSectionFont = 'Arial'): DocumentSectionFont {
@@ -72,6 +74,12 @@ export function normalizeSectionAlignment(
   if (val === 'left' || val === 'center' || val === 'right') return val;
   if (allowJustify && val === 'justify') return 'justify';
   return fallback;
+}
+
+export function normalizeFechoRecuoCm(val: unknown): number {
+  const n = typeof val === 'number' ? val : parseFloat(String(val ?? ''));
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return clampCm(n, 0, 10);
 }
 
 export function sectionFontToCss(font?: DocumentSectionFont | null, mode: 'screen' | 'word' = 'screen'): string {

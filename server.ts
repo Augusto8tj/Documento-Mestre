@@ -351,6 +351,194 @@ AÇÃO SOLICITADA: ${acao}
   }
 });
 
+// Endpoint de Corretor Ortográfico/Gramatical e Sugestão Contextual em Tempo Real (Gemini 4 Hydrogen + LGPD)
+app.post('/api/ai/corretor-contexto', async (req, res) => {
+  const modo = req.body?.modo === 'completar' ? 'completar' : 'revisar';
+  const texto = String(req.body?.texto || '').slice(0, 24000);
+  const trechoAntesCursor = String(req.body?.trechoAntesCursor || '').slice(-1800);
+  const tipoDocumento = String(req.body?.tipoDocumento || 'Ofício').trim().slice(0, 80);
+  const assunto = String(req.body?.assunto || '').trim().slice(0, 200);
+
+  if (modo === 'revisar' && !texto.trim()) {
+    return res.status(400).json({
+      success: false,
+      error: 'Digite algum texto no documento antes de solicitar a revisão por IA.',
+    });
+  }
+
+  const ai = createGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      success: false,
+      error: 'Chave da API Gemini não configurada no servidor. O corretor e as sugestões locais continuam ativos.',
+    });
+  }
+
+  try {
+    if (modo === 'revisar') {
+      const piiGuard = maskPIIReversible(texto);
+      const systemInstruction =
+        'Você é um revisor especializado em Redação Oficial da Administração Pública Brasileira (Manual de Redação da Presidência da República e norma culta do português do Brasil). ' +
+        'Analise o texto e identifique erros reais e objetivos de ortografia, acentuação, crase, concordância verbal/nominal, regência, pontuação e inadequações graves de redação oficial (ex.: coloquialismos ou vícios de linguagem). ' +
+        'Regras obrigatórias: ' +
+        '1) Preserve intactos marcadores técnicos como {{p:...}}, [CAMPOS_ENTRE_COLCHETES], **negrito**, __sublinhado__, e tokens [CPF_MASCARADO_X]. ' +
+        '2) Em "original", copie o trecho EXATO e curto (de 1 a 6 palavras) tal como aparece no texto, suficiente para substituição inequívoca. ' +
+        '3) Em "sugestao", forneça a forma corrigida exata. Não inclua itens onde "original" e "sugestao" sejam iguais. ' +
+        '4) Não faça reescritas estilísticas desnecessárias; foque em correções concretas (máximo 12 itens). Se o texto estiver correto, retorne lista vazia.';
+
+      const userPrompt = `Tipo de documento: ${tipoDocumento}${assunto ? `\nAssunto: ${assunto}` : ''}\n\nTexto para revisão:\n"""\n${piiGuard.masked}\n"""`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: userPrompt,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              correcoes: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    original: { type: Type.STRING },
+                    sugestao: { type: Type.STRING },
+                    tipo: { type: Type.STRING },
+                    explicacao: { type: Type.STRING },
+                  },
+                  required: ['original', 'sugestao', 'tipo', 'explicacao'],
+                },
+              },
+            },
+            required: ['correcoes'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '{"correcoes":[]}');
+      const rawItems = Array.isArray(parsed?.correcoes) ? parsed.correcoes : [];
+      const seen = new Set<string>();
+      const correcoes = rawItems
+        .map((item: any) => {
+          const original = piiGuard.restore(String(item?.original || '').trim());
+          const sugestao = piiGuard.restore(String(item?.sugestao || '').trim());
+          const explicacao = piiGuard.restore(String(item?.explicacao || '').trim()).slice(0, 180);
+          const rawTipo = String(item?.tipo || '').toLowerCase();
+          const tipo =
+            rawTipo.includes('ortograf') || rawTipo.includes('acentu')
+              ? 'ortografia'
+              : rawTipo.includes('pontua')
+                ? 'pontuacao'
+                : rawTipo.includes('oficial') || rawTipo.includes('estilo')
+                  ? 'oficial'
+                  : 'gramatica';
+          return { original, sugestao, tipo, explicacao };
+        })
+        .filter((c: { original: string; sugestao: string }) => {
+          if (!c.original || !c.sugestao || c.original === c.sugestao) return false;
+          if (!texto.includes(c.original)) return false;
+          const key = `${c.original}=>${c.sugestao}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .slice(0, 12);
+
+      return res.json({
+        success: true,
+        modo: 'revisar',
+        correcoes,
+        fonte: 'gemini-4-hydrogen',
+        piiProtegido: piiGuard.maskedCount > 0,
+      });
+    }
+
+    // modo === 'completar'
+    const contextoBase = (trechoAntesCursor || texto.slice(-1200)).trim();
+    const piiGuard = maskPIIReversible(contextoBase);
+    const systemInstruction =
+      'Você é um assistente de autocompletar contextual especializado em Redação Oficial da Administração Pública Municipal Brasileira. ' +
+      'Com base no tipo de documento, assunto e trecho imediatamente anterior ao cursor, sugira EXATAMENTE 3 continuações curtas, naturais e imediatamente inseríveis após o texto atual (entre 3 e 14 palavras cada). ' +
+      'Regras obrigatórias: ' +
+      '1) NÃO repita as palavras que já terminam o trecho anterior; forneça apenas a continuação direta que complementa a frase. ' +
+      '2) Se o trecho terminar no meio de uma palavra, complete a partir do restante da frase de forma natural sem repetir o prefixo já digitado. ' +
+      '3) Use linguagem formal, impessoal, clara e objetiva (Manual de Redação Oficial). ' +
+      '4) Cada item deve ter "texto" (a continuação pronta para inserção) e "detalhe" (etiqueta curta de 2 a 4 palavras explicando o propósito, ex.: "Encaminhamento formal", "Fundamentação legal", "Solicitação de prazo").';
+
+    const userPrompt =
+      `Tipo de documento: ${tipoDocumento}` +
+      `${assunto ? `\nAssunto: ${assunto}` : ''}` +
+      `\n\nTrecho imediatamente anterior ao cursor:\n"""\n${piiGuard.masked || '(início do documento)'}\n"""`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: userPrompt,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            sugestoes: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  texto: { type: Type.STRING },
+                  detalhe: { type: Type.STRING },
+                },
+                required: ['texto', 'detalhe'],
+              },
+            },
+          },
+          required: ['sugestoes'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{"sugestoes":[]}');
+    const rawSugestoes = Array.isArray(parsed?.sugestoes) ? parsed.sugestoes : [];
+    const seen = new Set<string>();
+    const sugestoes = rawSugestoes
+      .map((item: any) => ({
+        texto: piiGuard.restore(String(item?.texto || '').trim()).slice(0, 200),
+        detalhe: String(item?.detalhe || 'Sugestão IA').trim().slice(0, 48),
+      }))
+      .filter((s: { texto: string }) => {
+        if (!s.texto) return false;
+        const k = s.texto.toLowerCase();
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, 4);
+
+    return res.json({
+      success: true,
+      modo: 'completar',
+      sugestoes,
+      fonte: 'gemini-4-hydrogen',
+      piiProtegido: piiGuard.maskedCount > 0,
+    });
+  } catch (error: any) {
+    console.error('Erro em /api/ai/corretor-contexto:', error);
+    const status = Number(error?.status) || 500;
+    const msg =
+      status === 429
+        ? 'Limite temporário de requisições da IA atingido. Aguarde alguns segundos e tente novamente.'
+        : status === 403
+          ? 'Acesso à API Gemini negado ou chave inválida. Verifique a configuração do servidor.'
+          : 'Não foi possível concluir a análise pela IA no momento. O corretor local permanece disponível.';
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      success: false,
+      error: msg,
+    });
+  }
+});
+
 // Endpoint dedicado de preenchimento inteligente de peças da trilha de Processos & Dossiês (Sindicância, PAD, CAC/TAC)
 app.post('/api/ai/preencher-peca-dossie', async (req, res) => {
   const textoBaseSafe = String(req.body?.textoModeloPrePreenchido || '').trim().slice(0, 32000);
@@ -1513,8 +1701,38 @@ app.post('/api/sei/enviar-minuta', async (req, res) => {
     }
 
     // Fase 2: Chamada ao gateway/API configurada via SEI_API_URL (compatível com REST/proxy institucional do PRODERJ)
-    const seiApiUrl = String(process.env.SEI_API_URL).trim();
-    const response = await fetch(seiApiUrl, {
+    const seiApiUrl = String(process.env.SEI_API_URL || '').trim();
+    let parsedSeiUrl: URL;
+    try {
+      parsedSeiUrl = new URL(seiApiUrl);
+    } catch {
+      return res.status(500).json({
+        success: false,
+        code: 'SEI_URL_INVALIDA',
+        error: 'A variável SEI_API_URL configurada no servidor não é uma URL válida.',
+      });
+    }
+    const seiHost = parsedSeiUrl.hostname.toLowerCase();
+    const isBlockedSeiHost =
+      seiHost === 'localhost' ||
+      seiHost === '::1' ||
+      seiHost === '0.0.0.0' ||
+      seiHost.endsWith('.local') ||
+      seiHost.endsWith('.internal') ||
+      /^127\./.test(seiHost) ||
+      /^10\./.test(seiHost) ||
+      /^169\.254\./.test(seiHost) ||
+      /^192\.168\./.test(seiHost) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(seiHost);
+    if ((parsedSeiUrl.protocol !== 'https:' && parsedSeiUrl.protocol !== 'http:') || isBlockedSeiHost) {
+      return res.status(400).json({
+        success: false,
+        code: 'SEI_URL_BLOQUEADA',
+        error: 'Endereço SEI_API_URL bloqueado por política de segurança (apenas endpoints HTTPS/HTTP externos institucionais são permitidos).',
+      });
+    }
+
+    const response = await fetch(parsedSeiUrl.toString(), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

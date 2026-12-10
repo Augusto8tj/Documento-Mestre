@@ -1,44 +1,31 @@
 export const APPS_SCRIPT_CODE = `// =================================================================
 //   Prefeitura Municipal de Rio Claro – RJ
-//   Banco Mestre Administrativo Municipal — Backend API v4.9 (GAS)
-//   Versão Produção: Livro Completo + Central de Integrações (SGEP & SGRH) + Processos & Dossiês (Sindicância/PAD) + Catalogação OCR/Importação + Pasta da Chefia em Nuvem + Delegações + Preferências + Auditoria + ConfigSistema
+//   Banco Mestre Administrativo Municipal — Backend API v5.2 (GAS)
+//   Versão Produção Blindada: Particionamento Automático 49.900 chars (Documento_Partes) + Arquivamento Compactado ZIP no Dossiê do Servidor no Drive (compatível SGEP) + Histórico Visual de Versões + Trava de Edição Simultânea + Autenticação Estrita + Autoria Imutável
 //
-//   Resumo das Melhorias e Correções Integradas:
-//   1. Autenticação 100% Retrocompatível (confereSenha Híbrida):
-//      - Reconhece o padrão v3.6 (sha256$UUID$HASH).
-//      - Reconhece o padrão v3.7 (sha256$HASH com salt fixo).
-//      - Reconhece texto puro / legados numéricos (.0) com migração automática.
-//   2. Comparação Resiliente de Matrícula:
-//      - Busca exata normalizada e case-insensitive, prevenindo bloqueio
-//        por formatação de texto ou número no Google Sheets.
-//   3. Estrutura Canônica na aba 'Numeração' + Self-Healing (A até M):
-//      A: DataHora | B: TipoDocumento | C: Numero | D: Assunto
-//      E: Servidor | F: Destinatario | G: Secretaria | H: Departamento
-//      I: ProcessoSEI | J: Conteudo | K: UltimaEdicao | L: TotalEdicoes | M: MetadadosJSON
-//      + Função manual 1-clique garantirEstruturaV49() para criar todas as colunas/abas imediatamente.
-//   4. Pasta da Chefia em Nuvem (aba 'MinutasChefia'):
-//      Sincronização entre computadores com validação de sessão, elaboração, devolução e aprovação.
-//   5. Isolamento Estrito no Servidor por Secretaria, Departamento e Acessibilidade:
-//      - Sigla canônica sem colisão (SMAS != SMA, SMS != SMAS, SEGOV = GP).
-//      - Suporte às colunas 'AcessibilidadeDocs', 'DelegacoesAutoridades' e 'PreferenciasJSON' em Usuarios.
-//      - CARREGAR filtra Numeração, MinutasChefia, Logs_Auditoria, Sugestões e Servidores conforme sessão.
-//      - GERAR_NUMERO / CATALOGAR_DOCUMENTO validam permissão de Secretaria e fixam Departamento conforme escopo.
-//      - Sequencial independente por pasta (001/ano) e proteção do histórico SEAD/SMA.
-//   6. Configurações Institucionais na Nuvem (aba 'ConfigSistema'):
-//      Persiste Quadro Oficial de Cargos/Funções (ADMIN), Comissões Salvas e Dossiês de Processos (Sindicância/PAD) entre qualquer dispositivo.
-//   7. Central de Integrações SGEP & SGRH (aba 'Integracao_Sistemas' — Protocolo PMRC-BRIDGE v1):
-//      Recepciona documentos PDF/metadados do SGEP (Estágio Probatório) e SGRH (Recursos Humanos) via token de sessão ou INTEGRACAO_API_KEY (Script Properties).
-//   8. Suporte Universal a Requisições (POST / GET Fallback) e Trava Única de Concorrência (LockService).
-//   9. Autoatendimento: Servidor pode atualizar seu próprio nome, senha e Preferências Pessoais.
+//   Resumo das Melhorias e Correções Integradas (v5.2):
+//   1. Superação do Limite de 50.000 Caracteres por Célula (v5.2):
+//      - Particionamento automático em blocos de 49.900 caracteres na aba 'Documento_Partes' com marcador interno [[PMRC_CHUNK_V1::...]] remontado automaticamente na leitura (Numeração, Histórico de Versões e Dossiês/Sindicâncias/PADs).
+//   2. Arquivamento Compactado no Google Drive por Dossiê do Servidor (v5.2 — compatível com SGEP v1.66.1):
+//      - Usa a mesma pasta raiz SERVER_DOSSIERS_FOLDER_ID e convenção 'Nome - Matrícula' do SGEP para compactar (.zip) e arquivar PDFs recebidos do SGEP/SGRH.
+//   3. Histórico Visual de Versões & Aviso de Edição Simultânea (v5.2):
+//      - Leitura rápida sem fila de 'Historico_Versoes' (BUSCAR_HISTORICO_VERSOES) e presença de edição em tempo real via CacheService (LOCK_EDICAO_DOCUMENTO / LIBERAR_LOCK_EDICAO).
+//   4. Correção Definitiva de Sindicâncias e PADs (v5.2):
+//      - Remoção do teto de 48 KB em ConfigSistema (usa particionamento automático) + mesclagem segura por ID no servidor para nunca perder ou sobrescrever processos de outros servidores.
+//   5. Blindagem de Segurança, Autoria e Backup Versionado (v5.1) + Idempotência Anti-Duplicidade (v5.0).
 // =================================================================
 
-const VERSAO = '4.9';
+const VERSAO = '5.2';
 const TZ = 'America/Sao_Paulo';
 const SESSAO_SEG = 12 * 3600; // 12 horas
 const MAX_FALHAS = 5;
 const SALT_FIXO_PADRAO = 'RioClaro_SGEP_Doc_2026';
 const PROP_TIPOS_GLOBAIS = 'SGEP_TIPOS_SEQUENCIA_GLOBAL';
+const PROP_DRIVE_DOSSIES = 'SERVER_DOSSIERS_FOLDER_ID';
 const DEFAULT_TIPOS_GLOBAIS = ['DECRETO', 'PORTARIA'];
+const LIMITE_PARTE_CELULA = 49900;
+const CHUNK_MARKER_PREFIX = '[[PMRC_CHUNK_V1::';
+const EDIT_LOCK_TTL_SEG = 180; // 3 minutos (renovado a cada 45s pelo Redator aberto)
 
 function getConfigNumeracaoGlobal() {
   try {
@@ -134,13 +121,39 @@ function extrairSiglaSecretaria(sec) {
   return str.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || 'SMA';
 }
 
+function extrairSiglaSecretariaEstrita(sec) {
+  if (sec == null || String(sec).trim() === '') return '';
+  return extrairSiglaSecretaria(sec);
+}
+
+function normalizarNumeroComparacaoGas(raw) {
+  const cleaned = String(raw == null ? '' : raw)
+    .trim()
+    .toUpperCase()
+    .replace(/[–—]/g, '-')
+    .replace(/\\s*\\/\\s*/g, '/')
+    .replace(/\\s*-\\s*/g, ' - ')
+    .replace(/\\s+/g, ' ');
+  const m = cleaned.match(/^0*(\\d+)\\/(\\d{2,4})/);
+  const seqAno = m ? (m[1] + '/' + m[2]) : cleaned;
+  const full = m ? cleaned.replace(/^0+(\\d+\\/)/, '$1') : cleaned;
+  const sufixo = full.indexOf(' - ') !== -1 ? full.split(' - ').slice(1).join(' - ').trim() : '';
+  return { full: full, seqAno: seqAno, sufixo: sufixo };
+}
+
+function gravarCelulaTextoSeguro(sheet, row1Based, col1Based, valor) {
+  const rng = sheet.getRange(row1Based, col1Based);
+  rng.setNumberFormat('@');
+  rng.setValue(valor == null ? '' : String(valor));
+}
+
 function canonicalSigla(sec) {
   return extrairSiglaSecretaria(sec);
 }
 
 function mesmaSecretaria(secA, secB) {
   if (!secA || !secB) return false;
-  return extrairSiglaSecretaria(secA) === extrairSiglaSecretaria(secB);
+  return extrairSiglaSecretariaEstrita(secA) === extrairSiglaSecretariaEstrita(secB);
 }
 
 function mesmoDepartamento(depA, depB) {
@@ -392,6 +405,185 @@ function validarSessao(token) {
   }
 }
 
+function exigirSessao(req) {
+  const token = req && req.token ? String(req.token).trim() : '';
+  const sessao = token ? validarSessao(token) : null;
+  if (!sessao || !sessao.matricula) {
+    throw new Error('Sessão inválida ou expirada. Faça login novamente para continuar.');
+  }
+  return sessao;
+}
+
+function exigirAdmin(req, mensagemPersonalizada) {
+  const sessao = exigirSessao(req);
+  if (normTipo(sessao.nivel) !== 'ADMIN') {
+    throw new Error(mensagemPersonalizada || 'Acesso negado: esta operação é exclusiva de Administradores.');
+  }
+  return sessao;
+}
+
+// -------------------------------------------------------------
+// Motor de Particionamento 49.900 chars (Documento_Partes) — Supera limite de 50k do Sheets
+// -------------------------------------------------------------
+function garantirAbaPartes(ss) {
+  let sheetPartes = ss.getSheetByName('Documento_Partes');
+  if (!sheetPartes) {
+    sheetPartes = ss.insertSheet('Documento_Partes');
+    sheetPartes.appendRow(['ChaveDocumento', 'TipoCampo', 'ParteIndex', 'TotalPartes', 'ConteudoParte', 'AtualizadoEm']);
+    sheetPartes.getRange('A1:F1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+  }
+  return sheetPartes;
+}
+
+function limparPartesAntigas(sheetPartes, chaveDoc, tipoCampo) {
+  if (!sheetPartes || sheetPartes.getLastRow() <= 1) return;
+  const data = sheetPartes.getDataRange().getValues();
+  for (let i = data.length - 1; i >= 1; i--) {
+    if (String(data[i][0] || '').trim() === chaveDoc && String(data[i][1] || '').trim() === tipoCampo) {
+      sheetPartes.deleteRow(i + 1);
+    }
+  }
+}
+
+function prepararTextoComPartes(ss, chaveDoc, tipoCampo, textoOriginal) {
+  const texto = String(textoOriginal == null ? '' : textoOriginal);
+  const chaveLimpa = String(chaveDoc || ('DOC_' + new Date().getTime())).replace(/::/g, '_').trim();
+  const campoLimpo = String(tipoCampo || 'CONTEUDO').replace(/::/g, '_').trim().toUpperCase();
+
+  if (texto.length <= LIMITE_PARTE_CELULA) {
+    const existing = ss.getSheetByName('Documento_Partes');
+    if (existing && existing.getLastRow() > 1) {
+      limparPartesAntigas(existing, chaveLimpa, campoLimpo);
+    }
+    return texto;
+  }
+
+  const sheetPartes = garantirAbaPartes(ss);
+  limparPartesAntigas(sheetPartes, chaveLimpa, campoLimpo);
+
+  const partes = [];
+  for (let pos = 0; pos < texto.length; pos += LIMITE_PARTE_CELULA) {
+    partes.push(texto.slice(pos, pos + LIMITE_PARTE_CELULA));
+  }
+  const agoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+  const rowsToInsert = partes.map(function(parte, idx) {
+    return [chaveLimpa, campoLimpo, String(idx + 1), String(partes.length), parte, agoraIso];
+  });
+
+  const startRow = sheetPartes.getLastRow() + 1;
+  const rng = sheetPartes.getRange(startRow, 1, rowsToInsert.length, 6);
+  rng.setNumberFormat('@');
+  rng.setValues(rowsToInsert);
+
+  return CHUNK_MARKER_PREFIX + chaveLimpa + '::' + campoLimpo + '::' + partes.length + '::' + texto.length + ']]';
+}
+
+function carregarMapaPartes(ss) {
+  const mapa = {};
+  const sheetPartes = ss.getSheetByName('Documento_Partes');
+  if (!sheetPartes || sheetPartes.getLastRow() <= 1) return mapa;
+  const data = sheetPartes.getDataRange().getValues();
+  for (let i = 1; i < data.length; i++) {
+    const chave = String(data[i][0] || '').trim();
+    const campo = String(data[i][1] || '').trim().toUpperCase();
+    const idx = parseInt(data[i][2], 10) || 1;
+    const parte = String(data[i][4] == null ? '' : data[i][4]);
+    if (!chave || !campo) continue;
+    const k = chave + '||' + campo;
+    if (!mapa[k]) mapa[k] = [];
+    mapa[k].push({ idx: idx, texto: parte });
+  }
+  Object.keys(mapa).forEach(function(k) {
+    mapa[k].sort(function(a, b) { return a.idx - b.idx; });
+    mapa[k] = mapa[k].map(function(item) { return item.texto; }).join('');
+  });
+  return mapa;
+}
+
+function remontarTextoComPartes(ss, valorCelula, mapaPartesCache) {
+  const raw = String(valorCelula == null ? '' : valorCelula);
+  if (raw.indexOf(CHUNK_MARKER_PREFIX) !== 0 || !raw.endsWith(']]')) {
+    return raw;
+  }
+  const miolo = raw.slice(CHUNK_MARKER_PREFIX.length, -2);
+  const segs = miolo.split('::');
+  if (segs.length < 2) return raw;
+  const chave = segs[0];
+  const campo = String(segs[1] || '').toUpperCase();
+  const k = chave + '||' + campo;
+  const mapa = mapaPartesCache || carregarMapaPartes(ss);
+  return mapa[k] !== undefined ? mapa[k] : raw;
+}
+
+function gerarChaveDocPartes(tipoDoc, numero, secretaria) {
+  const sigla = extrairSiglaSecretariaEstrita(secretaria || '') || 'GERAL';
+  return normTipo(tipoDoc || 'DOC') + '_' + String(numero || '').replace(/[^A-Za-z0-9/_-]/g, '') + '_' + sigla;
+}
+
+// -------------------------------------------------------------
+// Pastas de Dossiês no Google Drive (compatível com SGEP v1.66.1)
+// -------------------------------------------------------------
+function getOrCreateDriveSubfolder(parentFolder, folderName) {
+  const safeName = String(folderName || 'Sem_Identificacao').replace(/[\\\\/:*?"<>|]/g, '_').trim().slice(0, 120) || 'Pasta';
+  const it = parentFolder.getFoldersByName(safeName);
+  return it.hasNext() ? it.next() : parentFolder.createFolder(safeName);
+}
+
+function getDossieServidorDriveFolder(serverName, serverMatricula, sistemaOrigem) {
+  const rootId = String(PropertiesService.getScriptProperties().getProperty(PROP_DRIVE_DOSSIES) || '').trim();
+  if (!rootId) {
+    throw new Error('Pasta raiz de Dossiês no Drive (SERVER_DOSSIERS_FOLDER_ID) ainda não configurada. O Administrador pode configurar o mesmo ID de pasta do SGEP no painel da Central de Integrações.');
+  }
+  const rootFolder = DriveApp.getFolderById(rootId);
+  const nomePastaServidor = String(serverName || 'Servidor').trim() + ' - ' + String(serverMatricula || 'SEM_MATRICULA').trim();
+  const pastaServidor = getOrCreateDriveSubfolder(rootFolder, nomePastaServidor);
+  if (sistemaOrigem) {
+    return getOrCreateDriveSubfolder(pastaServidor, 'Integracao_' + String(sistemaOrigem).toUpperCase());
+  }
+  return pastaServidor;
+}
+
+function registrarSnapshotVersaoAnterior(ss, dados) {
+  try {
+    let sheetHist = ss.getSheetByName('Historico_Versoes');
+    if (!sheetHist) {
+      sheetHist = ss.insertSheet('Historico_Versoes');
+      sheetHist.appendRow([
+        'DataSnapshot', 'TipoDocumento', 'Numero', 'Secretaria', 'Departamento',
+        'RevisaoAnterior', 'AutorOriginal', 'EditadoPor', 'MotivoEdicao',
+        'AssuntoAnterior', 'DestinatarioAnterior', 'ProcessoSEIAnterior',
+        'ConteudoAnterior', 'MetadadosAnterior'
+      ]);
+      sheetHist.getRange('A1:N1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+    }
+    const chaveSnap = 'HIST_' + gerarChaveDocPartes(dados.tipoDocumento, dados.numero, dados.secretaria) + '_V' + String(dados.revisaoAnterior || 0) + '_' + new Date().getTime();
+    const conteudoArmazenado = prepararTextoComPartes(ss, chaveSnap, 'VERSAO_CONTEUDO', String(dados.conteudoAnterior || ''));
+    const metadadosArmazenado = prepararTextoComPartes(ss, chaveSnap, 'VERSAO_METADADOS', String(dados.metadadosAnterior || ''));
+    const row = [
+      String(dados.dataSnapshot || ''),
+      String(dados.tipoDocumento || ''),
+      String(dados.numero || ''),
+      String(dados.secretaria || ''),
+      String(dados.departamento || ''),
+      String(dados.revisaoAnterior || 0),
+      String(dados.autorOriginal || ''),
+      String(dados.editadoPor || ''),
+      String(dados.motivoEdicao || ''),
+      String(dados.assuntoAnterior || ''),
+      String(dados.destinatarioAnterior || ''),
+      String(dados.processoSeiAnterior || ''),
+      conteudoArmazenado,
+      metadadosArmazenado
+    ];
+    const nextRow = sheetHist.getLastRow() + 1;
+    const rng = sheetHist.getRange(nextRow, 1, 1, row.length);
+    rng.setNumberFormat('@');
+    rng.setValues([row]);
+  } catch (eHist) {
+    Logger.log('Aviso ao gravar snapshot em Historico_Versoes: ' + eHist);
+  }
+}
+
 // -------------------------------------------------------------
 // Gravação Padronizada em Logs_Auditoria
 // -------------------------------------------------------------
@@ -588,9 +780,12 @@ function doGet(e) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 
-    // Suporte a LOGIN via GET (compatibilidade com browsers locais file://)
+    // Login via query string GET bloqueado por segurança (evita exposição de senhas em URL/histórico/logs)
     if (e && e.parameter && String(e.parameter.action).toUpperCase() === 'LOGIN') {
-      return autenticarServidor(ss, e.parameter.matricula, e.parameter.senha);
+      return createJsonResponse({
+        success: false,
+        error: 'Autenticação via URL (GET) desativada por segurança. Utilize requisição POST.'
+      });
     }
 
     const token = (e && e.parameter && e.parameter.token) ? String(e.parameter.token).trim() : '';
@@ -656,6 +851,7 @@ function doGet(e) {
       servidores: []
     };
 
+    const mapaPartesDoGet = carregarMapaPartes(ss);
     const registrosNumeracao = [];
     const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
     if (sheetNum && podeLerNumeracao) {
@@ -714,7 +910,8 @@ function doGet(e) {
           const secStr = String(rawSec || '').trim() || 'Secretaria Municipal de Administração (SMA)';
           const deptoStr = String(rawDepto || '').trim() || (mesmaSecretaria(secStr, 'SMA') ? 'Departamento de Recursos Humanos (DRH)' : 'Gabinete');
           const seiStr = String(rawSei || '').trim();
-          const conteudoStr = String(rawConteudo || '');
+          const conteudoStr = remontarTextoComPartes(ss, rawConteudo, mapaPartesDoGet);
+          const metaRemontadaStr = remontarTextoComPartes(ss, rawMeta, mapaPartesDoGet);
           const ultEdicaoStr = rawUltEdicao instanceof Date
             ? Utilities.formatDate(rawUltEdicao, TZ, "yyyy-MM-dd'T'HH:mm:ss")
             : String(rawUltEdicao || '').trim();
@@ -745,9 +942,9 @@ function doGet(e) {
           if (conteudoStr) itemReg.conteudo = conteudoStr;
           if (ultEdicaoStr) itemReg.ultimaEdicaoEm = ultEdicaoStr;
           if (totEdicoesNum > 0) itemReg.totalEdicoes = totEdicoesNum;
-          if (rawMeta) {
+          if (metaRemontadaStr) {
             try {
-              const metaObj = JSON.parse(String(rawMeta));
+              const metaObj = JSON.parse(String(metaRemontadaStr));
               if (metaObj && typeof metaObj === 'object') {
                 const camposPermitidos = [
                   'referenciaDoc', 'vocativo', 'fecho', 'estiloId', 'dataDocumentoExtenso',
@@ -777,10 +974,10 @@ function doGet(e) {
       }
     }
 
-    // 3. Extrair Lista Central de Servidores para Autocomplete do Login / Signatários (Sem Senhas)
+    // 3. Extrair Lista Central de Servidores (estritamente para sessões autenticadas, sem senhas)
     let minhasPreferenciasJson = '';
-    const sheetUsers = ss.getSheetByName('Usuarios');
-    if (sheetUsers) {
+    const sheetUsers = sessao ? ss.getSheetByName('Usuarios') : null;
+    if (sheetUsers && sessao) {
       const dataUsers = sheetUsers.getDataRange().getValues();
       if (dataUsers.length > 1) {
         const uHeaders = dataUsers[0].map(function(h) { return String(h).trim(); });
@@ -1063,7 +1260,7 @@ function doGet(e) {
       }
     }
 
-    // 7. Carregar Configurações Institucionais Compartilhadas (Aba 'ConfigSistema')
+    // 7. Carregar Configurações Institucionais Compartilhadas (Aba 'ConfigSistema' com remontagem automática de partes > 49.900 chars)
     const configSistema = {};
     if (sessao) {
       const sheetCfg = ss.getSheetByName('ConfigSistema');
@@ -1071,7 +1268,7 @@ function doGet(e) {
         const dataCfg = sheetCfg.getDataRange().getValues();
         for (let c = 1; c < dataCfg.length; c++) {
           const chave = String(dataCfg[c][0] || '').trim().toUpperCase();
-          const valorRaw = String(dataCfg[c][1] || '').trim();
+          const valorRaw = remontarTextoComPartes(ss, dataCfg[c][1], mapaPartesDoGet).trim();
           if (!chave || !valorRaw) continue;
           try {
             const parsedVal = JSON.parse(valorRaw);
@@ -1082,6 +1279,7 @@ function doGet(e) {
           } catch (eCfg) {}
         }
       }
+      configSistema.driveDossiesConfigurado = Boolean(String(PropertiesService.getScriptProperties().getProperty(PROP_DRIVE_DOSSIES) || '').trim());
     }
 
     // 8. Carregar Caixa de Integração SGEP & SGRH (Aba 'Integracao_Sistemas')
@@ -1172,11 +1370,11 @@ function doGet(e) {
 }
 
 // -------------------------------------------------------------
-// Endpoint POST: Ações Transacionais com Trava de Concorrência
+// Endpoint POST: Leituras Sem Trava + Escritas com Lock Atômico (v5.0)
 // -------------------------------------------------------------
 function doPost(e) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(15000); // Trava atômica de 15 segundos
+  let hasLock = false;
 
   try {
     if (!e || (!e.postData && !e.parameter)) {
@@ -1197,6 +1395,7 @@ function doPost(e) {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const action = req.action ? String(req.action).toUpperCase() : 'CARREGAR';
 
+    // Ações somente-leitura / sessão NÃO disputam trava de escrita (elimina filas e timeouts no Livro)
     // 1. AÇÃO: LOGIN
     if (action === 'LOGIN') {
       return autenticarServidor(ss, req.matricula, req.senha);
@@ -1215,8 +1414,184 @@ function doPost(e) {
       return doGet({ parameter: { token: req.token || '' } });
     }
 
-    // 4. AÇÃO: SALVAR_USUARIO (Gestão Administrativa de Servidores e Senhas)
+    // 3B. AÇÃO: BUSCAR_HISTORICO_VERSOES (Leitura rápida sem LockService, com remontagem de partes > 49.900 chars)
+    if (action === 'BUSCAR_HISTORICO_VERSOES') {
+      const sessaoHist = exigirSessao(req);
+      const alvoNumHist = String(req.numero || '').trim();
+      const alvoTipoHist = normTipo(req.tipoDocumento || '');
+      const alvoSecHist = extrairSiglaSecretariaEstrita(req.secretaria || '');
+      if (!alvoNumHist) throw new Error('Informe o número do documento para consultar o Histórico de Versões.');
+
+      const sheetHist = ss.getSheetByName('Historico_Versoes');
+      if (!sheetHist || sheetHist.getLastRow() <= 1) {
+        return createJsonResponse({ success: true, versoes: [] });
+      }
+
+      const mapaPartesHist = carregarMapaPartes(ss);
+      const dataHist = sheetHist.getDataRange().getValues();
+      const numAlvoCmpH = normalizarNumeroComparacaoGas(alvoNumHist);
+      const isAdminHist = normTipo(sessaoHist.nivel) === 'ADMIN';
+      const versoes = [];
+
+      for (let h = dataHist.length - 1; h >= 1; h--) {
+        const hr = dataHist[h];
+        const hTipo = normTipo(hr[1] || '');
+        const hNum = textoNumero(hr[2]);
+        const hSec = String(hr[3] || '').trim();
+        const hDepto = String(hr[4] || '').trim();
+        const hAutorOrig = String(hr[6] || '').trim();
+
+        const hNumCmp = normalizarNumeroComparacaoGas(hNum);
+        const numOk = hNumCmp.full === numAlvoCmpH.full || (hNumCmp.seqAno === numAlvoCmpH.seqAno && (!numAlvoCmpH.sufixo || !hNumCmp.sufixo));
+        if (!numOk) continue;
+        if (alvoTipoHist && hTipo && hTipo !== alvoTipoHist) continue;
+        const hSecSigla = extrairSiglaSecretariaEstrita(hSec);
+        if (alvoSecHist && hSecSigla && hSecSigla !== alvoSecHist) continue;
+
+        if (!isAdminHist && !usuarioPodeVisualizarNumeracao(sessaoHist, hSec, hDepto, hAutorOrig)) {
+          continue;
+        }
+
+        const conteudoRemontado = remontarTextoComPartes(ss, hr[12], mapaPartesHist);
+        const metaRemontada = remontarTextoComPartes(ss, hr[13], mapaPartesHist);
+        const dataSnapStr = hr[0] instanceof Date
+          ? Utilities.formatDate(hr[0], TZ, "yyyy-MM-dd'T'HH:mm:ss")
+          : String(hr[0] || '').trim();
+
+        versoes.push({
+          id: 'VER_' + h + '_' + String(hr[5] || '0'),
+          dataSnapshot: dataSnapStr,
+          tipoDocumento: String(hr[1] || '').trim().toUpperCase(),
+          numero: hNum,
+          secretaria: hSec,
+          departamento: hDepto,
+          revisaoAnterior: parseInt(hr[5], 10) || 0,
+          autorOriginal: hAutorOrig,
+          editadoPor: String(hr[7] || '').trim(),
+          motivoEdicao: String(hr[8] || '').trim(),
+          assuntoAnterior: String(hr[9] || '').trim(),
+          destinatarioAnterior: String(hr[10] || '').trim(),
+          processoSeiAnterior: String(hr[11] || '').trim(),
+          conteudoAnterior: conteudoRemontado,
+          metadadosAnterior: metaRemontada
+        });
+      }
+
+      return createJsonResponse({ success: true, versoes: versoes });
+    }
+
+    // 3C. AÇÃO: LOCK_EDICAO_DOCUMENTO (Presença em tempo real via CacheService — "Em edição por [Servidor]")
+    if (action === 'LOCK_EDICAO_DOCUMENTO') {
+      const sessaoLock = exigirSessao(req);
+      const chaveDocLock = gerarChaveDocPartes(req.tipoDocumento, req.numero, req.secretaria);
+      const cacheKey = 'doc_edit_lock_' + chaveDocLock;
+      const cache = CacheService.getScriptCache();
+      const matAtual = String(sessaoLock.matricula || '').replace(/\\D+/g, '').trim();
+      const agoraLockIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+      const rawExistente = cache.get(cacheKey);
+      let existente = null;
+      if (rawExistente) {
+        try { existente = JSON.parse(rawExistente); } catch (eLockP) { existente = null; }
+      }
+
+      const outroEditando = Boolean(
+        existente &&
+        existente.matricula &&
+        String(existente.matricula).replace(/\\D+/g, '').trim() !== matAtual
+      );
+
+      if (outroEditando && !req.forcarAssumir) {
+        return createJsonResponse({
+          success: true,
+          lockedByOther: true,
+          lockInfo: existente
+        });
+      }
+
+      const novoLock = {
+        chaveDoc: chaveDocLock,
+        matricula: matAtual,
+        nome: String(sessaoLock.nome || '').trim(),
+        secretaria: String(sessaoLock.secretaria || '').trim(),
+        departamento: String(sessaoLock.departamento || '').trim(),
+        iniciadoEm: (!outroEditando && existente && existente.iniciadoEm) ? existente.iniciadoEm : agoraLockIso,
+        atualizadoEm: agoraLockIso
+      };
+      cache.put(cacheKey, JSON.stringify(novoLock), EDIT_LOCK_TTL_SEG);
+      return createJsonResponse({
+        success: true,
+        lockedByOther: false,
+        lockInfo: novoLock
+      });
+    }
+
+    // 3D. AÇÃO: LIBERAR_LOCK_EDICAO (Libera presença ao fechar ou salvar o documento)
+    if (action === 'LIBERAR_LOCK_EDICAO') {
+      const sessaoRel = exigirSessao(req);
+      const chaveDocRel = gerarChaveDocPartes(req.tipoDocumento, req.numero, req.secretaria);
+      const cacheKeyRel = 'doc_edit_lock_' + chaveDocRel;
+      const cacheRel = CacheService.getScriptCache();
+      const rawRel = cacheRel.get(cacheKeyRel);
+      if (rawRel) {
+        try {
+          const objRel = JSON.parse(rawRel);
+          const matRel = String(sessaoRel.matricula || '').replace(/\\D+/g, '').trim();
+          const ehAdminRel = normTipo(sessaoRel.nivel) === 'ADMIN';
+          if (ehAdminRel || String(objRel.matricula || '').replace(/\\D+/g, '').trim() === matRel) {
+            cacheRel.remove(cacheKeyRel);
+          }
+        } catch (eRel) {
+          cacheRel.remove(cacheKeyRel);
+        }
+      }
+      return createJsonResponse({ success: true });
+    }
+
+    // 3E. AÇÃO: LISTAR_PDFS_DOSSIE_DRIVE (Lista PDFs/ZIPs arquivados na pasta do servidor no Google Drive)
+    if (action === 'LISTAR_PDFS_DOSSIE_DRIVE') {
+      exigirSessao(req);
+      const srvNome = String(req.serverName || '').trim();
+      const srvMat = String(req.serverMatricula || '').trim();
+      if (!srvNome || !srvMat) throw new Error('Nome e matrícula do servidor são obrigatórios.');
+      const pastaSrv = getDossieServidorDriveFolder(srvNome, srvMat, '');
+      const arquivos = [];
+      const coletar = function(folder, subOrigem) {
+        const filesIt = folder.getFiles();
+        while (filesIt.hasNext()) {
+          const f = filesIt.next();
+          arquivos.push({
+            id: f.getId(),
+            nome: f.getName(),
+            url: f.getUrl(),
+            tamanhoBytes: f.getSize(),
+            origemPasta: subOrigem || 'Dossiê Principal',
+            criadoEm: f.getDateCreated().toISOString()
+          });
+        }
+      };
+      coletar(pastaSrv, 'Dossiê Principal');
+      const subIt = pastaSrv.getFolders();
+      while (subIt.hasNext()) {
+        const sf = subIt.next();
+        coletar(sf, sf.getName());
+      }
+      return createJsonResponse({
+        success: true,
+        folderId: pastaSrv.getId(),
+        folderUrl: pastaSrv.getUrl(),
+        arquivos: arquivos
+      });
+    }
+
+    // Ações transacionais de escrita adquirem trava atômica de até 25 segundos
+    lock.waitLock(25000);
+    hasLock = true;
+
+    // 4. AÇÃO: SALVAR_USUARIO (Gestão Administrativa de Servidores + Autocadastro Pendente Seguro)
     if (action === 'SALVAR_USUARIO') {
+      const sessaoUsr = req.token ? validarSessao(req.token) : null;
+      const ehAdminUsr = Boolean(sessaoUsr && normTipo(sessaoUsr.nivel) === 'ADMIN');
+
       // Suporte flexível ao payload
       const u = req.usuario || req;
       const matInput = String(u.matricula || '').trim();
@@ -1251,6 +1626,39 @@ function doPost(e) {
       const cargoPayload = u.cargo !== undefined ? String(u.cargo || '').trim() : undefined;
       const funcaoPayload = u.funcaoGratificada !== undefined ? String(u.funcaoGratificada || '').trim() : undefined;
 
+      let rowIndex = -1;
+      for (let i = 1; i < data.length; i++) {
+        let cellMat = String(data[i][idxMat] == null ? '' : data[i][idxMat]).trim();
+        if (cellMat.endsWith('.0')) cellMat = cellMat.slice(0, -2);
+        if (norm(cellMat) === norm(matInput)) {
+          rowIndex = i + 1;
+          break;
+        }
+      }
+
+      // Controle estrito de privilégios:
+      // - Admin autenticado: pode criar/editar qualquer servidor.
+      // - Servidor autenticado (não-Admin): pode alterar apenas o próprio nome funcional.
+      // - Não autenticado (Autocadastro): somente permitido para matrícula NOVA, sempre com perfil PADRAO e ativo = false (pendente de aprovação).
+      if (rowIndex !== -1) {
+        if (!sessaoUsr) {
+          throw new Error('Acesso negado: esta matrícula já está cadastrada. Faça login ou solicite suporte ao Administrador.');
+        }
+        const ehProprioServidor = norm(sessaoUsr.matricula) === norm(matInput);
+        if (!ehAdminUsr && !ehProprioServidor) {
+          throw new Error('Acesso negado: apenas Administradores podem alterar dados cadastrais de outros servidores.');
+        }
+        if (!ehAdminUsr && ehProprioServidor) {
+          if (idxNome !== -1 && nomeInput) {
+            sheet.getRange(rowIndex, idxNome + 1).setNumberFormat('@').setValue(nomeInput);
+          }
+          registrarLog(sessaoUsr.nome + ' (' + sessaoUsr.matricula + ')', 'EDITAR_PERFIL', matInput, 'Servidor atualizou o próprio nome funcional para ' + nomeInput);
+          return createJsonResponse({ success: true, message: 'Nome funcional atualizado com sucesso.' });
+        }
+      } else if (!ehAdminUsr && sessaoUsr) {
+        throw new Error('Acesso negado: apenas Administradores podem cadastrar novos servidores diretamente.');
+      }
+
       if (idxCargo === -1 && cargoPayload) {
         const nextCol = headers.length + 1;
         sheet.getRange(1, nextCol).setValue('Cargo').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
@@ -1265,9 +1673,11 @@ function doPost(e) {
         idxFuncao = nextCol - 1;
       }
 
-      const acessPayload = u.acessibilidadeDocs !== undefined
-        ? String(u.acessibilidadeDocs)
-        : (u.filtroAcessibilidade ? JSON.stringify(u.filtroAcessibilidade) : '');
+      const acessPayload = ehAdminUsr
+        ? (u.acessibilidadeDocs !== undefined
+            ? String(u.acessibilidadeDocs)
+            : (u.filtroAcessibilidade ? JSON.stringify(u.filtroAcessibilidade) : ''))
+        : '';
 
       if (idxAcess === -1 && acessPayload) {
         const nextCol = headers.length + 1;
@@ -1276,7 +1686,7 @@ function doPost(e) {
         idxAcess = nextCol - 1;
       }
 
-      const temDelegPayload = u.delegacoesAutoridades !== undefined;
+      const temDelegPayload = ehAdminUsr && u.delegacoesAutoridades !== undefined;
       const delegPayload = temDelegPayload
         ? (Array.isArray(u.delegacoesAutoridades)
             ? JSON.stringify(u.delegacoesAutoridades.map(function(d) { return String(d || '').trim(); }).filter(Boolean))
@@ -1290,24 +1700,14 @@ function doPost(e) {
         idxDeleg = nextCol - 1;
       }
 
-      let rowIndex = -1;
-      for (let i = 1; i < data.length; i++) {
-        let cellMat = String(data[i][idxMat] == null ? '' : data[i][idxMat]).trim();
-        if (cellMat.endsWith('.0')) cellMat = cellMat.slice(0, -2);
-        if (norm(cellMat) === norm(matInput)) {
-          rowIndex = i + 1;
-          break;
-        }
-      }
-
-      const secFinal = Array.isArray(u.secretarias) && u.secretarias.length > 0 
-        ? u.secretarias.join(', ') 
+      const secFinal = Array.isArray(u.secretarias) && u.secretarias.length > 0
+        ? u.secretarias.join(', ')
         : (u.secretaria || 'Secretaria Municipal de Administração (SMA)');
 
-      const adminLogado = req.usuarioAdmin || 'Administrador';
+      const adminLogado = sessaoUsr ? (sessaoUsr.nome + ' (' + sessaoUsr.matricula + ')') : (nomeInput + ' (Autocadastro)');
 
       if (rowIndex !== -1) {
-        // Atualização de Servidor Existente
+        // Atualização de Servidor Existente (somente ADMIN chega aqui)
         if (idxNome !== -1 && u.nome) sheet.getRange(rowIndex, idxNome + 1).setValue(u.nome);
         if (idxNivel !== -1 && u.nivel) sheet.getRange(rowIndex, idxNivel + 1).setValue(u.nivel);
         if (idxSec !== -1 && secFinal) sheet.getRange(rowIndex, idxSec + 1).setValue(secFinal);
@@ -1333,12 +1733,13 @@ function doPost(e) {
         registrarLog(adminLogado, 'EDITAR_SERVIDOR', matInput, 'Atualização cadastral do servidor ' + (u.nome || matInput));
         return createJsonResponse({ success: true, message: 'Servidor atualizado com sucesso na aba Usuarios.' });
       } else {
-        // Cadastro de Novo Servidor
+        // Cadastro de Novo Servidor (Admin cria com nível/ativo escolhido; Autocadastro sempre PADRAO e inativo até aprovação)
         const novoID = 'USR-' + ('000' + data.length).slice(-3);
         const senhaDef = u.senha && String(u.senha).trim() ? hashSenha(String(u.senha).trim()) : hashSenha('123456');
-        const ativoNovo = u.ativo === undefined
-          ? true
-          : (u.ativo === true || String(u.ativo).trim().toLowerCase() === 'true');
+        const nivelNovo = ehAdminUsr ? (u.nivel || 'PADRAO') : 'PADRAO';
+        const ativoNovo = ehAdminUsr
+          ? (u.ativo === undefined ? true : (u.ativo === true || String(u.ativo).trim().toLowerCase() === 'true'))
+          : false;
 
         const novaLinha = headers.map(function(h) {
           const nh = norm(h);
@@ -1346,7 +1747,7 @@ function doPost(e) {
           if (nh.indexOf('nome') !== -1) return u.nome;
           if (nh.indexOf('matricula') !== -1 || nh === 'mat') return matInput;
           if (nh.indexOf('senha') !== -1 || nh.indexOf('password') !== -1) return senhaDef;
-          if (nh.indexOf('nivel') !== -1) return u.nivel || 'PADRAO';
+          if (nh.indexOf('nivel') !== -1) return nivelNovo;
           if (nh.indexOf('secretaria') !== -1 || nh.indexOf('lotacao') !== -1) return secFinal;
           if (nh.indexOf('departamento') !== -1 || nh.indexOf('depto') !== -1) return u.departamento || 'Gabinete';
           if (nh.indexOf('funcaogratificada') !== -1 || nh.indexOf('cargocomissao') !== -1 || nh === 'fg') return funcaoPayload || '';
@@ -1405,8 +1806,9 @@ function doPost(e) {
       return createJsonResponse({ success: true, id: idPed, message: 'Solicitação registrada na planilha para autorização do Administrador.' });
     }
 
-    // 4C. AÇÃO: ATUALIZAR_PEDIDO_ACESSO (Aprovação ou Recusa pelo Administrador)
+    // 4C. AÇÃO: ATUALIZAR_PEDIDO_ACESSO (Aprovação ou Recusa — Exclusivo ADMIN autenticado)
     if (action === 'ATUALIZAR_PEDIDO_ACESSO') {
+      const sessaoAdminPed = exigirAdmin(req, 'Acesso negado: apenas Administradores autenticados podem aprovar ou cancelar pedidos de acesso.');
       const sheetPed = ss.getSheetByName('PedidosAcesso');
       if (!sheetPed) {
         return createJsonResponse({ success: true, message: 'Aba PedidosAcesso ainda não criada.' });
@@ -1425,7 +1827,7 @@ function doPost(e) {
         if ((idTarget && rowId === idTarget) || (!idTarget && matTarget && norm(rowMat) === norm(matTarget) && rowStatus === 'PENDENTE')) {
           sheetPed.getRange(i + 1, 10).setValue(novoStatus);
           if (req.resolvidoEm) sheetPed.getRange(i + 1, 11).setValue(String(req.resolvidoEm));
-          if (req.resolvidoPor) sheetPed.getRange(i + 1, 12).setValue(String(req.resolvidoPor));
+          sheetPed.getRange(i + 1, 12).setValue(sessaoAdminPed.nome + ' (' + sessaoAdminPed.matricula + ')');
           if (req.senhaProvisoria !== undefined) sheetPed.getRange(i + 1, 13).setNumberFormat('@').setValue(String(req.senhaProvisoria));
           break;
         }
@@ -1433,8 +1835,9 @@ function doPost(e) {
       return createJsonResponse({ success: true, message: 'Status da solicitação atualizado para ' + novoStatus + '.' });
     }
 
-    // 5. AÇÃO: ALTERAR_STATUS_USUARIO
+    // 5. AÇÃO: ALTERAR_STATUS_USUARIO (Exclusivo ADMIN autenticado)
     if (action === 'ALTERAR_STATUS_USUARIO') {
+      const sessaoAdminSt = exigirAdmin(req, 'Acesso negado: apenas Administradores autenticados podem ativar ou desativar servidores.');
       const sheet = ss.getSheetByName('Usuarios');
       if (!sheet) throw new Error("Aba 'Usuarios' não configurada.");
 
@@ -1457,16 +1860,13 @@ function doPost(e) {
       if (rowIndex === -1) throw new Error("Servidor não localizado na aba Usuarios.");
       const novoStatus = req.ativo === true || req.ativo === 'true';
       sheet.getRange(rowIndex, idxAtivo + 1).setValue(novoStatus);
-      registrarLog(req.usuarioAdmin || 'Administrador', 'ALTERAR_STATUS', matInput, (novoStatus ? 'Ativação' : 'Desativação') + ' do servidor matrícula ' + matInput);
+      registrarLog(sessaoAdminSt.nome + ' (' + sessaoAdminSt.matricula + ')', 'ALTERAR_STATUS', matInput, (novoStatus ? 'Ativação' : 'Desativação') + ' do servidor matrícula ' + matInput);
       return createJsonResponse({ success: true, message: 'Status do servidor alterado para ' + (novoStatus ? 'ATIVO' : 'INATIVO') + '.' });
     }
 
-    // 5B. AÇÃO: EXCLUIR_USUARIO (Recusar cadastro pendente / Remover servidor inativo — Exclusivo ADMIN)
+    // 5B. AÇÃO: EXCLUIR_USUARIO (Recusar cadastro pendente / Remover servidor inativo — Exclusivo ADMIN autenticado)
     if (action === 'EXCLUIR_USUARIO') {
-      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
-      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
-        throw new Error('Acesso negado: apenas Administradores podem recusar ou excluir cadastros de servidores.');
-      }
+      const sessaoAdmin = exigirAdmin(req, 'Acesso negado: apenas Administradores autenticados podem recusar ou excluir cadastros de servidores.');
 
       const matInput = String(req.matricula || '').trim();
       if (!matInput) throw new Error('Informe a matrícula do servidor para recusa/exclusão.');
@@ -1478,7 +1878,7 @@ function doPost(e) {
       if (!sheet) throw new Error("Aba 'Usuarios' não configurada.");
 
       const motivo = String(req.motivo || 'Cadastro recusado pelo administrador').trim();
-      const autor = req.usuarioAdmin || (sessaoAdmin ? sessaoAdmin.nome : 'Administrador');
+      const autor = sessaoAdmin.nome + ' (' + sessaoAdmin.matricula + ')';
 
       const data = sheet.getDataRange().getValues();
       const idxMat = findColumnIndex(data[0], ['matricula', 'mat']);
@@ -1531,15 +1931,16 @@ function doPost(e) {
       });
     }
 
-    // 6. AÇÃO: SALVAR_MODELO
+    // 6. AÇÃO: SALVAR_MODELO (Exige sessão autenticada — edição de modelo institucional reservada a ADMIN)
     if (action === 'SALVAR_MODELO') {
+      const sessaoMod = exigirSessao(req);
       const sheet = ss.getSheetByName('Modelos');
       if (!sheet) throw new Error("Aba 'Modelos' não encontrada.");
 
       const data = sheet.getDataRange().getValues();
       const headers = data[0].map(function(h) { return String(h).trim(); });
       const payload = req.documento || {};
-      const usuarioLogado = req.usuarioLogado || 'Sistema';
+      const usuarioLogado = sessaoMod.nome + ' (' + sessaoMod.matricula + ')';
 
       let rowIndex = -1;
       if (payload.ID) {
@@ -1585,26 +1986,44 @@ function doPost(e) {
       }
     }
 
-    // 7. AÇÃO: GERAR_NUMERO (8 Colunas Oficiais)
+    // 7. AÇÃO: GERAR_NUMERO (Blindado v5.0: Idempotência + Texto Puro '@' + Flush Atômico)
     if (action === 'GERAR_NUMERO') {
       let sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
       if (!sheetNum) {
         sheetNum = ss.insertSheet('Numeração');
-        sheetNum.appendRow(['DataHora', 'TipoDocumento', 'Numero', 'Assunto', 'Servidor', 'Destinatario', 'Secretaria', 'Departamento']);
-        sheetNum.getRange('A1:H1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+        sheetNum.appendRow(['DataHora', 'TipoDocumento', 'Numero', 'Assunto', 'Servidor', 'Destinatario', 'Secretaria', 'Departamento', 'ProcessoSEI', 'Conteudo', 'UltimaEdicao', 'TotalEdicoes', 'MetadadosJSON']);
+        sheetNum.getRange('A1:M1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
       }
 
-      const sessaoEmissor = req.token ? validarSessao(req.token) : null;
+      const clientRequestId = req.clientRequestId ? String(req.clientRequestId).trim().slice(0, 80) : '';
+      const scriptCache = CacheService.getScriptCache();
+
+      // 1ª Barreira de Idempotência (CacheService): se o cliente retentou após timeout de rede, devolve o mesmo número já emitido
+      if (clientRequestId) {
+        try {
+          const cachedReceipt = scriptCache.get('req_num_' + clientRequestId);
+          if (cachedReceipt) {
+            const parsedReceipt = JSON.parse(cachedReceipt);
+            if (parsedReceipt && parsedReceipt.numeroGerado) {
+              parsedReceipt.idempotente = true;
+              return createJsonResponse(parsedReceipt);
+            }
+          }
+        } catch (eCacheIdem) {}
+      }
+
+      const sessaoEmissor = exigirSessao(req);
 
       const rawTipo = req.tipoDocumento ? String(req.tipoDocumento).trim() : 'MEMORANDO';
       const tipoDoc = rawTipo.toUpperCase();
       const tipoNormalizado = normTipo(rawTipo);
 
-      let reqSecretaria = req.secretaria ? String(req.secretaria).trim() : 'Secretaria Municipal de Administração (SMA)';
-      let reqDepartamento = req.departamento ? String(req.departamento).trim() : 'Departamento de Recursos Humanos (DRH)';
-      const reqServidor = req.servidor || req.usuarioLogado ? String(req.servidor || req.usuarioLogado).trim() : 'Servidor Municipal';
+      let reqSecretaria = req.secretaria ? String(req.secretaria).trim() : (sessaoEmissor.secretaria || 'Secretaria Municipal de Administração (SMA)');
+      let reqDepartamento = req.departamento ? String(req.departamento).trim() : (sessaoEmissor.departamento || 'Departamento de Recursos Humanos (DRH)');
+      // Autoria canônica derivada exclusivamente da sessão autenticada (impede falsificação de autoria)
+      const reqServidor = sessaoEmissor.nome + ' (' + sessaoEmissor.matricula + ')';
 
-      if (sessaoEmissor && normTipo(sessaoEmissor.nivel) !== 'ADMIN') {
+      if (normTipo(sessaoEmissor.nivel) !== 'ADMIN') {
         if (!usuarioAutorizadoParaSecretaria(sessaoEmissor, reqSecretaria)) {
           throw new Error('Acesso negado: sua matrícula (' + sessaoEmissor.matricula + ') não possui autorização para emitir documentos pela pasta "' + reqSecretaria + '".');
         }
@@ -1623,37 +2042,61 @@ function doPost(e) {
 
       const isTargetSEAD = reqSigla === 'SMA';
 
+      const colsNum = garantirColunasNumeracao(sheetNum);
+      const headers = colsNum.headers;
+      const idxDataHora = colsNum.idxDataHora;
+      const idxTipo = colsNum.idxTipo;
+      const idxNumero = colsNum.idxNumero;
+      const idxAssunto = colsNum.idxAssunto;
+      const idxServidor = colsNum.idxServidor;
+      const idxDestinatario = colsNum.idxDestinatario;
+      const idxSecretaria = colsNum.idxSecretaria;
+      const idxDepartamento = colsNum.idxDepartamento;
+      const idxProcessoSei = colsNum.idxProcessoSei;
+      const idxConteudo = colsNum.idxConteudo;
+      const idxUltimaEdicao = colsNum.idxUltimaEdicao;
+      const idxTotalEdicoes = colsNum.idxTotalEdicoes;
+      const idxMetadados = colsNum.idxMetadados;
+
       const anoCorrente = Utilities.formatDate(new Date(), TZ, 'yyyy');
       const numRows = sheetNum.getLastRow();
-      const numCols = Math.max(sheetNum.getLastColumn(), 8);
-      let headers = sheetNum.getRange(1, 1, 1, numCols).getValues()[0].map(function(h) { return String(h).trim(); });
 
-      const idxDataHora = findColumnIndex(headers, ['datahora', 'data_hora', 'data', 'hora']);
-      const idxTipo = findColumnIndex(headers, ['tipodocumento', 'tipo_documento', 'tipo', 'documento']);
-      const idxNumero = findColumnIndex(headers, ['numero', 'num', 'numeracao']);
-      const idxAssunto = findColumnIndex(headers, ['assunto', 'ementa', 'titulo']);
-      const idxServidor = findColumnIndex(headers, ['servidor', 'usuario', 'autor', 'responsavel']);
-      const idxDestinatario = findColumnIndex(headers, ['destinatario', 'destino', 'orgao', 'para']);
-      let idxSecretaria = findColumnIndex(headers, ['secretaria', 'secretariaorigem', 'lotacao', 'orgao']);
-      let idxDepartamento = findColumnIndex(headers, ['departamento', 'depto', 'divisao', 'setorinterno', 'setor']);
-
-      // Auto-criação / Garantia de colunas G e H
-      if (idxSecretaria === -1) {
-        const colNovaSec = sheetNum.getLastColumn() + 1;
-        sheetNum.getRange(1, colNovaSec).setValue('Secretaria').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
-        idxSecretaria = colNovaSec - 1;
+      // 2ª Barreira de Idempotência (Planilha): varre as últimas 40 linhas procurando o mesmo clientRequestId em MetadadosJSON
+      if (clientRequestId && numRows > 1 && idxMetadados !== -1) {
+        const startScan = Math.max(2, numRows - 39);
+        const scanCount = numRows - startScan + 1;
+        const recentRows = sheetNum.getRange(startScan, 1, scanCount, Math.max(headers.length, 13)).getValues();
+        for (let r = recentRows.length - 1; r >= 0; r--) {
+          const metaStr = String(recentRows[r][idxMetadados] || '');
+          if (metaStr && metaStr.indexOf(clientRequestId) !== -1) {
+            const numExistente = textoNumero(recentRows[r][idxNumero !== -1 ? idxNumero : 2]);
+            const respExistente = {
+              success: true,
+              idempotente: true,
+              numeroGerado: numExistente,
+              ano: anoCorrente,
+              tipoDocumento: String(recentRows[r][idxTipo !== -1 ? idxTipo : 1] || tipoDoc),
+              assunto: String(recentRows[r][idxAssunto !== -1 ? idxAssunto : 3] || ''),
+              destinatario: String(recentRows[r][idxDestinatario !== -1 ? idxDestinatario : 5] || ''),
+              secretaria: String(recentRows[r][idxSecretaria !== -1 ? idxSecretaria : 6] || reqSecretaria),
+              departamento: String(recentRows[r][idxDepartamento !== -1 ? idxDepartamento : 7] || reqDepartamento),
+              servidor: String(recentRows[r][idxServidor !== -1 ? idxServidor : 4] || reqServidor),
+              dataHora: textoData(recentRows[r][idxDataHora !== -1 ? idxDataHora : 0]),
+              incluirSigla: incluirSigla,
+              sequenciaGlobal: usarSequenciaGlobal,
+              processoSei: idxProcessoSei !== -1 ? String(recentRows[r][idxProcessoSei] || '') : '',
+              conteudo: idxConteudo !== -1 ? String(recentRows[r][idxConteudo] || '') : '',
+              conteudoGravado: idxConteudo !== -1 ? Boolean(String(recentRows[r][idxConteudo] || '').trim()) : false,
+              metadadosJson: metaStr
+            };
+            return createJsonResponse(respExistente);
+          }
+        }
       }
-      if (idxDepartamento === -1) {
-        const colNovaDep = sheetNum.getLastColumn() + 1;
-        sheetNum.getRange(1, colNovaDep).setValue('Departamento').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
-        idxDepartamento = colNovaDep - 1;
-      }
-
-      headers = sheetNum.getRange(1, 1, 1, sheetNum.getLastColumn()).getValues()[0].map(function(h) { return String(h).trim(); });
 
       const colTipo = idxTipo !== -1 ? idxTipo + 1 : 2;
       const colNum = idxNumero !== -1 ? idxNumero + 1 : 3;
-      const colSec = idxSecretaria + 1;
+      const colSec = idxSecretaria !== -1 ? idxSecretaria + 1 : 7;
 
       let maiorSequencial = 0;
       if (numRows > 1) {
@@ -1711,20 +2154,41 @@ function doPost(e) {
       const dataHoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
       const assuntoFinal = req.assunto ? String(req.assunto).trim() : 'Sem assunto informado';
       const destinatarioFinal = req.destinatario ? String(req.destinatario).trim() : 'Administração Geral';
-
-      const colsNum = garantirColunasNumeracao(sheetNum);
-      headers = colsNum.headers;
-      const idxProcessoSei = colsNum.idxProcessoSei;
-      const idxConteudo = colsNum.idxConteudo;
-      const idxUltimaEdicao = colsNum.idxUltimaEdicao;
-      const idxTotalEdicoes = colsNum.idxTotalEdicoes;
-      const idxMetadados = colsNum.idxMetadados;
-
       const processoSeiFinal = req.processoSei ? String(req.processoSei).trim().toUpperCase() : '';
-      const conteudoFinal = req.conteudo ? String(req.conteudo).slice(0, 45000) : '';
-      const metadadosFinal = req.metadadosJson
-        ? (typeof req.metadadosJson === 'string' ? req.metadadosJson : JSON.stringify(req.metadadosJson)).slice(0, 25000)
+      const conteudoOriginalCompleto = req.conteudo ? String(req.conteudo) : '';
+
+      // Anexa _clientRequestId e _conteudoHash nos metadados para rastreabilidade e idempotência durável
+      let metadadosObj = {};
+      if (req.metadadosJson) {
+        try {
+          metadadosObj = typeof req.metadadosJson === 'string' ? JSON.parse(req.metadadosJson) : req.metadadosJson;
+          if (!metadadosObj || typeof metadadosObj !== 'object') metadadosObj = {};
+        } catch (eMetaParse) {
+          metadadosObj = {};
+        }
+      }
+      if (clientRequestId) metadadosObj._clientRequestId = clientRequestId;
+      if (req.conteudoHash) metadadosObj._conteudoHash = String(req.conteudoHash).slice(0, 32);
+      // Carimbo imutável de autoria original no servidor (não pode ser falsificado pelo cliente)
+      metadadosObj.elaboradoPor = sessaoEmissor.nome;
+      metadadosObj.elaboradoPorMatricula = String(sessaoEmissor.matricula).replace(/\\D+/g, '').trim();
+      metadadosObj._elaboradoPorOriginal = sessaoEmissor.nome;
+      metadadosObj._elaboradoPorMatriculaOriginal = String(sessaoEmissor.matricula).replace(/\\D+/g, '').trim();
+      metadadosObj._criadoEmOriginal = dataHoraIso;
+      const metadadosCompleto = Object.keys(metadadosObj).length > 0
+        ? JSON.stringify(metadadosObj)
+        : (req.metadadosJson ? String(req.metadadosJson) : '');
+
+      // Particionamento automático (49.900 chars) para documentos extensos sem perda de texto
+      const chavePartesGen = gerarChaveDocPartes(tipoDoc, novoNumero, reqSecretaria);
+      const conteudoCelula = conteudoOriginalCompleto
+        ? prepararTextoComPartes(ss, chavePartesGen, 'CONTEUDO', conteudoOriginalCompleto)
         : '';
+      const metadadosCelula = metadadosCompleto
+        ? prepararTextoComPartes(ss, chavePartesGen, 'METADADOS', metadadosCompleto)
+        : '';
+      const conteudoFinal = conteudoOriginalCompleto;
+      const metadadosFinal = metadadosCompleto;
 
       const totalColunas = Math.max(headers.length, 13);
       const rowToAppend = new Array(totalColunas).fill('');
@@ -1735,23 +2199,29 @@ function doPost(e) {
       rowToAppend[idxAssunto !== -1 ? idxAssunto : 3] = assuntoFinal;
       rowToAppend[idxServidor !== -1 ? idxServidor : 4] = reqServidor;
       rowToAppend[idxDestinatario !== -1 ? idxDestinatario : 5] = destinatarioFinal;
-      rowToAppend[colsNum.idxSecretaria !== -1 ? colsNum.idxSecretaria : 6] = reqSecretaria;
-      rowToAppend[colsNum.idxDepartamento !== -1 ? colsNum.idxDepartamento : 7] = reqDepartamento;
+      rowToAppend[idxSecretaria !== -1 ? idxSecretaria : 6] = reqSecretaria;
+      rowToAppend[idxDepartamento !== -1 ? idxDepartamento : 7] = reqDepartamento;
       if (idxProcessoSei !== -1 && processoSeiFinal) rowToAppend[idxProcessoSei] = processoSeiFinal;
-      if (idxConteudo !== -1 && conteudoFinal) rowToAppend[idxConteudo] = conteudoFinal;
+      if (idxConteudo !== -1 && conteudoCelula) rowToAppend[idxConteudo] = conteudoCelula;
       if (idxUltimaEdicao !== -1) rowToAppend[idxUltimaEdicao] = '';
       if (idxTotalEdicoes !== -1) rowToAppend[idxTotalEdicoes] = 0;
-      if (idxMetadados !== -1 && metadadosFinal) rowToAppend[idxMetadados] = metadadosFinal;
+      if (idxMetadados !== -1 && metadadosCelula) rowToAppend[idxMetadados] = metadadosCelula;
 
-      sheetNum.appendRow(rowToAppend);
-
-      const ultimaLinha = sheetNum.getLastRow();
-      sheetNum.getRange(ultimaLinha, (idxNumero !== -1 ? idxNumero + 1 : 3)).setNumberFormat('@').setValue(novoNumero);
+      // Grava na próxima linha formatando como texto puro ('@') ANTES do setValues para evitar conversão em data ou fórmula (#ERROR!)
+      const novaLinha = sheetNum.getLastRow() + 1;
+      const targetRange = sheetNum.getRange(novaLinha, 1, 1, totalColunas);
+      targetRange.setNumberFormat('@');
+      targetRange.setValues([rowToAppend]);
+      if (idxTotalEdicoes !== -1) {
+        sheetNum.getRange(novaLinha, idxTotalEdicoes + 1).setNumberFormat('0').setValue(0);
+      }
+      // Flush obrigatório antes de liberar o LockService: garante que o próximo servidor enxergue este número imediatamente
+      SpreadsheetApp.flush();
 
       const detalhesLog = 'Emitiu ' + tipoDoc + ' nº ' + novoNumero + (usarSequenciaGlobal ? ' [Global Municipal]' : '') + ' | Pasta: ' + reqSecretaria + ' (' + reqDepartamento + ') | Dest: ' + destinatarioFinal + ' | Assunto: ' + assuntoFinal;
       registrarLog(reqServidor, 'GERAR_NUMERO', novoNumero, detalhesLog);
 
-      return createJsonResponse({
+      const responsePayload = {
         success: true,
         numeroGerado: novoNumero,
         sequencial: proximoSequencial,
@@ -1767,8 +2237,20 @@ function doPost(e) {
         sequenciaGlobal: usarSequenciaGlobal,
         processoSei: processoSeiFinal,
         conteudo: conteudoFinal,
+        conteudoGravado: Boolean(conteudoFinal),
+        conteudoLength: conteudoFinal.length,
         metadadosJson: metadadosFinal
-      });
+      };
+
+      if (clientRequestId) {
+        try {
+          // Armazena recibo de idempotência por 15 minutos no cache do script (sem corpo extenso para caber com folga no limite de 100KB do CacheService)
+          const cacheReceipt = Object.assign({}, responsePayload, { conteudo: '' });
+          scriptCache.put('req_num_' + clientRequestId, JSON.stringify(cacheReceipt), 900);
+        } catch (eCachePut) {}
+      }
+
+      return createJsonResponse(responsePayload);
     }
 
     // 7A. AÇÃO: CATALOGAR_DOCUMENTO (Catalogação em Nuvem de Documentos Importados/OCR mantendo Numeração Original)
@@ -1796,9 +2278,7 @@ function doPost(e) {
 
       let reqSecretaria = req.secretaria ? String(req.secretaria).trim() : (sessaoCat.secretaria || 'Secretaria Municipal de Administração (SMA)');
       let reqDepartamento = req.departamento ? String(req.departamento).trim() : (sessaoCat.departamento || 'Geral');
-      const reqServidor = req.servidor || req.usuarioLogado
-        ? String(req.servidor || req.usuarioLogado).trim()
-        : (sessaoCat.nome + ' (' + sessaoCat.matricula + ')');
+      const reqServidor = sessaoCat.nome + ' (' + sessaoCat.matricula + ')';
 
       if (normTipo(sessaoCat.nivel) !== 'ADMIN') {
         if (!usuarioAutorizadoParaSecretaria(sessaoCat, reqSecretaria)) {
@@ -1832,23 +2312,33 @@ function doPost(e) {
       const assuntoFinal = req.assunto ? String(req.assunto).trim().slice(0, 500) : 'Documento catalogado via importação';
       const destinatarioFinal = req.destinatario ? String(req.destinatario).trim().slice(0, 300) : 'Administração Geral';
       const processoSeiFinal = req.processoSei ? String(req.processoSei).trim().toUpperCase() : '';
-      const conteudoFinal = req.conteudo ? String(req.conteudo).slice(0, 45000) : '';
+      const conteudoFinal = req.conteudo ? String(req.conteudo) : '';
       const metadadosFinal = req.metadadosJson
-        ? (typeof req.metadadosJson === 'string' ? req.metadadosJson : JSON.stringify(req.metadadosJson)).slice(0, 25000)
+        ? (typeof req.metadadosJson === 'string' ? req.metadadosJson : JSON.stringify(req.metadadosJson))
         : '';
+      const chavePartesCat = gerarChaveDocPartes(tipoDoc, numeroOriginal, reqSecretaria);
 
       const colTipo = idxTipo !== -1 ? idxTipo : 1;
       const colNum = idxNumero !== -1 ? idxNumero : 2;
       const colSec = idxSecretaria;
       const allData = sheetNum.getDataRange().getValues();
       let existingRowIdx = -1;
-      const numAlvoNorm = numeroOriginal.toLowerCase().replace(/\\s+/g, ' ').trim();
+      const numAlvoCmp = normalizarNumeroComparacaoGas(numeroOriginal);
+      const reqSiglaCat = extrairSiglaSecretariaEstrita(reqSecretaria);
 
       for (let r = allData.length - 1; r >= 1; r--) {
-        const rowNum = textoNumero(allData[r][colNum]).toLowerCase().replace(/\\s+/g, ' ').trim();
+        const rowNumCmp = normalizarNumeroComparacaoGas(textoNumero(allData[r][colNum]));
+        if (numAlvoCmp.sufixo && rowNumCmp.sufixo && numAlvoCmp.sufixo !== rowNumCmp.sufixo) continue;
+        const numOk = rowNumCmp.full === numAlvoCmp.full || (rowNumCmp.seqAno === numAlvoCmp.seqAno && (!numAlvoCmp.sufixo || !rowNumCmp.sufixo));
+        if (!numOk) continue;
+
         const rowTipo = normTipo(allData[r][colTipo] || '');
+        if (rowTipo !== tipoNormalizado) continue;
+
         const rowSec = String(allData[r][colSec] || '').trim();
-        if (rowNum === numAlvoNorm && rowTipo === tipoNormalizado && (!rowSec || mesmaSecretaria(rowSec, reqSecretaria))) {
+        const rowSigla = extrairSiglaSecretariaEstrita(rowSec);
+        const sameSec = Boolean((rowSigla && reqSiglaCat && rowSigla === reqSiglaCat) || (!rowSigla && !reqSiglaCat));
+        if (sameSec) {
           existingRowIdx = r;
           break;
         }
@@ -1862,19 +2352,20 @@ function doPost(e) {
         if (req.apenasEnriquecerAusentes) {
           let camposAtualizados = [];
           if (!conteudoExistente && conteudoFinal) {
-            sheetNum.getRange(existingRowIdx + 1, idxConteudo + 1).setValue(conteudoFinal);
+            gravarCelulaTextoSeguro(sheetNum, existingRowIdx + 1, idxConteudo + 1, conteudoFinal);
             camposAtualizados.push('Conteudo');
           }
           if (!seiExistente && processoSeiFinal) {
-            sheetNum.getRange(existingRowIdx + 1, idxProcessoSei + 1).setValue(processoSeiFinal);
+            gravarCelulaTextoSeguro(sheetNum, existingRowIdx + 1, idxProcessoSei + 1, processoSeiFinal);
             camposAtualizados.push('ProcessoSEI');
           }
           if (!metadadosExistente && metadadosFinal) {
-            sheetNum.getRange(existingRowIdx + 1, idxMetadados + 1).setValue(metadadosFinal);
+            gravarCelulaTextoSeguro(sheetNum, existingRowIdx + 1, idxMetadados + 1, metadadosFinal);
             camposAtualizados.push('MetadadosJSON');
           }
           if (camposAtualizados.length > 0) {
-            sheetNum.getRange(existingRowIdx + 1, idxUltimaEdicao + 1).setValue(dataHoraIso);
+            gravarCelulaTextoSeguro(sheetNum, existingRowIdx + 1, idxUltimaEdicao + 1, dataHoraIso);
+            SpreadsheetApp.flush();
             const detalhesSync = 'Sincronizou campos ausentes (' + camposAtualizados.join(', ') + ') em ' + tipoDoc + ' nº ' + numeroOriginal + ' | Pasta: ' + reqSecretaria;
             registrarLog(reqServidor, 'CATALOGAR_DOCUMENTO', numeroOriginal, detalhesSync);
           }
@@ -1893,6 +2384,7 @@ function doPost(e) {
             dataHora: dataHoraRegistro,
             processoSei: processoSeiFinal || seiExistente,
             conteudo: conteudoFinal || conteudoExistente,
+            conteudoGravado: Boolean(conteudoFinal || conteudoExistente),
             metadadosJson: metadadosFinal || metadadosExistente
           });
         }
@@ -1900,13 +2392,20 @@ function doPost(e) {
         if (conteudoExistente && !req.sobrescreverSeExistir) {
           throw new Error('Já existe um registro catalogado para ' + tipoDoc + ' nº ' + numeroOriginal + ' nesta Secretaria com conteúdo salvo.');
         }
-        // Enriquece registro legado (que existia sem corpo integral) com conteúdo e metadados completos
-        if (conteudoFinal) sheetNum.getRange(existingRowIdx + 1, idxConteudo + 1).setValue(conteudoFinal);
-        if (processoSeiFinal && !seiExistente) {
-          sheetNum.getRange(existingRowIdx + 1, idxProcessoSei + 1).setValue(processoSeiFinal);
+        // Enriquece registro legado (que existia sem corpo integral) com conteúdo e metadados completos em texto puro '@' + particionamento automático
+        if (conteudoFinal) {
+          const contCelCat = prepararTextoComPartes(ss, chavePartesCat, 'CONTEUDO', conteudoFinal);
+          gravarCelulaTextoSeguro(sheetNum, existingRowIdx + 1, idxConteudo + 1, contCelCat);
         }
-        if (metadadosFinal) sheetNum.getRange(existingRowIdx + 1, idxMetadados + 1).setValue(metadadosFinal);
-        sheetNum.getRange(existingRowIdx + 1, idxUltimaEdicao + 1).setValue(dataHoraIso);
+        if (processoSeiFinal && !seiExistente) {
+          gravarCelulaTextoSeguro(sheetNum, existingRowIdx + 1, idxProcessoSei + 1, processoSeiFinal);
+        }
+        if (metadadosFinal) {
+          const metaCelCat = prepararTextoComPartes(ss, chavePartesCat, 'METADADOS', metadadosFinal);
+          gravarCelulaTextoSeguro(sheetNum, existingRowIdx + 1, idxMetadados + 1, metaCelCat);
+        }
+        gravarCelulaTextoSeguro(sheetNum, existingRowIdx + 1, idxUltimaEdicao + 1, dataHoraIso);
+        SpreadsheetApp.flush();
 
         const detalhesEnriq = 'Enriqueceu registro existente ' + tipoDoc + ' nº ' + numeroOriginal + ' via Importação/OCR | Pasta: ' + reqSecretaria + ' | Conteúdo: ' + conteudoFinal.length + ' chars';
         registrarLog(reqServidor, 'CATALOGAR_DOCUMENTO', numeroOriginal, detalhesEnriq);
@@ -1924,9 +2423,13 @@ function doPost(e) {
           dataHora: dataHoraRegistro,
           processoSei: processoSeiFinal,
           conteudo: conteudoFinal,
+          conteudoGravado: Boolean(conteudoFinal),
           metadadosJson: metadadosFinal
         });
       }
+
+      const conteudoCelNovoCat = conteudoFinal ? prepararTextoComPartes(ss, chavePartesCat, 'CONTEUDO', conteudoFinal) : '';
+      const metadadosCelNovoCat = metadadosFinal ? prepararTextoComPartes(ss, chavePartesCat, 'METADADOS', metadadosFinal) : '';
 
       const totalColunas = Math.max(headers.length, 13);
       const rowToAppend = new Array(totalColunas).fill('');
@@ -1939,14 +2442,17 @@ function doPost(e) {
       rowToAppend[idxSecretaria] = reqSecretaria;
       rowToAppend[idxDepartamento] = reqDepartamento;
       if (processoSeiFinal) rowToAppend[idxProcessoSei] = processoSeiFinal;
-      if (conteudoFinal) rowToAppend[idxConteudo] = conteudoFinal;
+      if (conteudoCelNovoCat) rowToAppend[idxConteudo] = conteudoCelNovoCat;
       rowToAppend[idxUltimaEdicao] = '';
       rowToAppend[idxTotalEdicoes] = 0;
-      if (metadadosFinal) rowToAppend[idxMetadados] = metadadosFinal;
+      if (metadadosCelNovoCat) rowToAppend[idxMetadados] = metadadosCelNovoCat;
 
-      sheetNum.appendRow(rowToAppend);
-      const ultimaLinha = sheetNum.getLastRow();
-      sheetNum.getRange(ultimaLinha, colNum + 1).setNumberFormat('@').setValue(numeroOriginal);
+      const novaLinhaCat = sheetNum.getLastRow() + 1;
+      const rngCat = sheetNum.getRange(novaLinhaCat, 1, 1, totalColunas);
+      rngCat.setNumberFormat('@');
+      rngCat.setValues([rowToAppend]);
+      sheetNum.getRange(novaLinhaCat, idxTotalEdicoes + 1).setNumberFormat('0').setValue(0);
+      SpreadsheetApp.flush();
 
       const detalhesCat = 'Catalogou (Importação/OCR) ' + tipoDoc + ' nº ' + numeroOriginal + ' | Pasta: ' + reqSecretaria + ' (' + reqDepartamento + ') | Dest: ' + destinatarioFinal + ' | Assunto: ' + assuntoFinal;
       registrarLog(reqServidor, 'CATALOGAR_DOCUMENTO', numeroOriginal, detalhesCat);
@@ -1968,12 +2474,9 @@ function doPost(e) {
       });
     }
 
-    // 7B. AÇÃO: DEFINIR_MARCO_ZERO (Carga Inicial de Numeração em Implantação — Exclusivo ADMIN)
+    // 7B. AÇÃO: DEFINIR_MARCO_ZERO (Carga Inicial de Numeração em Implantação — Exclusivo ADMIN autenticado)
     if (action === 'DEFINIR_MARCO_ZERO') {
-      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
-      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
-        throw new Error('Acesso negado: apenas Administradores podem registrar Marco Zero de numeração.');
-      }
+      const sessaoAdmin = exigirAdmin(req, 'Acesso negado: apenas Administradores autenticados podem registrar Marco Zero de numeração.');
 
       let sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
       if (!sheetNum) {
@@ -1996,7 +2499,7 @@ function doPost(e) {
 
       const reqSecretaria = req.secretaria ? String(req.secretaria).trim() : 'Gabinete do Prefeito';
       const reqDepartamento = req.departamento ? String(req.departamento).trim() : 'Gabinete';
-      const reqServidor = req.servidor || req.usuarioLogado || (sessaoAdmin ? sessaoAdmin.nome : 'Administrador');
+      const reqServidor = sessaoAdmin.nome + ' (' + sessaoAdmin.matricula + ')';
       const reqSigla = extrairSiglaSecretaria(reqSecretaria);
 
       const tiposGlobaisAtivos = getConfigNumeracaoGlobal();
@@ -2125,15 +2628,12 @@ function doPost(e) {
       });
     }
 
-    // 7C. AÇÃO: SALVAR_CONFIG_NUMERACAO (Regras de Sequência Global Municipal — Exclusivo ADMIN)
+    // 7C. AÇÃO: SALVAR_CONFIG_NUMERACAO (Regras de Sequência Global Municipal — Exclusivo ADMIN autenticado)
     if (action === 'SALVAR_CONFIG_NUMERACAO') {
-      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
-      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
-        throw new Error('Acesso negado: apenas Administradores podem alterar regras globais de numeração.');
-      }
+      const sessaoAdmin = exigirAdmin(req, 'Acesso negado: apenas Administradores autenticados podem alterar regras globais de numeração.');
 
       const tiposSalvos = salvarConfigNumeracaoGlobal(req.tiposSequenciaGlobal);
-      const autor = req.usuarioLogado || (sessaoAdmin ? sessaoAdmin.nome : 'Administrador');
+      const autor = sessaoAdmin.nome + ' (' + sessaoAdmin.matricula + ')';
       registrarLog(autor, 'CONFIG_NUMERACAO', 'GLOBAL', 'Tipos em sequência global municipal: ' + (tiposSalvos.length ? tiposSalvos.join(', ') : 'Nenhum (todos por Secretaria)'));
 
       return createJsonResponse({
@@ -2144,12 +2644,9 @@ function doPost(e) {
       });
     }
 
-    // 7D. AÇÃO: EXCLUIR_NUMERACAO (Higienização / Exclusão definitiva unitária ou em lote — Exclusivo ADMIN)
+    // 7D. AÇÃO: EXCLUIR_NUMERACAO (Higienização / Exclusão definitiva unitária ou em lote — Exclusivo ADMIN autenticado)
     if (action === 'EXCLUIR_NUMERACAO') {
-      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
-      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
-        throw new Error('Acesso negado: apenas Administradores podem excluir registros da aba Numeração.');
-      }
+      const sessaoAdmin = exigirAdmin(req, 'Acesso negado: apenas Administradores autenticados podem excluir registros da aba Numeração.');
 
       const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
       if (!sheetNum) throw new Error("Aba 'Numeração' não encontrada na planilha.");
@@ -2236,12 +2733,9 @@ function doPost(e) {
       });
     }
 
-    // 7E. AÇÃO: ANULAR_NUMERACAO (Mantém número reservado no protocolo com marcação [ANULADO] — Exclusivo ADMIN)
+    // 7E. AÇÃO: ANULAR_NUMERACAO (Mantém número reservado no protocolo com marcação [ANULADO] — Exclusivo ADMIN autenticado)
     if (action === 'ANULAR_NUMERACAO') {
-      const sessaoAdmin = req.token ? validarSessao(req.token) : null;
-      if (sessaoAdmin && normTipo(sessaoAdmin.nivel) !== 'ADMIN') {
-        throw new Error('Acesso negado: apenas Administradores podem anular números oficiais.');
-      }
+      const sessaoAdmin = exigirAdmin(req, 'Acesso negado: apenas Administradores autenticados podem anular números oficiais.');
 
       const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
       if (!sheetNum) throw new Error("Aba 'Numeração' não encontrada na planilha.");
@@ -2250,7 +2744,7 @@ function doPost(e) {
       const alvoTipo = normTipo(req.tipoDocumento || '');
       const alvoSec = req.secretaria ? extrairSiglaSecretaria(req.secretaria) : '';
       const motivo = String(req.motivo || 'Cancelado administrativamente').trim();
-      const autor = req.usuarioLogado || (sessaoAdmin ? sessaoAdmin.nome : 'Administrador');
+      const autor = sessaoAdmin.nome + ' (' + sessaoAdmin.matricula + ')';
 
       if (!alvoNum) throw new Error('Número do documento é obrigatório para anulação.');
 
@@ -2303,28 +2797,28 @@ function doPost(e) {
       });
     }
 
-    // 7F. AÇÃO: EDITAR_DOCUMENTO (Permite ao criador editar documento já salvo mantendo a numeração — com Auditoria obrigatória)
+    // 7F. AÇÃO: EDITAR_DOCUMENTO (Sessão obrigatória + Autoria Imutável + Trava Otimista + Backup Versionado em Historico_Versoes)
     if (action === 'EDITAR_DOCUMENTO') {
-      const sessaoEd = req.token ? validarSessao(req.token) : null;
+      const sessaoEd = exigirSessao(req);
       const sheetNum = ss.getSheetByName('Numeração') || ss.getSheetByName('Numeracao');
       if (!sheetNum) throw new Error("Aba 'Numeração' não encontrada na planilha.");
 
       const alvoNum = String(req.numero || '').trim();
       const alvoTipo = normTipo(req.tipoDocumento || '');
-      const alvoSec = req.secretaria ? extrairSiglaSecretaria(req.secretaria) : '';
       if (!alvoNum) throw new Error('Número do documento é obrigatório para edição.');
 
-      const autorNome = (sessaoEd && sessaoEd.nome) ? String(sessaoEd.nome).trim() : String(req.usuarioNome || req.usuarioLogado || '').trim();
-      const autorMat = (sessaoEd && sessaoEd.matricula) ? String(sessaoEd.matricula).replace(/\\D+/g, '').trim() : String(req.matricula || '').replace(/\\D+/g, '').trim();
-      const autorIdent = req.usuarioLogado || (autorMat ? autorNome + ' (' + autorMat + ')' : (autorNome || 'Servidor Municipal'));
+      // Identidade derivada exclusivamente da sessão verificada no servidor
+      const autorNome = String(sessaoEd.nome || '').trim();
+      const autorMat = String(sessaoEd.matricula || '').replace(/\\D+/g, '').trim();
+      const autorIdent = autorMat ? autorNome + ' (' + autorMat + ')' : (autorNome || 'Servidor Municipal');
 
       const novoAssunto = String(req.assunto || '').trim() || 'Sem assunto informado';
       const novoDestinatario = String(req.destinatario || '').trim() || 'Não informado';
       const novoDepartamento = String(req.departamento || '').trim();
       const novoProcessoSei = String(req.processoSei || '').trim().toUpperCase();
-      const novoConteudo = req.conteudo !== undefined ? String(req.conteudo).slice(0, 45000) : '';
-      const novoMetadados = req.metadadosJson
-        ? (typeof req.metadadosJson === 'string' ? req.metadadosJson : JSON.stringify(req.metadadosJson)).slice(0, 25000)
+      const novoConteudo = req.conteudo !== undefined ? String(req.conteudo) : '';
+      const novoMetadadosRaw = req.metadadosJson
+        ? (typeof req.metadadosJson === 'string' ? req.metadadosJson : JSON.stringify(req.metadadosJson))
         : '';
       const motivoEdicao = String(req.motivo || 'Correção / atualização pelo criador').trim().slice(0, 300);
       const resumoAlteracoes = String(req.resumoAlteracoes || '').trim().slice(0, 500);
@@ -2349,14 +2843,21 @@ function doPost(e) {
         return String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/\\s+/g, ' ').trim();
       };
 
+      const alvoNumCmp = normalizarNumeroComparacaoGas(alvoNum);
+      const alvoSecEstrita = extrairSiglaSecretariaEstrita(req.secretaria || '');
+
       let targetRowIdx = -1;
       for (let r = data.length - 1; r >= 1; r--) {
-        const rowNum = textoNumero(data[r][colNum]);
+        const rowNumCmp = normalizarNumeroComparacaoGas(textoNumero(data[r][colNum]));
+        if (alvoNumCmp.sufixo && rowNumCmp.sufixo && alvoNumCmp.sufixo !== rowNumCmp.sufixo) continue;
+        const numMatch = rowNumCmp.full === alvoNumCmp.full || (rowNumCmp.seqAno === alvoNumCmp.seqAno && (!alvoNumCmp.sufixo || !rowNumCmp.sufixo));
+        if (!numMatch) continue;
+
         const rowTipo = normTipo(data[r][colTipo] || '');
-        const rowSec = extrairSiglaSecretaria(data[r][colSec] || '');
-        if (rowNum !== alvoNum) continue;
         if (alvoTipo && rowTipo && rowTipo !== alvoTipo) continue;
-        if (alvoSec && rowSec && rowSec !== alvoSec) continue;
+
+        const rowSecEstrita = extrairSiglaSecretariaEstrita(data[r][colSec] || '');
+        if (alvoSecEstrita && rowSecEstrita && rowSecEstrita !== alvoSecEstrita) continue;
         targetRowIdx = r;
         break;
       }
@@ -2376,12 +2877,14 @@ function doPost(e) {
       const origNomeSemMat = normStrEd(autorOriginalRaw.replace(/\\([^)]*\\)/g, ''));
       const reqNomeSemMat = normStrEd(autorNome.replace(/\\([^)]*\\)/g, ''));
 
+      let metaPrevObj = null;
       let ehSignatario = false;
-      if (idxMetadados !== -1 && data[targetRowIdx][idxMetadados]) {
+      const metaPrevRaw = idxMetadados !== -1 ? String(data[targetRowIdx][idxMetadados] || '') : '';
+      if (metaPrevRaw) {
         try {
-          const metaPrev = JSON.parse(String(data[targetRowIdx][idxMetadados]));
-          const sigMat = String((metaPrev && metaPrev.assinadoPorMatricula) || '').replace(/\\D+/g, '').trim();
-          const sigNome = normStrEd((metaPrev && metaPrev.assinadoPor) || '');
+          metaPrevObj = JSON.parse(metaPrevRaw);
+          const sigMat = String((metaPrevObj && metaPrevObj.assinadoPorMatricula) || '').replace(/\\D+/g, '').trim();
+          const sigNome = normStrEd((metaPrevObj && metaPrevObj.assinadoPor) || '');
           ehSignatario = Boolean((autorMat && sigMat && autorMat === sigMat) || (reqNomeSemMat && sigNome && reqNomeSemMat === sigNome));
         } catch (eMetaEd) {}
       }
@@ -2389,31 +2892,108 @@ function doPost(e) {
       const ehCriador =
         (autorMat && origMat && autorMat === origMat) ||
         (reqNomeSemMat && origNomeSemMat && reqNomeSemMat === origNomeSemMat);
-      const ehAdminEd = Boolean(sessaoEd && normTipo(sessaoEd.nivel) === 'ADMIN');
+      const ehAdminEd = normTipo(sessaoEd.nivel) === 'ADMIN';
 
       if (!ehCriador && !ehSignatario && !ehAdminEd) {
         throw new Error('Acesso negado: apenas o criador original do documento (' + autorOriginalRaw + '), o signatário ou o Administrador pode editá-lo após o salvamento.');
       }
 
-      const destAnterior = String(data[targetRowIdx][colDest] || '').trim();
       const edicoesAnteriores = parseInt(data[targetRowIdx][idxTotalEdicoes], 10) || 0;
+
+      // Trava Otimista de Concorrência: impede que duas abas/servidores sobrescrevam o trabalho um do outro
+      if (req.expectedTotalEdicoes !== undefined && req.expectedTotalEdicoes !== null && req.expectedTotalEdicoes !== '') {
+        const expectedEd = parseInt(req.expectedTotalEdicoes, 10);
+        if (!isNaN(expectedEd) && expectedEd !== edicoesAnteriores) {
+          return createJsonResponse({
+            success: false,
+            conflitoVersao: true,
+            revisaoAtualNuvem: edicoesAnteriores,
+            error: 'Conflito de edição detectado: este documento já foi salvo em uma versão mais recente (Edição #' + edicoesAnteriores + '). Atualize o livro/documento antes de salvar novamente para não perder alterações.'
+          });
+        }
+      }
+
+      const destAnterior = String(data[targetRowIdx][colDest] || '').trim();
+      const seiAnterior = idxProcessoSei !== -1 ? String(data[targetRowIdx][idxProcessoSei] || '').trim() : '';
+      const mapaPartesEd = carregarMapaPartes(ss);
+      const conteudoAnterior = idxConteudo !== -1 ? remontarTextoComPartes(ss, data[targetRowIdx][idxConteudo], mapaPartesEd) : '';
+      const metaPrevRemontado = remontarTextoComPartes(ss, metaPrevRaw, mapaPartesEd);
       const novoTotalEdicoes = edicoesAnteriores + 1;
       const dataEdicaoIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+      const tipoDocAtualEd = String(data[targetRowIdx][colTipo] || req.tipoDocumento || '').trim().toUpperCase();
+      const secDocAtualEd = String(data[targetRowIdx][colSec] || req.secretaria || '').trim();
 
-      sheetNum.getRange(targetRowIdx + 1, colAssunto + 1).setValue(novoAssunto);
-      sheetNum.getRange(targetRowIdx + 1, colDest + 1).setValue(novoDestinatario);
+      // Backup Imutável na Nuvem ANTES de sobrescrever (nenhum texto anterior é perdido — com particionamento > 49.900 chars)
+      registrarSnapshotVersaoAnterior(ss, {
+        dataSnapshot: dataEdicaoIso,
+        tipoDocumento: tipoDocAtualEd,
+        numero: alvoNum,
+        secretaria: secDocAtualEd,
+        departamento: String(data[targetRowIdx][colDepto] || '').trim(),
+        revisaoAnterior: edicoesAnteriores,
+        autorOriginal: autorOriginalRaw,
+        editadoPor: autorIdent,
+        motivoEdicao: motivoEdicao,
+        assuntoAnterior: assuntoAnterior,
+        destinatarioAnterior: destAnterior,
+        processoSeiAnterior: seiAnterior,
+        conteudoAnterior: conteudoAnterior,
+        metadadosAnterior: metaPrevRemontado
+      });
+
+      // Preserva campos imutáveis de autoria original dentro de MetadadosJSON
+      let novoMetadados = novoMetadadosRaw;
+      try {
+        const nextMetaObj = novoMetadadosRaw ? JSON.parse(novoMetadadosRaw) : {};
+        if (nextMetaObj && typeof nextMetaObj === 'object') {
+          let metaPrevParsed = metaPrevObj;
+          if (!metaPrevParsed && metaPrevRemontado) {
+            try { metaPrevParsed = JSON.parse(metaPrevRemontado); } catch (eMP) {}
+          }
+          if (metaPrevParsed && typeof metaPrevParsed === 'object') {
+            if (metaPrevParsed._elaboradoPorOriginal || metaPrevParsed.elaboradoPor) {
+              nextMetaObj.elaboradoPor = metaPrevParsed._elaboradoPorOriginal || metaPrevParsed.elaboradoPor;
+              nextMetaObj._elaboradoPorOriginal = metaPrevParsed._elaboradoPorOriginal || metaPrevParsed.elaboradoPor;
+            }
+            if (metaPrevParsed._elaboradoPorMatriculaOriginal || metaPrevParsed.elaboradoPorMatricula) {
+              nextMetaObj.elaboradoPorMatricula = metaPrevParsed._elaboradoPorMatriculaOriginal || metaPrevParsed.elaboradoPorMatricula;
+              nextMetaObj._elaboradoPorMatriculaOriginal = metaPrevParsed._elaboradoPorMatriculaOriginal || metaPrevParsed.elaboradoPorMatricula;
+            }
+            if (metaPrevParsed._clientRequestId) nextMetaObj._clientRequestId = metaPrevParsed._clientRequestId;
+            if (metaPrevParsed._criadoEmOriginal) nextMetaObj._criadoEmOriginal = metaPrevParsed._criadoEmOriginal;
+          } else if (autorOriginalRaw) {
+            nextMetaObj.elaboradoPor = autorOriginalRaw.replace(/\\s*\\([^)]*\\)\\s*$/, '').trim();
+            if (origMat) nextMetaObj.elaboradoPorMatricula = origMat;
+          }
+          nextMetaObj.ultimaEdicaoPor = autorIdent;
+          nextMetaObj.ultimaEdicaoEm = dataEdicaoIso;
+          novoMetadados = JSON.stringify(nextMetaObj);
+        }
+      } catch (eMetaMerge) {}
+
+      const chavePartesEd = gerarChaveDocPartes(tipoDocAtualEd, alvoNum, secDocAtualEd);
+
+      // Gravação segura em texto puro ('@') + particionamento automático (49.900 chars)
+      gravarCelulaTextoSeguro(sheetNum, targetRowIdx + 1, colAssunto + 1, novoAssunto);
+      gravarCelulaTextoSeguro(sheetNum, targetRowIdx + 1, colDest + 1, novoDestinatario);
       if (novoDepartamento && colDepto >= 0) {
-        sheetNum.getRange(targetRowIdx + 1, colDepto + 1).setValue(novoDepartamento);
+        gravarCelulaTextoSeguro(sheetNum, targetRowIdx + 1, colDepto + 1, novoDepartamento);
       }
-      sheetNum.getRange(targetRowIdx + 1, idxProcessoSei + 1).setValue(novoProcessoSei);
+      gravarCelulaTextoSeguro(sheetNum, targetRowIdx + 1, idxProcessoSei + 1, novoProcessoSei);
       if (novoConteudo) {
-        sheetNum.getRange(targetRowIdx + 1, idxConteudo + 1).setValue(novoConteudo);
+        const conteudoCelEd = prepararTextoComPartes(ss, chavePartesEd, 'CONTEUDO', novoConteudo);
+        gravarCelulaTextoSeguro(sheetNum, targetRowIdx + 1, idxConteudo + 1, conteudoCelEd);
       }
       if (novoMetadados && idxMetadados !== -1) {
-        sheetNum.getRange(targetRowIdx + 1, idxMetadados + 1).setValue(novoMetadados);
+        const metadadosCelEd = prepararTextoComPartes(ss, chavePartesEd, 'METADADOS', novoMetadados);
+        gravarCelulaTextoSeguro(sheetNum, targetRowIdx + 1, idxMetadados + 1, metadadosCelEd);
       }
-      sheetNum.getRange(targetRowIdx + 1, idxUltimaEdicao + 1).setValue(dataEdicaoIso);
-      sheetNum.getRange(targetRowIdx + 1, idxTotalEdicoes + 1).setValue(novoTotalEdicoes);
+      gravarCelulaTextoSeguro(sheetNum, targetRowIdx + 1, idxUltimaEdicao + 1, dataEdicaoIso);
+      sheetNum.getRange(targetRowIdx + 1, idxTotalEdicoes + 1).setNumberFormat('0').setValue(novoTotalEdicoes);
+      SpreadsheetApp.flush();
+
+      // Libera trava de presença ao concluir o salvamento
+      try { CacheService.getScriptCache().remove('doc_edit_lock_' + chavePartesEd); } catch (eUnl) {}
 
       const papelEditor = ehCriador ? 'criador' : (ehSignatario ? 'signatário' : 'administrador');
       const diffAuto = resumoAlteracoes || (
@@ -2433,26 +3013,34 @@ function doPost(e) {
         departamento: novoDepartamento || String(data[targetRowIdx][colDepto] || '').trim(),
         processoSei: novoProcessoSei,
         conteudo: novoConteudo,
+        conteudoGravado: Boolean(novoConteudo),
+        conteudoLength: novoConteudo.length,
         metadadosJson: novoMetadados,
         ultimaEdicaoEm: dataEdicaoIso,
         ultimaEdicaoPor: autorIdent,
         totalEdicoes: novoTotalEdicoes,
+        backupVersaoGravado: true,
         logDetalhes: detalhesLog
       });
     }
 
-    // 8. AÇÃO: ALTERAR_SENHA (com suporte opcional a novoNome)
+    // 8. AÇÃO: ALTERAR_SENHA (Sessão obrigatória + senha atual obrigatória para não-Admin)
     if (action === 'ALTERAR_SENHA') {
+      const sessaoSen = exigirSessao(req);
+      const ehAdminSen = normTipo(sessaoSen.nivel) === 'ADMIN';
       const sheet = ss.getSheetByName('Usuarios');
       if (!sheet) throw new Error("Aba 'Usuarios' não configurada na planilha.");
 
-      const matricula = String(req.matricula || '').trim();
+      const matricula = ehAdminSen && req.matricula ? String(req.matricula).trim() : String(sessaoSen.matricula).trim();
       const senhaAtual = String(req.senhaAtual || '').trim();
       const novaSenha = String(req.novaSenha || '').trim();
       const novoNome = String(req.novoNome || '').trim();
 
       if (!matricula || (!novaSenha && !novoNome)) throw new Error('Matrícula e alteração de senha ou nome são obrigatórias.');
-      if (novaSenha && novaSenha.length < 3) throw new Error('A nova senha deve possuir pelo menos 3 caracteres.');
+      if (novaSenha && novaSenha.length < 4) throw new Error('A nova senha deve possuir pelo menos 4 caracteres.');
+      if (!ehAdminSen && norm(sessaoSen.matricula) !== norm(matricula)) {
+        throw new Error('Acesso negado: você só pode alterar sua própria senha ou perfil.');
+      }
 
       const data = sheet.getDataRange().getValues();
       const headers = data[0].map(function(h) { return String(h).trim(); });
@@ -2475,8 +3063,10 @@ function doPost(e) {
           encontrado = true;
           const rawSen = data[i][idxSenha];
 
-          if (novaSenha && senhaAtual && !confereSenha(rawSen, senhaAtual)) {
-            throw new Error('A senha atual informada está incorreta.');
+          if (novaSenha && (!ehAdminSen || norm(sessaoSen.matricula) === norm(matComp))) {
+            if (!senhaAtual || !confereSenha(rawSen, senhaAtual)) {
+              throw new Error('A senha atual informada está incorreta.');
+            }
           }
 
           if (novaSenha) {
@@ -2484,11 +3074,11 @@ function doPost(e) {
             sheet.getRange(i + 1, idxSenha + 1).setNumberFormat('@').setValue(novaSenhaHash);
           }
           if (novoNome && idxNome !== -1) {
-            sheet.getRange(i + 1, idxNome + 1).setValue(novoNome);
+            sheet.getRange(i + 1, idxNome + 1).setNumberFormat('@').setValue(novoNome);
           }
 
           const nomeUsuario = novoNome || ((idxNome !== -1 && data[i][idxNome]) ? data[i][idxNome] : matricula);
-          registrarLog(nomeUsuario, novaSenha ? 'ALTERAR_SENHA' : 'ALTERAR_PERFIL', matricula, 'Atualização de perfil/senha pelo servidor.');
+          registrarLog(sessaoSen.nome + ' (' + sessaoSen.matricula + ')', novaSenha ? 'ALTERAR_SENHA' : 'ALTERAR_PERFIL', matricula, 'Atualização de perfil/senha autenticada.');
 
           return createJsonResponse({
             success: true,
@@ -2782,12 +3372,9 @@ function doPost(e) {
       });
     }
 
-    // 13. AÇÃO: SALVAR_CONFIG_SISTEMA (Quadro de Cargos/Funções — exclusivo ADMIN — e Comissões Salvas)
+    // 13. AÇÃO: SALVAR_CONFIG_SISTEMA (Com particionamento > 49.900 chars e merge seguro por ID em DOSSIES_PROCESSOS)
     if (action === 'SALVAR_CONFIG_SISTEMA') {
-      const sessaoCfg = req.token ? validarSessao(req.token) : null;
-      if (!sessaoCfg) {
-        throw new Error('Sessão inválida ou expirada. Faça login novamente.');
-      }
+      const sessaoCfg = exigirSessao(req);
 
       const chave = String(req.chave || '').trim().toUpperCase();
       const chavesPermitidas = ['QUADRO_FUNCOES_OFICIAIS', 'QUADRO_CARGOS_EFETIVOS', 'COMISSOES_SALVAS', 'DOSSIES_PROCESSOS'];
@@ -2799,13 +3386,6 @@ function doPost(e) {
         throw new Error('Acesso negado: apenas Administradores podem alterar o Quadro Oficial de Cargos e Funções.');
       }
 
-      const valorJson = typeof req.valorJson === 'string'
-        ? req.valorJson
-        : JSON.stringify(req.valor !== undefined ? req.valor : (req.valorJson || []));
-      if (valorJson.length > 48000) {
-        throw new Error('Configuração excede o limite de armazenamento permitido (48 KB).');
-      }
-
       let sheetCfg = ss.getSheetByName('ConfigSistema');
       if (!sheetCfg) {
         sheetCfg = ss.insertSheet('ConfigSistema');
@@ -2813,8 +3393,6 @@ function doPost(e) {
         sheetCfg.getRange('A1:D1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
       }
 
-      const agoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
-      const autorCfg = sessaoCfg.nome + ' (' + sessaoCfg.matricula + ')';
       const dataCfg = sheetCfg.getDataRange().getValues();
       let rowIdxCfg = -1;
       for (let i = 1; i < dataCfg.length; i++) {
@@ -2824,18 +3402,159 @@ function doPost(e) {
         }
       }
 
-      if (rowIdxCfg !== -1) {
-        sheetCfg.getRange(rowIdxCfg, 2, 1, 3).setValues([[valorJson, agoraIso, autorCfg]]);
-      } else {
-        sheetCfg.appendRow([chave, valorJson, agoraIso, autorCfg]);
+      let valorParaGravar = typeof req.valorJson === 'string'
+        ? req.valorJson
+        : JSON.stringify(req.valor !== undefined ? req.valor : (req.valorJson || []));
+
+      // Para DOSSIES_PROCESSOS (Sindicância / PAD / CAC-TAC), faz merge inteligente por ID no servidor
+      // para que duas servidoras de setores diferentes nunca sobrescrevam os processos uma da outra!
+      if (chave === 'DOSSIES_PROCESSOS') {
+        try {
+          const incomingList = Array.isArray(req.valor)
+            ? req.valor
+            : (typeof req.valorJson === 'string' ? JSON.parse(req.valorJson) : []);
+          const deletedIdsSet = {};
+          if (Array.isArray(req.deletedIds)) {
+            req.deletedIds.forEach(function(did) { deletedIdsSet[String(did)] = true; });
+          }
+
+          let existingList = [];
+          if (rowIdxCfg !== -1) {
+            const rawAtual = remontarTextoComPartes(ss, dataCfg[rowIdxCfg - 1][1], null);
+            if (rawAtual) {
+              const parsedAtual = JSON.parse(rawAtual);
+              if (Array.isArray(parsedAtual)) existingList = parsedAtual;
+            }
+          }
+
+          const mergedMap = {};
+          existingList.forEach(function(item) {
+            if (item && item.id && !deletedIdsSet[String(item.id)]) {
+              mergedMap[String(item.id)] = item;
+            }
+          });
+          if (Array.isArray(incomingList)) {
+            incomingList.forEach(function(item) {
+              if (!item || !item.id || deletedIdsSet[String(item.id)]) return;
+              const prevItem = mergedMap[String(item.id)];
+              const prevTs = prevItem && prevItem.atualizadoEm ? new Date(prevItem.atualizadoEm).getTime() : 0;
+              const nextTs = item.atualizadoEm ? new Date(item.atualizadoEm).getTime() : Date.now();
+              if (!prevItem || nextTs >= prevTs) {
+                mergedMap[String(item.id)] = item;
+              }
+            });
+          }
+
+          const mergedArr = Object.keys(mergedMap).map(function(k) { return mergedMap[k]; });
+          valorParaGravar = JSON.stringify(mergedArr);
+        } catch (eMergeDos) {
+          Logger.log('Aviso no merge de DOSSIES_PROCESSOS: ' + eMergeDos);
+        }
       }
 
-      registrarLog(autorCfg, 'CONFIG_SISTEMA', chave, 'Atualização de configuração institucional (' + valorJson.length + ' bytes)');
+      const valorCelulaCfg = prepararTextoComPartes(ss, 'CONFIG_' + chave, 'CONFIG_JSON', valorParaGravar);
+      const agoraIso = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+      const autorCfg = sessaoCfg.nome + ' (' + sessaoCfg.matricula + ')';
+
+      if (rowIdxCfg !== -1) {
+        const rngCfg = sheetCfg.getRange(rowIdxCfg, 2, 1, 3);
+        rngCfg.setNumberFormat('@');
+        rngCfg.setValues([[valorCelulaCfg, agoraIso, autorCfg]]);
+      } else {
+        const nextRowCfg = sheetCfg.getLastRow() + 1;
+        const rngCfgNew = sheetCfg.getRange(nextRowCfg, 1, 1, 4);
+        rngCfgNew.setNumberFormat('@');
+        rngCfgNew.setValues([[chave, valorCelulaCfg, agoraIso, autorCfg]]);
+      }
+      SpreadsheetApp.flush();
+
+      registrarLog(autorCfg, 'CONFIG_SISTEMA', chave, 'Atualização de configuração institucional (' + valorParaGravar.length + ' bytes' + (valorParaGravar.length > LIMITE_PARTE_CELULA ? ', particionado' : '') + ')');
 
       return createJsonResponse({
         success: true,
         chave: chave,
+        bytesGravados: valorParaGravar.length,
+        particionado: valorParaGravar.length > LIMITE_PARTE_CELULA,
         atualizadoEm: agoraIso
+      });
+    }
+
+    // 13B. AÇÃO: SALVAR_CONFIG_DRIVE_DOSSIES (Admin configura o mesmo SERVER_DOSSIERS_FOLDER_ID do SGEP)
+    if (action === 'SALVAR_CONFIG_DRIVE_DOSSIES') {
+      const sessaoDrv = exigirAdmin(req, 'Acesso negado: apenas Administradores podem configurar a pasta de Dossiês no Google Drive.');
+      const folderId = String(req.folderId || '').trim();
+      if (!folderId || folderId.length < 10) {
+        throw new Error('Informe um ID de pasta válido do Google Drive.');
+      }
+      const pastaVerificada = DriveApp.getFolderById(folderId);
+      PropertiesService.getScriptProperties().setProperty(PROP_DRIVE_DOSSIES, folderId);
+      registrarLog(sessaoDrv.nome + ' (' + sessaoDrv.matricula + ')', 'CONFIG_DRIVE_DOSSIES', folderId, 'Pasta raiz de Dossiês configurada: ' + pastaVerificada.getName());
+      return createJsonResponse({
+        success: true,
+        folderId: folderId,
+        folderName: pastaVerificada.getName(),
+        folderUrl: pastaVerificada.getUrl()
+      });
+    }
+
+    // 13C. AÇÃO: ARQUIVAR_PDF_DOSSIE_DRIVE (Compacta PDF em .ZIP e salva na pasta 'Nome - Matrícula' do Servidor no Google Drive — padrão SGEP)
+    if (action === 'ARQUIVAR_PDF_DOSSIE_DRIVE') {
+      const sessaoArq = req.token ? validarSessao(req.token) : null;
+      const expectedIntKeyArq = String(PropertiesService.getScriptProperties().getProperty('INTEGRACAO_API_KEY') || '').trim();
+      const providedIntKeyArq = String(req.integrationKey || '').trim();
+      let chaveArqValida = false;
+      if (expectedIntKeyArq && providedIntKeyArq && expectedIntKeyArq.length === providedIntKeyArq.length) {
+        let diffArq = 0;
+        for (let k = 0; k < expectedIntKeyArq.length; k++) {
+          diffArq |= expectedIntKeyArq.charCodeAt(k) ^ providedIntKeyArq.charCodeAt(k);
+        }
+        chaveArqValida = diffArq === 0;
+      }
+      if (!sessaoArq && !chaveArqValida) {
+        throw new Error('Acesso negado: faça login ou informe chave de integração válida.');
+      }
+
+      const srvNomeArq = String(req.serverName || '').trim();
+      const srvMatArq = String(req.serverMatricula || '').trim();
+      const pdfB64 = String(req.pdfBase64 || '').replace(/^data:application\\/pdf;base64,/i, '').trim();
+      const sistemaArq = String(req.sistemaOrigem || 'SGEP').trim().toUpperCase();
+      if (!srvNomeArq || !srvMatArq || !pdfB64) {
+        throw new Error('Nome do servidor, matrícula e arquivo PDF (base64) são obrigatórios para arquivar no dossiê.');
+      }
+
+      const pdfBytes = Utilities.base64Decode(pdfB64);
+      const originalBytes = pdfBytes.length;
+      const baseName = String(req.fileName || (sistemaArq + '_' + srvMatArq + '_' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd_HHmm') + '.pdf'))
+        .replace(/[^A-Za-z0-9._-]/g, '_');
+      const finalPdfName = baseName.toLowerCase().endsWith('.pdf') ? baseName : (baseName + '.pdf');
+      const pdfBlob = Utilities.newBlob(pdfBytes, 'application/pdf', finalPdfName);
+
+      // Compacta em .ZIP para economizar espaço no Google Drive da Prefeitura
+      const zipName = finalPdfName.replace(/\\.pdf$/i, '') + '.zip';
+      const zipBlob = Utilities.zip([pdfBlob], zipName);
+      const compressedBytes = zipBlob.getBytes().length;
+      const savingsPercent = originalBytes > 0 ? Math.max(0, Math.round((1 - (compressedBytes / originalBytes)) * 100)) : 0;
+
+      const targetFolder = getDossieServidorDriveFolder(srvNomeArq, srvMatArq, sistemaArq);
+      const savedZip = targetFolder.createFile(zipBlob);
+      const fileId = savedZip.getId();
+      const fileUrl = 'https://drive.google.com/file/d/' + fileId + '/view';
+      const folderId = targetFolder.getId();
+      const folderUrl = targetFolder.getUrl();
+
+      const autorArq = sessaoArq ? (sessaoArq.nome + ' (' + sessaoArq.matricula + ')') : ('Integração ' + sistemaArq);
+      registrarLog(autorArq, 'ARQUIVAR_PDF_DOSSIE_DRIVE', String(req.protocolo || fileId), 'PDF compactado (' + zipName + ', economia ' + savingsPercent + '%) salvo em Dossiê: ' + srvNomeArq + ' - ' + srvMatArq);
+
+      return createJsonResponse({
+        success: true,
+        fileId: fileId,
+        fileUrl: fileUrl,
+        folderId: folderId,
+        folderUrl: folderUrl,
+        zipFileName: zipName,
+        originalBytes: originalBytes,
+        compressedBytes: compressedBytes,
+        savingsPercent: savingsPercent
       });
     }
 
@@ -2955,7 +3674,9 @@ function doPost(e) {
   } catch (error) {
     return createJsonResponse({ success: false, error: error.message || error.toString() });
   } finally {
-    lock.releaseLock();
+    if (hasLock) {
+      lock.releaseLock();
+    }
   }
 }
 
@@ -3109,7 +3830,21 @@ function garantirEstruturaV47() {
     Logger.log('Aba Usuarios verificada com colunas de delegações e preferências.');
   }
 
-  Logger.log('Estrutura GAS v4.9 garantida com sucesso em ' + ss.getName() + '!');
+  // 7. Aba Documento_Partes (Particionamento automático 49.900 chars) e Historico_Versoes (Backup versionado)
+  garantirAbaPartes(ss);
+  if (!ss.getSheetByName('Historico_Versoes')) {
+    const sheetHistInit = ss.insertSheet('Historico_Versoes');
+    sheetHistInit.appendRow([
+      'DataSnapshot', 'TipoDocumento', 'Numero', 'Secretaria', 'Departamento',
+      'RevisaoAnterior', 'AutorOriginal', 'EditadoPor', 'MotivoEdicao',
+      'AssuntoAnterior', 'DestinatarioAnterior', 'ProcessoSEIAnterior',
+      'ConteudoAnterior', 'MetadadosAnterior'
+    ]);
+    sheetHistInit.getRange('A1:N1').setFontWeight('bold').setBackground('#002b82').setFontColor('#ffffff');
+    Logger.log('Aba Historico_Versoes criada com sucesso.');
+  }
+
+  Logger.log('Estrutura GAS v' + VERSAO + ' garantida com sucesso em ' + ss.getName() + '!');
 }`;
 
 export const PLANILHA_ESTRUTURA = [

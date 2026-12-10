@@ -7,7 +7,19 @@ Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estã
 
 ---
 
-## [4.0.0] — v4.0 Oficial (Atual • GAS v4.9)
+## [4.0.0] — v4.0 Oficial (Atual • GAS v5.0)
+
+### Auditoria de Salvamento na Nuvem (GAS v5.0), Desfazer/Refazer de Alta Capacidade & Versões Provisórias (60s)
+- **Histórico de Desfazer e Refazer de Alta Capacidade (até 1.000 ações / 25 MB):**
+  - Substituição do limite anterior de 25 estados por pilhas de alta capacidade com agrupamento inteligente de digitação contínua (650 ms), suporte nativo a **`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`** no Redator Oficial e contador ao vivo nos botões da barra de ferramentas.
+- **Cópias Provisórias Automáticas a cada 60 segundos + Limpeza Automática ao Salvar:**
+  - Gravação persistente automática no navegador a cada **60 segundos** (e imediatamente no fechamento da aba) isolada por matrícula e por documento — funcionando tanto em **novos documentos** quanto durante a **edição de documentos já numerados**, com barra de recuperação após quedas de energia e painel dedicado em **Versões**.
+  - **Limpeza automática:** assim que o documento é emitido, salvo (edição auditada), enviado à Chefia ou descartado, todas as cópias provisórias daquele documento são apagadas automaticamente.
+- **Auditoria Completa e Correção de Falhas no Salvamento na Nuvem (`GAS v5.0`):**
+  - **Idempotência na Emissão (`clientRequestId`) + Trava de Clique Duplo:** impede números duplicados quando ocorre lentidão ou *retry* de rede no Google Apps Script.
+  - **Leitura Sem Bloqueio + `SpreadsheetApp.flush()` Atômico:** `CARREGAR`, `LOGIN` e `LOGOUT` não bloqueiam mais a trava de escrita (`LockService`), e cada nova numeração ou edição executa `flush()` antes de liberar a trava para o próximo servidor.
+  - **Proteção Anti-Fórmula (`setNumberFormat('@')`):** impede que textos iniciados com `-`, `+` ou `=` sejam convertidos em `#ERROR!` pelo Google Sheets (causa de perda de conteúdo digitado).
+  - **Isolamento Estrito Anti-Mistura entre Servidores e Secretarias:** chaves canônicas de cache com validação cruzada de matrícula, sufixo (`- SMA` vs `- SMS`) e assunto, limpeza completa de memória no Logout e na troca de servidor em PCs compartilhados, verificação de retorno (*read-back*) e novo **Painel de Auditoria de Integridade da Nuvem** dentro do modal **Salvar na Nuvem**.
 
 ### Processos & Dossiês Disciplinares com Variáveis da Comissão e Preenchimento Automático por IA
 - **Módulo Completo de Processos & Dossiês (`Sindicância`, `PAD`, `CAC/TAC` e `Coleções Administrativas`):**

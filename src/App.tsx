@@ -85,6 +85,8 @@ import {
   CabecalhoLayoutEstilo,
   DEFAULT_PERSONALIZACAO_DOC,
   ENDERECO_SEDE_PMRC,
+  ESTADO_CABECALHO_PADRAO,
+  PREFEITURA_CABECALHO_PADRAO,
   EmentaEstiloVisual,
   EstiloVisualExtraido,
   LocalEnderecoDocumento,
@@ -118,8 +120,10 @@ import {
   LINE_SPACING_OPTIONS,
   ParagraphAlignment,
   ParagraphOverride,
+  TAB_STOP_CM,
   computeParagraphIndentGeometry,
   hasAnyParagraphOverride,
+  normalizeFechoRecuoCm,
   normalizeSectionAlignment,
   normalizeSectionFont,
   parseParagraphDirective,
@@ -180,6 +184,7 @@ import {
   UserCheck,
   Send,
   Eye,
+  EyeOff,
   AlertTriangle,
   FileCheck2,
   Server,
@@ -283,10 +288,37 @@ import {
 } from './utils/dossiesProcessos';
 import { IntegracaoSistemasModal } from './components/IntegracaoSistemasModal';
 import {
+  HistoricoVersoesModal,
+  DocumentoVersaoHistorico,
+} from './components/HistoricoVersoesModal';
+import {
+  SessionCountdownClock,
+  SessionLockScreen,
+  SessionInactivityWarningBanner,
+  getSavedSessionTimeoutMinutes,
+  saveSessionTimeoutMinutes,
+  touchSessionActivityTimestamp,
+  readSessionActivityTimestamp,
+} from './components/SessionTimeoutGuard';
+import {
   DocumentoIntegracaoRecebido,
   gerarMemorandoIntegracaoEditores,
   montarRecriacaoParaRedator,
 } from './utils/integracaoSistemas';
+import {
+  CloudIntegrityDiagnostic,
+  ProvisionalVersionItem,
+  buildProvisionalDocScopeKey,
+  computeFastTextHash,
+  deleteSingleProvisionalVersion,
+  extractMatriculaDigits,
+  generateClientRequestId,
+  isSnapshotCompatibleWithDoc,
+  loadProvisionalVersions,
+  purgeProvisionalVersions,
+  runCloudIntegrityAudit,
+  saveProvisionalVersion,
+} from './utils/provisionalVersions';
 import type { GuiaAbaId } from './components/GuiaAjudaModal';
 const GuiaAjudaModal = lazy(() =>
   import('./components/GuiaAjudaModal').then(m => ({ default: m.GuiaAjudaModal }))
@@ -329,6 +361,14 @@ import { CentralInicioView, SavedRedatorDraftSummary } from './components/Centra
 function stripSensitiveSessionFields(user: UsuarioSistema): UsuarioSistema {
   const { senha: _omitSenha, ...safeUser } = user;
   return safeUser;
+}
+
+/** Remove senhas em texto puro e tokens de sessão de outros usuários antes de persistir cache em localStorage. */
+function stripSensitiveUserList(users: UsuarioSistema[]): UsuarioSistema[] {
+  return users.map((u) => {
+    const { senha: _omitSenha, token: _omitToken, ...safeUser } = u;
+    return safeUser;
+  });
 }
 
 function parseDataHoraSegura(val?: string | Date | null): Date | null {
@@ -523,6 +563,16 @@ export default function App() {
 
   const getDocSnapshotKey = (doc: Pick<RegistroNumeracao, 'tipoDocumento' | 'numero' | 'secretaria' | 'minutaId'>) => {
     if (doc.minutaId) return `MINUTA|${String(doc.minutaId).trim().toUpperCase()}`;
+    const tipo = normalizeDocumentTypeCode(doc.tipoDocumento || 'MEMORANDO');
+    const numCmp = normalizeNumeroComparacao(doc.numero);
+    const num = numCmp.full || String(doc.numero || '').trim().toUpperCase();
+    const secRaw = String(doc.secretaria || '').trim();
+    const secSigla = secRaw ? getSecretariaSigla(secRaw, secretarias).toUpperCase() : '';
+    return `${tipo}|${num}|${secSigla}`;
+  };
+
+  const getLegacyDocSnapshotKey = (doc: Pick<RegistroNumeracao, 'tipoDocumento' | 'numero' | 'secretaria' | 'minutaId'>) => {
+    if (doc.minutaId) return `MINUTA|${String(doc.minutaId).trim().toUpperCase()}`;
     const tipo = String(doc.tipoDocumento || '').trim().toUpperCase();
     const num = String(doc.numero || '').trim().toUpperCase();
     const sec = String(doc.secretaria || '').trim().toUpperCase();
@@ -549,7 +599,13 @@ export default function App() {
     } catch {}
   };
 
-  const loadDocSnapshotsMap = (): Record<string, Partial<RegistroNumeracao>> => {
+  type StoredDocSnapshot = Partial<RegistroNumeracao> & {
+    _ownerMatricula?: string;
+    _contentHash?: string;
+    _savedAtIso?: string;
+  };
+
+  const loadDocSnapshotsMap = (): Record<string, StoredDocSnapshot> => {
     try {
       const raw = localStorage.getItem(DOCS_CONTEUDO_STORAGE_KEY);
       if (!raw) return {};
@@ -560,7 +616,7 @@ export default function App() {
     }
   };
 
-  const normalizeNumeroComparacao = (raw?: string): { full: string; seqAno: string } => {
+  const normalizeNumeroComparacao = (raw?: string): { full: string; seqAno: string; sufixo: string } => {
     const cleaned = String(raw || '')
       .trim()
       .toUpperCase()
@@ -571,48 +627,61 @@ export default function App() {
     const matchSeq = cleaned.match(/^0*(\d+)\/(\d{2,4})/);
     const seqAno = matchSeq ? `${matchSeq[1]}/${matchSeq[2]}` : cleaned;
     const full = matchSeq ? cleaned.replace(/^0+(\d+\/)/, '$1') : cleaned;
-    return { full, seqAno };
+    const sufixo = full.includes(' - ') ? full.split(' - ').slice(1).join(' - ').trim() : '';
+    return { full, seqAno, sufixo };
   };
 
   const findDocSnapshot = (
-    doc: Pick<RegistroNumeracao, 'tipoDocumento' | 'numero' | 'secretaria' | 'minutaId'>,
-    snapsMap?: Record<string, Partial<RegistroNumeracao>>
-  ): Partial<RegistroNumeracao> | undefined => {
+    doc: Pick<RegistroNumeracao, 'tipoDocumento' | 'numero' | 'secretaria' | 'minutaId'> &
+      Partial<Pick<RegistroNumeracao, 'assunto' | 'servidor' | 'usuario' | 'elaboradoPorMatricula' | 'assinadoPorMatricula' | 'totalEdicoes'>>,
+    snapsMap?: Record<string, StoredDocSnapshot>
+  ): StoredDocSnapshot | undefined => {
     const snaps = snapsMap || loadDocSnapshotsMap();
-    const exact = snaps[getDocSnapshotKey(doc)];
-    if (exact) return exact;
+
+    const exactCanon = snaps[getDocSnapshotKey(doc)];
+    if (exactCanon && isSnapshotCompatibleWithDoc(doc, exactCanon)) return exactCanon;
+
+    const exactLegacy = snaps[getLegacyDocSnapshotKey(doc)];
+    if (exactLegacy && isSnapshotCompatibleWithDoc(doc, exactLegacy)) return exactLegacy;
 
     const numCmp = normalizeNumeroComparacao(doc.numero);
     if (!numCmp.full) return undefined;
     const tipoNorm = normalizeDocumentTypeCode(doc.tipoDocumento || 'MEMORANDO');
-    const secNorm = String(doc.secretaria || '').trim().toUpperCase();
-    const secSiglaMatch = secNorm.match(/\(([^)]+)\)\s*$/);
-    const secSigla = secSiglaMatch ? secSiglaMatch[1].trim() : secNorm;
+    const secRaw = String(doc.secretaria || '').trim();
+    const secNorm = secRaw.toUpperCase();
+    const secSigla = secRaw ? getSecretariaSigla(secRaw, secretarias).toUpperCase() : '';
 
     for (const [key, val] of Object.entries(snaps)) {
-      if (key.startsWith('MINUTA|')) continue;
+      if (!val || key.startsWith('MINUTA|')) continue;
       const [kTipoRaw = '', kNumRaw = '', kSecRaw = ''] = key.split('|');
       const kNumCmp = normalizeNumeroComparacao(kNumRaw);
+
+      // Nunca cruza documentos cujos sufixos de secretaria no número divergem (ex: "001/2026 - SMA" vs "001/2026 - SMS")
+      if (numCmp.sufixo && kNumCmp.sufixo && numCmp.sufixo !== kNumCmp.sufixo) continue;
+
       const numMatchExact = kNumCmp.full === numCmp.full;
-      const numMatchSeqAno = Boolean(numCmp.seqAno && kNumCmp.seqAno === numCmp.seqAno);
+      const numMatchSeqAno = Boolean(
+        numCmp.seqAno &&
+        kNumCmp.seqAno === numCmp.seqAno &&
+        (!numCmp.sufixo || !kNumCmp.sufixo || numCmp.sufixo === kNumCmp.sufixo)
+      );
       if (!numMatchExact && !numMatchSeqAno) continue;
 
       const kTipoNorm = normalizeDocumentTypeCode(kTipoRaw || 'MEMORANDO');
       if (kTipoNorm !== tipoNorm) continue;
 
       const kSecNorm = kSecRaw.trim().toUpperCase();
-      const kSiglaMatch = kSecNorm.match(/\(([^)]+)\)\s*$/);
-      const kSigla = kSiglaMatch ? kSiglaMatch[1].trim() : kSecNorm;
+      const kSigla = kSecNorm ? getSecretariaSigla(kSecNorm, secretarias).toUpperCase() : '';
 
-      const sameSec =
-        !secNorm ||
-        !kSecNorm ||
-        kSecNorm === secNorm ||
-        kSigla === secSigla ||
-        kSecNorm.includes(secNorm) ||
-        secNorm.includes(kSecNorm);
+      // Proíbe wildcard de secretaria vazia quando um lado possui secretaria definida
+      const sameSec = Boolean(
+        secSigla &&
+        kSigla &&
+        (kSigla === secSigla || kSecNorm === secNorm)
+      );
+      const bothEmptySec = !secNorm && !kSecNorm;
 
-      if (sameSec || (numMatchExact && numCmp.full.includes(' - '))) {
+      if ((sameSec || bothEmptySec || (numMatchExact && Boolean(numCmp.sufixo))) && isSnapshotCompatibleWithDoc(doc, val)) {
         return val;
       }
     }
@@ -623,7 +692,19 @@ export default function App() {
     try {
       const map = loadDocSnapshotsMap();
       const key = getDocSnapshotKey(doc);
-      const snapPayload: Partial<RegistroNumeracao> = {
+      const ownerMat =
+        extractMatriculaDigits(doc.elaboradoPorMatricula) ||
+        extractMatriculaDigits(doc.servidor) ||
+        extractMatriculaDigits(doc.usuario) ||
+        extractMatriculaDigits(currentUser?.matricula) ||
+        String(currentUser?.matricula || '').trim();
+      const snapPayload: StoredDocSnapshot = {
+        tipoDocumento: doc.tipoDocumento,
+        numero: doc.numero,
+        secretaria: doc.secretaria,
+        servidor: doc.servidor,
+        usuario: doc.usuario,
+        dataHora: doc.dataHora,
         assunto: doc.assunto,
         destinatario: doc.destinatario,
         departamento: doc.departamento,
@@ -637,7 +718,7 @@ export default function App() {
         ultimaEdicaoPor: doc.ultimaEdicaoPor,
         totalEdicoes: doc.totalEdicoes,
         elaboradoPor: doc.elaboradoPor,
-        elaboradoPorMatricula: doc.elaboradoPorMatricula,
+        elaboradoPorMatricula: doc.elaboradoPorMatricula || ownerMat || undefined,
         assinadoPor: doc.assinadoPor,
         assinadoPorCargo: doc.assinadoPorCargo,
         assinadoPorMatricula: doc.assinadoPorMatricula,
@@ -662,12 +743,27 @@ export default function App() {
         origemImportacao: doc.origemImportacao,
         dossieId: doc.dossieId,
         dossieEtapaId: doc.dossieEtapaId,
+        _ownerMatricula: ownerMat || undefined,
+        _contentHash: doc.conteudo ? computeFastTextHash(doc.conteudo) : undefined,
+        _savedAtIso: new Date().toISOString(),
       };
       map[key] = snapPayload;
-      // Mantém os últimos 300 documentos salvos localmente para não exceder cota do navegador
+      // Remove chave legada se existir sob formato antigo para evitar duplicidade no cache local
+      const legacyKey = getLegacyDocSnapshotKey(doc);
+      if (legacyKey !== key && map[legacyKey]) {
+        delete map[legacyKey];
+      }
+      // Mantém os últimos 300 documentos com fallback de redução gradual caso a cota do navegador esteja cheia
       const entries = Object.entries(map);
-      const trimmed = entries.length > 300 ? Object.fromEntries(entries.slice(entries.length - 300)) : map;
-      localStorage.setItem(DOCS_CONTEUDO_STORAGE_KEY, JSON.stringify(trimmed));
+      for (const maxKeep of [300, 150, 60, 25]) {
+        try {
+          const trimmed = entries.length > maxKeep ? Object.fromEntries(entries.slice(entries.length - maxKeep)) : map;
+          localStorage.setItem(DOCS_CONTEUDO_STORAGE_KEY, JSON.stringify(trimmed));
+          break;
+        } catch {
+          // Cota cheia: tenta reduzir o tamanho do cache e gravar novamente
+        }
+      }
     } catch {}
   };
 
@@ -678,7 +774,7 @@ export default function App() {
     cloudMinutas?: RegistroNumeracao[]
   ): RegistroNumeracao[] => {
     const localSnaps = loadDocSnapshotsMap();
-    const snaps: Record<string, Partial<RegistroNumeracao>> = extraSnaps
+    const snaps: Record<string, StoredDocSnapshot> = extraSnaps
       ? { ...extraSnaps, ...localSnaps }
       : { ...localSnaps };
 
@@ -692,13 +788,13 @@ export default function App() {
       }
     }
 
-    // Preserva conteúdo já existente em memória/bm_numeracoes para nunca perder texto durante sync com GAS legado
+    // Preserva conteúdo já existente em memória apenas quando compatível com o documento (impede vazamento entre servidores)
     if (Array.isArray(prevLista) && prevLista.length > 0) {
       prevLista.forEach(prevItem => {
         if (!prevItem.conteudo || !prevItem.conteudo.trim()) return;
         const pKey = getDocSnapshotKey(prevItem);
         const existingSnap = snaps[pKey];
-        if (!existingSnap || !existingSnap.conteudo) {
+        if (!existingSnap || (!existingSnap.conteudo && isSnapshotCompatibleWithDoc(prevItem, existingSnap))) {
           snaps[pKey] = { ...(existingSnap || {}), ...prevItem };
         }
       });
@@ -706,7 +802,7 @@ export default function App() {
 
     const hydrated = lista.map(item => {
       const snap = findDocSnapshot(item, snaps);
-      if (!snap) return item;
+      if (!snap || !isSnapshotCompatibleWithDoc(item, snap)) return item;
       const snapEdicoes = Number(snap.totalEdicoes || 0);
       const itemEdicoes = Number(item.totalEdicoes || 0);
       const preferSnap = snapEdicoes > itemEdicoes;
@@ -810,6 +906,7 @@ export default function App() {
     Record<string, { status: ItemSyncStatus; message?: string }>
   >({});
   const [syncNuvemProgress, setSyncNuvemProgress] = useState<{ current: number; total: number } | null>(null);
+  const [syncNuvemIntegrityAudit, setSyncNuvemIntegrityAudit] = useState<CloudIntegrityDiagnostic | null>(null);
 
   const [configNumeracao, setConfigNumeracao] = useState<ConfigNumeracaoMunicipal>(() => {
     try {
@@ -1292,8 +1389,11 @@ export default function App() {
     const metadadosImportJson = buildDocumentMetadadosJson(metaImportBase);
 
     if (!usarNumeroOriginal && useRealApi) {
+      const importClientReqId = generateClientRequestId(currentUser?.matricula);
       const gasRes = await postGasWithRetry({
         action: 'GERAR_NUMERO',
+        clientRequestId: importClientReqId,
+        conteudoHash: conteudoImportado ? computeFastTextHash(conteudoImportado) : '',
         tipoDocumento: tipoDoc,
         assunto: assuntoFinal,
         destinatario: destinatarioFinal,
@@ -1308,7 +1408,7 @@ export default function App() {
         metadadosJson: metadadosImportJson,
         usuarioLogado: servidorIdentificado,
         token: currentUser?.token || '',
-      });
+      }, { timeoutMs: 26000, retries: 1 });
       if (gasRes.ok && gasRes.json?.numeroGerado) {
         const json = gasRes.json;
         const novoReg: RegistroNumeracao = {
@@ -2222,7 +2322,7 @@ export default function App() {
     const metaFontCss = sectionFontToCss(redatorTipografia.fonteMetadados, isWord ? 'word' : 'screen');
     const metaAlign = redatorTipografia.alinhamentoMetadados || 'left';
     if (efetivos.length === 1) {
-      const linha = formatDestinatarioComPreposicao(efetivos[0]);
+      const linha = escapeHtmlVocativo(formatDestinatarioComPreposicao(efetivos[0]));
       if (isWord) {
         return `<div style="margin-top: 14pt; margin-bottom: 14pt; font-family: ${metaFontCss}; font-size: ${fontSizeCss}; text-align: ${metaAlign}; text-indent: 0;">
           <strong>${linha}</strong>${showPrefDest ? `<br><span style="font-size: ${subFontSizeCss}; color: #64748b;">Prefeitura Municipal de Rio Claro – RJ</span>` : ''}
@@ -2236,7 +2336,7 @@ export default function App() {
 
     const itensHtml = efetivos
       .map(d => {
-        const linha = formatDestinatarioComPreposicao(d);
+        const linha = escapeHtmlVocativo(formatDestinatarioComPreposicao(d));
         if (isWord) {
           return `<p style="margin: 1.5pt 0; text-indent: 0; text-align: ${metaAlign}; font-family: ${metaFontCss}; font-size: ${fontSizeCss}; font-weight: bold; color: #0f172a; line-height: 1.25;">• ${linha}</p>`;
         }
@@ -2389,6 +2489,20 @@ export default function App() {
     }, 150);
   };
   const [redatorFecho, setRedatorFecho] = useState('Permanecemos à disposição para eventuais esclarecimentos adicionais.');
+  const redatorFechoInputRef = useRef<HTMLInputElement | null>(null);
+  const focusFechoEditor = () => {
+    setRedatorOpenBlocks(prev => ({ ...prev, assinatura: true }));
+    setRedatorActiveBlock('assinatura');
+    window.setTimeout(() => {
+      const el = redatorFechoInputRef.current;
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      window.setTimeout(() => {
+        el.focus();
+        el.select();
+      }, 140);
+    }, 60);
+  };
   const [redatorSignatario, setRedatorSignatario] = useState(() => currentUser?.nome || 'Servidor Municipal');
   const [redatorCargo, setRedatorCargo] = useState(() => getCargoAssinaturaPreferencial(currentUser));
   const [redatorSecretaria, setRedatorSecretaria] = useState(() =>
@@ -2482,6 +2596,11 @@ export default function App() {
   const [isRedatorSnapshotsOpen, setIsRedatorSnapshotsOpen] = useState<boolean>(false);
   const [isRedatorMoreExportOpen, setIsRedatorMoreExportOpen] = useState<boolean>(false);
   const [redatorSnapshots, setRedatorSnapshots] = useState<RedatorSnapshotItem[]>([]);
+  const [provisionalVersions, setProvisionalVersions] = useState<ProvisionalVersionItem[]>([]);
+  const [nextProvisionalCountdownSec, setNextProvisionalCountdownSec] = useState<number>(60);
+  const [lastProvisionalSavedAt, setLastProvisionalSavedAt] = useState<string>('');
+  const [pendingProvisionalRecovery, setPendingProvisionalRecovery] = useState<ProvisionalVersionItem | null>(null);
+  const isEmittingNumberRef = useRef<boolean>(false);
 
   const handleSaveRedatorSnapshot = (customLabel?: string) => {
     const now = new Date();
@@ -2639,6 +2758,7 @@ export default function App() {
           alinhamentoMetadados: normalizeSectionAlignment(parsed.alinhamentoMetadados, 'left', true),
           alinhamentoVocativo: normalizeSectionAlignment(parsed.alinhamentoVocativo, 'left', false) as 'left' | 'center' | 'right',
           alinhamentoFecho: normalizeSectionAlignment(parsed.alinhamentoFecho, 'left', true),
+          recuoFechoCm: normalizeFechoRecuoCm(parsed.recuoFechoCm),
         };
       }
     } catch {}
@@ -2731,6 +2851,24 @@ export default function App() {
   });
   const [redatorHistoricoUndo, setRedatorHistoricoUndo] = useState<string[]>([]);
   const [redatorHistoricoRedo, setRedatorHistoricoRedo] = useState<string[]>([]);
+  // Pilhas de alta capacidade (até 1.000 ações / 25 MB) gerenciadas por ref para evitar perda de passos em cliques rápidos ou Ctrl+Z/Ctrl+Y
+  const MAX_UNDO_HISTORY_STATES = 1000;
+  const MAX_UNDO_HISTORY_BYTES = 25 * 1024 * 1024;
+  const redatorTextoRef = useRef<string>(redatorTexto);
+  redatorTextoRef.current = redatorTexto;
+  const undoStackRef = useRef<string[]>([]);
+  const redoStackRef = useRef<string[]>([]);
+  const lastTypingPushAtRef = useRef<number>(0);
+  const lastUndoActionWasTypingRef = useRef<boolean>(false);
+
+  const resetRedatorUndoRedoHistory = () => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    lastTypingPushAtRef.current = 0;
+    lastUndoActionWasTypingRef.current = false;
+    setRedatorHistoricoUndo([]);
+    setRedatorHistoricoRedo([]);
+  };
 
   // Estados de Margens Oficiais da Página A4 (em cm)
   const [redatorMargemEsquerda, setRedatorMargemEsquerda] = useState<number>(() => {
@@ -2968,6 +3106,34 @@ export default function App() {
   const [isProcessosDossieOpen, setIsProcessosDossieOpen] = useState<boolean>(false);
   const [selectedDossieId, setSelectedDossieId] = useState<string | null>(null);
   const [isSyncingDossiesCloud, setIsSyncingDossiesCloud] = useState<boolean>(false);
+  const [dossieCloudSyncError, setDossieCloudSyncError] = useState<string | null>(null);
+  const dossiesProcessosRef = useRef<DossieProcesso[]>(dossiesProcessos);
+  dossiesProcessosRef.current = dossiesProcessos;
+  const dossieSyncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDeletedDossieIdsRef = useRef<string[]>([]);
+  const [driveDossiesConfigurado, setDriveDossiesConfigurado] = useState<boolean>(false);
+
+  // Histórico Visual de Versões (Historico_Versoes) + Aviso de Edição Simultânea
+  const [isHistoricoVersoesOpen, setIsHistoricoVersoesOpen] = useState<boolean>(false);
+  const [historicoVersoesLista, setHistoricoVersoesLista] = useState<DocumentoVersaoHistorico[]>([]);
+  const [isLoadingHistoricoVersoes, setIsLoadingHistoricoVersoes] = useState<boolean>(false);
+  const [historicoVersoesError, setHistoricoVersoesError] = useState<string | null>(null);
+  const [docSimultaneousEditLock, setDocSimultaneousEditLock] = useState<{
+    nome: string;
+    matricula: string;
+    secretaria?: string;
+    departamento?: string;
+    iniciadoEm?: string;
+    atualizadoEm?: string;
+  } | null>(null);
+
+  // Sessões Seguras para Computadores Compartilhados (Bloqueio por Inatividade + Relógio)
+  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState<number>(() => getSavedSessionTimeoutMinutes());
+  const [sessionRemainingSeconds, setSessionRemainingSeconds] = useState<number>(() => getSavedSessionTimeoutMinutes() * 60);
+  const [isSessionLocked, setIsSessionLocked] = useState<boolean>(false);
+  const [isUnlockingSession, setIsUnlockingSession] = useState<boolean>(false);
+  const [sessionUnlockError, setSessionUnlockError] = useState<string>('');
+
   const [activeDossieDraftContext, setActiveDossieDraftContext] = useState<{
     dossieId: string;
     etapaId?: string;
@@ -2975,32 +3141,102 @@ export default function App() {
     numeroProcesso: string;
   } | null>(null);
 
-  const persistirDossiesProcessos = (novaLista: DossieProcesso[]) => {
-    setDossiesProcessos(novaLista);
+  const flushDossiesToCloud = async (listaAtual: DossieProcesso[], showSuccessToast = false) => {
+    if (!useRealApi || !currentUser?.token) {
+      setDossieCloudSyncError(null);
+      return;
+    }
+    setIsSyncingDossiesCloud(true);
+    const deletedIdsSnapshot = [...pendingDeletedDossieIdsRef.current];
     try {
-      localStorage.setItem('bm_dossies_processos_v1', JSON.stringify(novaLista));
-    } catch {}
-    if (useRealApi && currentUser?.token) {
-      setIsSyncingDossiesCloud(true);
-      syncConfigSistemaCloud('DOSSIES_PROCESSOS', novaLista).finally(() => {
-        setIsSyncingDossiesCloud(false);
-      });
+      const result = await syncConfigSistemaCloud(
+        'DOSSIES_PROCESSOS',
+        listaAtual,
+        deletedIdsSnapshot.length > 0 ? { deletedIds: deletedIdsSnapshot } : undefined
+      );
+      if (result.ok) {
+        if (deletedIdsSnapshot.length > 0) {
+          pendingDeletedDossieIdsRef.current = pendingDeletedDossieIdsRef.current.filter(
+            id => !deletedIdsSnapshot.includes(id)
+          );
+        }
+        setDossieCloudSyncError(null);
+        if (showSuccessToast) {
+          showToast('Dossiês e dados de Sindicância/PAD sincronizados na nuvem com sucesso!');
+        }
+      } else {
+        const msg =
+          result.error ||
+          'Não foi possível gravar na planilha Google. Verifique sua sessão ou republique o Apps Script v5.2.';
+        setDossieCloudSyncError(msg);
+        if (showSuccessToast) {
+          showToast(msg, 'Erro ao Sincronizar Dossiê', true);
+        }
+      }
+    } finally {
+      setIsSyncingDossiesCloud(false);
     }
   };
 
+  const persistirDossiesProcessos = (
+    novaLista: DossieProcesso[],
+    opts: { immediate?: boolean; showSuccessToast?: boolean } = {}
+  ) => {
+    dossiesProcessosRef.current = novaLista;
+    try {
+      localStorage.setItem('bm_dossies_processos_v1', JSON.stringify(novaLista));
+    } catch {}
+    if (!useRealApi || !currentUser?.token) return;
+
+    if (dossieSyncDebounceRef.current) {
+      clearTimeout(dossieSyncDebounceRef.current);
+      dossieSyncDebounceRef.current = null;
+    }
+
+    if (opts.immediate) {
+      void flushDossiesToCloud(novaLista, Boolean(opts.showSuccessToast));
+    } else {
+      dossieSyncDebounceRef.current = setTimeout(() => {
+        dossieSyncDebounceRef.current = null;
+        void flushDossiesToCloud(dossiesProcessosRef.current, false);
+      }, 750);
+    }
+  };
+
+  const handleForceSyncDossiesCloud = () => {
+    if (dossieSyncDebounceRef.current) {
+      clearTimeout(dossieSyncDebounceRef.current);
+      dossieSyncDebounceRef.current = null;
+    }
+    void flushDossiesToCloud(dossiesProcessosRef.current, true);
+  };
+
   const handleSaveDossie = (dossie: DossieProcesso) => {
-    const exists = dossiesProcessos.some(d => d.id === dossie.id);
-    const next = exists
-      ? dossiesProcessos.map(d => (d.id === dossie.id ? dossie : d))
-      : [dossie, ...dossiesProcessos];
-    persistirDossiesProcessos(next);
+    const isNew = !dossiesProcessosRef.current.some(d => d.id === dossie.id);
+    pendingDeletedDossieIdsRef.current = pendingDeletedDossieIdsRef.current.filter(id => id !== dossie.id);
+    setDossiesProcessos(prev => {
+      const exists = prev.some(d => d.id === dossie.id);
+      const next = exists
+        ? prev.map(d => (d.id === dossie.id ? dossie : d))
+        : [dossie, ...prev];
+      persistirDossiesProcessos(next, { immediate: isNew });
+      return next;
+    });
   };
 
   const handleDeleteDossie = (id: string) => {
-    const next = dossiesProcessos.filter(d => d.id !== id);
-    persistirDossiesProcessos(next);
+    if (!pendingDeletedDossieIdsRef.current.includes(id)) {
+      pendingDeletedDossieIdsRef.current = [...pendingDeletedDossieIdsRef.current, id];
+    }
+    let nextSelected: string | null = null;
+    setDossiesProcessos(prev => {
+      const next = prev.filter(d => d.id !== id);
+      nextSelected = next[0]?.id || null;
+      persistirDossiesProcessos(next, { immediate: true });
+      return next;
+    });
     if (selectedDossieId === id) {
-      setSelectedDossieId(next[0]?.id || null);
+      setSelectedDossieId(nextSelected);
     }
     showToast('Dossiê excluído (os documentos no Livro de Numeração permanecem preservados).');
   };
@@ -3010,11 +3246,15 @@ export default function App() {
       ...payload.dossie,
       atualizadoEm: new Date().toISOString(),
     };
-    const exists = dossiesProcessos.some(d => d.id === dossieImportado.id);
-    const nextDossies = exists
-      ? dossiesProcessos.map(d => (d.id === dossieImportado.id ? dossieImportado : d))
-      : [dossieImportado, ...dossiesProcessos];
-    persistirDossiesProcessos(nextDossies);
+    pendingDeletedDossieIdsRef.current = pendingDeletedDossieIdsRef.current.filter(id => id !== dossieImportado.id);
+    setDossiesProcessos(prev => {
+      const exists = prev.some(d => d.id === dossieImportado.id);
+      const nextDossies = exists
+        ? prev.map(d => (d.id === dossieImportado.id ? dossieImportado : d))
+        : [dossieImportado, ...prev];
+      persistirDossiesProcessos(nextDossies, { immediate: true });
+      return nextDossies;
+    });
 
     if (Array.isArray(payload.documentos) && payload.documentos.length > 0) {
       setNumeracoes(prev => {
@@ -3044,12 +3284,7 @@ export default function App() {
         };
       });
       if (changed) {
-        try {
-          localStorage.setItem('bm_dossies_processos_v1', JSON.stringify(next));
-        } catch {}
-        if (useRealApi && currentUser?.token) {
-          syncConfigSistemaCloud('DOSSIES_PROCESSOS', next);
-        }
+        persistirDossiesProcessos(next, { immediate: true });
       }
       return next;
     });
@@ -3605,6 +3840,7 @@ export default function App() {
         alinhamentoMetadados: normalizeSectionAlignment(t.alinhamentoMetadados, 'left', true),
         alinhamentoVocativo: normalizeSectionAlignment(t.alinhamentoVocativo, 'left', false) as 'left' | 'center' | 'right',
         alinhamentoFecho: normalizeSectionAlignment(t.alinhamentoFecho, 'left', true),
+        recuoFechoCm: normalizeFechoRecuoCm(t.recuoFechoCm),
       });
     }
     if (fv.personalizacao && typeof fv.personalizacao === 'object') {
@@ -4934,10 +5170,43 @@ export default function App() {
     [currentUser?.matricula]
   );
 
+  // Escopo atual das cópias provisórias (60s) para isolar por documento e limpar automaticamente ao salvar/finalizar
+  const activeProvisionalScopeKey = useMemo(
+    () =>
+      buildProvisionalDocScopeKey({
+        editingDoc: editingSavedDoc,
+        redatorNumero,
+        tipoDocumento: redatorTipo,
+        siglaSecretaria: getSecretariaSigla(redatorSecretaria, secretarias),
+      }),
+    [
+      editingSavedDoc?.minutaId,
+      editingSavedDoc?.numero,
+      editingSavedDoc?.tipoDocumento,
+      editingSavedDoc?.secretaria,
+      redatorNumero,
+      redatorTipo,
+      redatorSecretaria,
+      secretarias,
+    ]
+  );
+
+  const purgeActiveProvisionalCopies = (extraScopes: string[] = []) => {
+    const scopes = Array.from(new Set([activeProvisionalScopeKey, ...extraScopes].filter(Boolean)));
+    scopes.forEach(scope => {
+      purgeProvisionalVersions(currentUser?.matricula, scope);
+    });
+    setProvisionalVersions(loadProvisionalVersions(currentUser?.matricula, activeProvisionalScopeKey));
+    setPendingProvisionalRecovery(null);
+    setLastProvisionalSavedAt('');
+    setNextProvisionalCountdownSec(60);
+  };
+
   const limparRascunhoRedator = () => {
     try {
       localStorage.removeItem(redatorDraftStorageKey);
     } catch {}
+    purgeActiveProvisionalCopies(['NOVO']);
     setRedatorDraftSavedAt('');
     setPendingRedatorDraft(null);
   };
@@ -5199,10 +5468,118 @@ export default function App() {
     redatorDraftStorageKey
   ]);
 
+  // =========================================================================
+  // VERSÕES PROVISÓRIAS AUTOMÁTICAS A CADA 60 SEGUNDOS (CONTRA QUEDA DE ENERGIA)
+  // =========================================================================
+  const saveProvisionalSnapshotNow = (forceEvenIfUnchanged = false, customLabel?: string) => {
+    if (!isRedatorModalOpen || !currentUser) return false;
+    if (!redatorTexto.trim() && !redatorAssunto.trim() && !redatorDestinatario.trim()) return false;
+    const res = saveProvisionalVersion(currentUser.matricula, {
+      docScopeKey: activeProvisionalScopeKey,
+      ownerMatricula: currentUser.matricula,
+      tipoDocumento: redatorTipo,
+      assunto: redatorAssunto,
+      destinatario: redatorDestinatario,
+      destinatariosExtras: redatorDestinatariosExtras,
+      referenciaDoc: redatorReferenciaDoc,
+      processoSei: redatorProcessoSei,
+      texto: redatorTexto,
+      vocativo: redatorVocativo,
+      fecho: redatorFecho,
+      customLabel,
+      forceEvenIfUnchanged,
+    });
+    setProvisionalVersions(res.allForScope);
+    if (res.saved && res.item) {
+      setLastProvisionalSavedAt(res.item.savedAt);
+      if (customLabel) {
+        showToast(`Cópia provisória salva às ${res.item.savedAt}.`);
+      }
+      return true;
+    }
+    return false;
+  };
+
+  const saveProvisionalSnapshotRef = useRef(saveProvisionalSnapshotNow);
+  saveProvisionalSnapshotRef.current = saveProvisionalSnapshotNow;
+
+  const handleRestoreProvisionalVersion = (v: ProvisionalVersionItem) => {
+    salvarHistorico(v.texto, { forceCheckpoint: true });
+    if (v.assunto !== undefined) setRedatorAssunto(v.assunto);
+    if (v.destinatario) {
+      if (Array.isArray(v.destinatariosExtras) && v.destinatariosExtras.length > 0) {
+        setRedatorDestinatario(v.destinatario);
+        setRedatorDestinatariosExtras(v.destinatariosExtras);
+        setIsMultiDestinatarioOpen(true);
+      } else {
+        applyDestinatarioString(v.destinatario);
+      }
+    }
+    if (v.referenciaDoc !== undefined) setRedatorReferenciaDoc(v.referenciaDoc);
+    if (v.processoSei !== undefined) setRedatorProcessoSei(v.processoSei);
+    setRedatorVocativo(v.vocativo);
+    setRedatorFecho(v.fecho);
+    setPendingProvisionalRecovery(null);
+    showToast(`Cópia provisória (${v.savedAt}) restaurada no editor.`);
+  };
+
+  const handleDeleteProvisionalVersion = (id: string) => {
+    deleteSingleProvisionalVersion(currentUser?.matricula, id);
+    const updated = loadProvisionalVersions(currentUser?.matricula, activeProvisionalScopeKey);
+    setProvisionalVersions(updated);
+    if (pendingProvisionalRecovery?.id === id) {
+      setPendingProvisionalRecovery(null);
+    }
+  };
+
+  // Carrega cópias provisórias existentes ao abrir o Redator ou alternar documento (inclusive durante edição de doc salvo)
+  useEffect(() => {
+    if (!isRedatorModalOpen || !currentUser?.matricula) {
+      setPendingProvisionalRecovery(null);
+      return;
+    }
+    const existing = loadProvisionalVersions(currentUser.matricula, activeProvisionalScopeKey);
+    setProvisionalVersions(existing);
+    setNextProvisionalCountdownSec(60);
+    if (existing.length > 0) {
+      setLastProvisionalSavedAt(existing[0].savedAt);
+      const latest = existing[0];
+      const differsFromCurrent =
+        latest.texto.trim() !== redatorTextoRef.current.trim() &&
+        latest.texto.trim().length > 0;
+      // Exibe oferta de recuperação se houver cópia provisória mais recente de uma sessão interrompida (ex.: queda de energia editando doc salvo)
+      if (differsFromCurrent && (Boolean(editingSavedDoc) || Boolean(redatorNumero))) {
+        setPendingProvisionalRecovery(latest);
+      } else {
+        setPendingProvisionalRecovery(null);
+      }
+    } else {
+      setLastProvisionalSavedAt('');
+      setPendingProvisionalRecovery(null);
+    }
+  }, [isRedatorModalOpen, currentUser?.matricula, activeProvisionalScopeKey]);
+
+  // Temporizador contínuo de 60 segundos para gravação automática de versões provisórias
+  useEffect(() => {
+    if (!isRedatorModalOpen || !currentUser?.matricula) return;
+    let remaining = 60;
+    setNextProvisionalCountdownSec(remaining);
+    const interval = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        saveProvisionalSnapshotRef.current(false);
+        remaining = 60;
+      }
+      setNextProvisionalCountdownSec(remaining);
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [isRedatorModalOpen, currentUser?.matricula, activeProvisionalScopeKey]);
+
   useEffect(() => {
     if (!isRedatorModalOpen || !currentUser) return;
     const handleBeforeUnload = () => {
       persistRedatorDraftNow();
+      saveProvisionalSnapshotRef.current(false);
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('pagehide', handleBeforeUnload);
@@ -5721,10 +6098,15 @@ export default function App() {
 
     setIsSavingDocEdit(true);
     let sincronizadoSheets = false;
+    let avisoConteudoNaoConfirmado = false;
 
     if (useRealApi) {
+      const editClientReqId = generateClientRequestId(currentUser?.matricula);
       const gasRes = await postGasWithRetry({
         action: 'EDITAR_DOCUMENTO',
+        clientRequestId: editClientReqId,
+        expectedTotalEdicoes: Number(editingSavedDoc.totalEdicoes || 0),
+        conteudoHash: computeFastTextHash(redatorTexto),
         numero: editingSavedDoc.numero,
         tipoDocumento: editingSavedDoc.tipoDocumento,
         secretaria: editingSavedDoc.secretaria || redatorSecretaria,
@@ -5740,11 +6122,19 @@ export default function App() {
         usuarioNome: currentUser.nome,
         matricula: currentUser.matricula,
         token: currentUser.token || '',
-      });
+      }, { timeoutMs: 26000, retries: 1 });
       if (gasRes.ok) {
         sincronizadoSheets = true;
-      } else if (gasRes.error && /acesso negado|anulados/i.test(gasRes.error)) {
-        showToast(gasRes.error, 'Edição Bloqueada', true);
+        const gasVerFloat = gasBackendVersion ? parseFloat(gasBackendVersion) : 5.0;
+        if (redatorTexto.trim().length > 0 && (gasRes.json?.conteudoGravado === false || (Number.isFinite(gasVerFloat) && gasVerFloat < 4.6))) {
+          avisoConteudoNaoConfirmado = true;
+        }
+      } else if (gasRes.json?.conflitoVersao || (gasRes.error && /conflito de edição|sessão inválida|acesso negado|anulados/i.test(gasRes.error))) {
+        showToast(
+          gasRes.error || 'Conflito de versão detectado: atualize o livro antes de salvar para não sobrescrever alterações.',
+          gasRes.json?.conflitoVersao ? 'Conflito de Versão' : 'Edição Bloqueada',
+          true
+        );
         setIsSavingDocEdit(false);
         return;
       } else {
@@ -5796,6 +6186,9 @@ export default function App() {
     saveDocSnapshot(updatedDoc);
     setEditingSavedDoc(updatedDoc);
 
+    // Apaga automaticamente todas as cópias provisórias deste documento após o salvamento definitivo
+    purgeActiveProvisionalCopies();
+
     const logDetalhes = `Editou ${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} (Edição #${novoTotalEdicoes}) | Motivo: ${motivoLimpo} | Alterações: ${resumoAlteracoes}`;
     const novoLog: RegistroLog = {
       dataHora: nowIso,
@@ -5809,12 +6202,20 @@ export default function App() {
     setIsEditAuditConfirmOpen(false);
     setEditDocMotivo('');
     setIsSavingDocEdit(false);
-    showToast(
-      sincronizadoSheets
-        ? `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado no Google Sheets e registrado na Auditoria (Edição #${novoTotalEdicoes})!`
-        : `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado no modo local (Edição #${novoTotalEdicoes})!`,
-      'Edição Auditada'
-    );
+    if (avisoConteudoNaoConfirmado) {
+      showToast(
+        `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado, porém o Apps Script da planilha precisa ser atualizado para a v5.0 para garantir a gravação do texto integral. Cópia mantida no navegador.`,
+        'Atenção — Atualize o GAS v5.0',
+        true
+      );
+    } else {
+      showToast(
+        sincronizadoSheets
+          ? `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado no Google Sheets e registrado na Auditoria (Edição #${novoTotalEdicoes})! Cópias provisórias limpas.`
+          : `${updatedDoc.tipoDocumento} nº ${updatedDoc.numero} atualizado no modo local (Edição #${novoTotalEdicoes})! Cópias provisórias limpas.`,
+        'Edição Auditada'
+      );
+    }
   };
 
   // Abrir minuta revisável gerada pelo módulo "Ler, Entender & Responder com IA (Escudo LGPD)" direto no Redator Oficial
@@ -6266,20 +6667,34 @@ export default function App() {
 
   const syncConfigSistemaCloud = async (
     chave: 'QUADRO_FUNCOES_OFICIAIS' | 'QUADRO_CARGOS_EFETIVOS' | 'COMISSOES_SALVAS' | 'DOSSIES_PROCESSOS',
-    valor: unknown
-  ) => {
-    if (!useRealApi || !currentUser?.token) return;
+    valor: unknown,
+    extraPayload?: Record<string, unknown>
+  ): Promise<{ ok: boolean; error?: string; json?: any }> => {
+    if (!useRealApi || !currentUser?.token) {
+      return { ok: false, error: 'Modo offline ou sessão sem token ativo.' };
+    }
     try {
-      await postGasWithRetry(
+      const res = await postGasWithRetry(
         {
           action: 'SALVAR_CONFIG_SISTEMA',
           chave,
           valor,
           token: currentUser.token,
+          ...(extraPayload || {}),
         },
-        { timeoutMs: 12000, retries: 0 }
+        { timeoutMs: 18000, retries: 1 }
       );
-    } catch {}
+      if (res.ok && res.json?.success) {
+        return { ok: true, json: res.json };
+      }
+      const errMsg = res.error || String(res.json?.error || 'Falha ao gravar configuração na nuvem.');
+      return { ok: false, error: errMsg, json: res.json };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: String(err?.message || 'Erro de comunicação com o servidor Google.'),
+      };
+    }
   };
 
   // Atalho global Ctrl+K / Cmd+K para Busca Global Instantânea e fechamento de Modais secundários com ESC
@@ -6417,7 +6832,27 @@ export default function App() {
           ),
           delegacoesAutoridades: parseDelegacoesAutoridades(result.usuario.delegacoesAutoridades)
         };
+        // Isolamento rigoroso em computadores compartilhados: limpa memória/estado de sessão anterior antes de carregar dados do novo servidor
+        const prevLoggedMat = String(currentUser?.matricula || '').trim().toLowerCase();
+        if (prevLoggedMat && prevLoggedMat !== String(authUser.matricula || '').trim().toLowerCase()) {
+          try { localStorage.removeItem('bm_numeracoes'); } catch {}
+          setNumeracoes([]);
+          setCloudNumeracaoSnapshot(null);
+          setCloudMinutasSnapshot([]);
+          setEditingSavedDoc(null);
+          setRedatorTexto('');
+          setRedatorAssunto('');
+          setRedatorNumero('');
+          setRedatorSnapshots([]);
+          setPendingRedatorDraft(null);
+          setPendingProvisionalRecovery(null);
+          resetRedatorUndoRedoHistory();
+        }
         setCurrentUser(authUser);
+        touchSessionActivityTimestamp();
+        setIsSessionLocked(false);
+        setSessionUnlockError('');
+        setSessionRemainingSeconds(sessionTimeoutMinutes * 60);
         localStorage.setItem('sgep_user_session', JSON.stringify(stripSensitiveSessionFields(authUser)));
         try { localStorage.removeItem(getUiNavStorageKey(authUser.matricula)); } catch {}
         const shouldSkipHub = localStorage.getItem(`bm_skip_home_hub_${authUser.matricula}`) === '1';
@@ -6469,6 +6904,10 @@ export default function App() {
               : [primarySec]
           });
           setCurrentUser(normalizedUser);
+          touchSessionActivityTimestamp();
+          setIsSessionLocked(false);
+          setSessionUnlockError('');
+          setSessionRemainingSeconds(sessionTimeoutMinutes * 60);
           localStorage.setItem('sgep_user_session', JSON.stringify(normalizedUser));
           const shouldSkipHub = localStorage.getItem(`bm_skip_home_hub_${normalizedUser.matricula}`) === '1';
           setSkipHomeHub(shouldSkipHub);
@@ -6512,6 +6951,20 @@ export default function App() {
     }
     localStorage.removeItem('sgep_user_session');
     localStorage.removeItem('bm_active_secretaria');
+    // Isolamento em PCs compartilhados: impede que documentos/texto em memória do servidor anterior se misturem com o próximo login
+    try { localStorage.removeItem('bm_numeracoes'); } catch {}
+    setNumeracoes([]);
+    setCloudNumeracaoSnapshot(null);
+    setCloudMinutasSnapshot([]);
+    setEditingSavedDoc(null);
+    setRedatorTexto('');
+    setRedatorAssunto('');
+    setRedatorNumero('');
+    setRedatorSnapshots([]);
+    setProvisionalVersions([]);
+    setPendingRedatorDraft(null);
+    setPendingProvisionalRecovery(null);
+    resetRedatorUndoRedoHistory();
     setCurrentUser(null);
     setActiveSecretaria('Secretaria Municipal de Administração (SMA)');
     setFiltroLivroDepartamento('TODOS');
@@ -6519,19 +6972,439 @@ export default function App() {
     setFiltroLivroTermo('');
     setSelectedComboDocNum('');
     setInspectedDocFromCombo(null);
-    setRedatorNumero('');
     setActiveSheetTab('numeracao');
     setIsSheetsDrawerOpen(false);
     setIsAdminModalOpen(false);
     setIsRedatorModalOpen(false);
     setIsImportCatalogModalOpen(false);
     setShowDevHub(false);
+    setIsSessionLocked(false);
+    setSessionUnlockError('');
+    setDocSimultaneousEditLock(null);
+    setIsHistoricoVersoesOpen(false);
     setActiveTab('app');
     setActiveAppView('inicio');
     setLoginMatricula('');
     setLoginSenha('');
-    showToast('Sessão encerrada com segurança.', 'Até logo');
+    showToast('Sessão encerrada com segurança e memória isolada.', 'Até logo');
   };
+
+  // =========================================================================
+  // GOOGLE DRIVE DOSSIÊ DO SERVIDOR (PADRÃO SGEP) — CONFIGURAÇÃO E ARQUIVAMENTO .ZIP
+  // =========================================================================
+  const handleSaveDriveDossiersFolderId = async (
+    folderId: string
+  ): Promise<{ success: boolean; folderName?: string; error?: string }> => {
+    if (!useRealApi || !currentUser?.token) {
+      return { success: false, error: 'Conecte o sistema à planilha Google com login de Administrador.' };
+    }
+    const res = await postGasWithRetry(
+      {
+        action: 'SALVAR_CONFIG_DRIVE_DOSSIES',
+        token: currentUser.token,
+        folderId: folderId.trim(),
+      },
+      { timeoutMs: 15000, retries: 0 }
+    );
+    if (res.ok && res.json?.success) {
+      setDriveDossiesConfigurado(true);
+      return { success: true, folderName: res.json.folderName };
+    }
+    return {
+      success: false,
+      error: res.error || String(res.json?.error || 'Não foi possível configurar a pasta no Google Drive.'),
+    };
+  };
+
+  const handleArchivePdfToDriveDossier = async (params: {
+    doc: DocumentoIntegracaoRecebido;
+    serverName: string;
+    serverMatricula: string;
+    pdfBase64: string;
+    fileName: string;
+  }): Promise<{
+    success: boolean;
+    fileId?: string;
+    fileUrl?: string;
+    folderId?: string;
+    folderUrl?: string;
+    zipFileName?: string;
+    savingsPercent?: number;
+    error?: string;
+  }> => {
+    if (!useRealApi || !currentUser?.token) {
+      return { success: false, error: 'Requer conexão ativa com a nuvem Google Apps Script (v5.2).' };
+    }
+    const res = await postGasWithRetry(
+      {
+        action: 'ARQUIVAR_PDF_DOSSIE_DRIVE',
+        token: currentUser.token,
+        protocolo: params.doc.protocolo,
+        sistemaOrigem: params.doc.sistemaOrigem,
+        serverName: params.serverName,
+        serverMatricula: params.serverMatricula,
+        pdfBase64: params.pdfBase64,
+        fileName: params.fileName,
+      },
+      { timeoutMs: 35000, retries: 0 }
+    );
+    if (res.ok && res.json?.success) {
+      setDriveDossiesConfigurado(true);
+      return {
+        success: true,
+        fileId: res.json.fileId,
+        fileUrl: res.json.fileUrl,
+        folderId: res.json.folderId,
+        folderUrl: res.json.folderUrl,
+        zipFileName: res.json.zipFileName,
+        savingsPercent: res.json.savingsPercent,
+      };
+    }
+    return {
+      success: false,
+      error: res.error || String(res.json?.error || 'Falha ao compactar e arquivar o PDF no Google Drive.'),
+    };
+  };
+
+  // =========================================================================
+  // HISTÓRICO VISUAL DE VERSÕES (Historico_Versoes) + RESTAURAÇÃO EM 1 CLIQUE
+  // =========================================================================
+  const handleAbrirHistoricoVersoes = async () => {
+    if (!editingSavedDoc || !redatorNumero) {
+      showToast('Abra um documento salvo para consultar o Histórico de Versões.', 'Aviso', true);
+      return;
+    }
+    setIsHistoricoVersoesOpen(true);
+    setIsLoadingHistoricoVersoes(true);
+    setHistoricoVersoesError(null);
+
+    const versoesLocais: DocumentoVersaoHistorico[] = [];
+    const snapLocal = findDocSnapshot(editingSavedDoc, loadDocSnapshotsMap());
+    if (snapLocal && snapLocal.conteudo) {
+      versoesLocais.push({
+        id: 'LOCAL_SNAP_' + (editingSavedDoc.numero || '0'),
+        dataSnapshot: snapLocal.ultimaEdicaoEm || editingSavedDoc.dataHora || new Date().toISOString(),
+        tipoDocumento: editingSavedDoc.tipoDocumento,
+        numero: editingSavedDoc.numero,
+        secretaria: editingSavedDoc.secretaria || '',
+        departamento: editingSavedDoc.departamento,
+        revisaoAnterior: Math.max(0, Number(snapLocal.totalEdicoes || 0)),
+        autorOriginal: editingSavedDoc.elaboradoPor || editingSavedDoc.servidor || editingSavedDoc.usuario || '',
+        editadoPor: snapLocal.ultimaEdicaoPor || editingSavedDoc.servidor || editingSavedDoc.usuario || '',
+        motivoEdicao: 'Cópia local armazenada no navegador',
+        assuntoAnterior: editingSavedDoc.assunto || '',
+        destinatarioAnterior: editingSavedDoc.destinatario || '',
+        processoSeiAnterior: snapLocal.processoSei || editingSavedDoc.processoSei || '',
+        conteudoAnterior: snapLocal.conteudo,
+        origem: 'LOCAL',
+      });
+    }
+
+    if (!useRealApi || !currentUser?.token) {
+      setHistoricoVersoesLista(versoesLocais);
+      setIsLoadingHistoricoVersoes(false);
+      return;
+    }
+
+    try {
+      const res = await postGasWithRetry(
+        {
+          action: 'BUSCAR_HISTORICO_VERSOES',
+          token: currentUser.token,
+          tipoDocumento: editingSavedDoc.tipoDocumento,
+          numero: editingSavedDoc.numero,
+          secretaria: editingSavedDoc.secretaria,
+        },
+        { timeoutMs: 18000, retries: 1 }
+      );
+      if (res.ok && res.json?.success && Array.isArray(res.json.versoes)) {
+        const nuvem: DocumentoVersaoHistorico[] = (res.json.versoes as DocumentoVersaoHistorico[]).map(v => ({
+          ...v,
+          origem: 'NUVEM',
+        }));
+        setHistoricoVersoesLista(nuvem.length > 0 ? nuvem : versoesLocais);
+      } else {
+        setHistoricoVersoesLista(versoesLocais);
+        setHistoricoVersoesError(
+          res.error || 'Não foi possível ler a aba Historico_Versoes (verifique se o Apps Script v5.2 foi publicado).'
+        );
+      }
+    } catch (err: any) {
+      setHistoricoVersoesLista(versoesLocais);
+      setHistoricoVersoesError(String(err?.message || 'Erro ao buscar Histórico de Versões na nuvem.'));
+    } finally {
+      setIsLoadingHistoricoVersoes(false);
+    }
+  };
+
+  const handleRestaurarVersaoHistorico = (versao: DocumentoVersaoHistorico) => {
+    salvarHistorico(versao.conteudoAnterior || '', { forceCheckpoint: true });
+    if (versao.assuntoAnterior) setRedatorAssunto(versao.assuntoAnterior);
+    if (versao.destinatarioAnterior && versao.destinatarioAnterior !== 'Não informado') {
+      applyDestinatarioString(versao.destinatarioAnterior);
+    }
+    if (versao.processoSeiAnterior !== undefined) {
+      setRedatorProcessoSei(versao.processoSeiAnterior);
+    }
+    if (versao.metadadosAnterior) {
+      try {
+        const meta = JSON.parse(versao.metadadosAnterior);
+        if (meta && typeof meta === 'object') {
+          if (typeof meta.referenciaDoc === 'string') setRedatorReferenciaDoc(meta.referenciaDoc);
+          if (typeof meta.vocativo === 'string') setRedatorVocativo(meta.vocativo);
+          if (typeof meta.fecho === 'string') setRedatorFecho(meta.fecho);
+          if (typeof meta.dataDocumentoExtenso === 'string' && meta.dataDocumentoExtenso.trim()) {
+            setRedatorData(meta.dataDocumentoExtenso.trim());
+          }
+          if (meta.formatoVisual) {
+            aplicarFormatoVisualDoDocumento(meta.formatoVisual);
+          }
+        }
+      } catch {}
+    }
+    const labelRev = versao.revisaoAnterior === 0 ? 'versão original' : `revisão #${versao.revisaoAnterior}`;
+    setEditDocMotivo(`Restauração da ${labelRev} (${versao.dataSnapshot || 'histórico'})`);
+    setIsHistoricoVersoesOpen(false);
+    showToast(
+      `Conteúdo restaurado da ${labelRev} no editor! Revise e clique em "Salvar Edição (Auditoria)" para efetivar na nuvem.`,
+      'Versão Restaurada'
+    );
+  };
+
+  // =========================================================================
+  // AVISO DE EDIÇÃO SIMULTÂNEA EM TEMPO REAL ("Em edição por [Servidor]")
+  // =========================================================================
+  const handleAssumirLockEdicao = async (forcarAssumir = false) => {
+    if (!useRealApi || !currentUser?.token || !editingSavedDoc || !redatorNumero) return;
+    try {
+      const res = await postGasWithRetry(
+        {
+          action: 'LOCK_EDICAO_DOCUMENTO',
+          token: currentUser.token,
+          tipoDocumento: editingSavedDoc.tipoDocumento,
+          numero: editingSavedDoc.numero,
+          secretaria: editingSavedDoc.secretaria,
+          forcarAssumir,
+        },
+        { timeoutMs: 8000, retries: 0 }
+      );
+      if (res.ok && res.json?.success) {
+        if (res.json.lockedByOther && res.json.lockInfo) {
+          setDocSimultaneousEditLock(res.json.lockInfo);
+        } else {
+          setDocSimultaneousEditLock(null);
+          if (forcarAssumir) {
+            showToast('Você assumiu o controle de edição deste documento.', 'Presença Atualizada');
+          }
+        }
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!isRedatorModalOpen || !editingSavedDoc || !redatorNumero || !useRealApi || !currentUser?.token) {
+      setDocSimultaneousEditLock(null);
+      return;
+    }
+
+    let cancelled = false;
+    const docSnapshotForLock = {
+      tipoDocumento: editingSavedDoc.tipoDocumento,
+      numero: editingSavedDoc.numero,
+      secretaria: editingSavedDoc.secretaria,
+      token: currentUser.token,
+    };
+
+    const pingLock = async () => {
+      try {
+        const res = await postGasWithRetry(
+          {
+            action: 'LOCK_EDICAO_DOCUMENTO',
+            token: docSnapshotForLock.token,
+            tipoDocumento: docSnapshotForLock.tipoDocumento,
+            numero: docSnapshotForLock.numero,
+            secretaria: docSnapshotForLock.secretaria,
+            forcarAssumir: false,
+          },
+          { timeoutMs: 8000, retries: 0 }
+        );
+        if (cancelled) return;
+        if (res.ok && res.json?.success) {
+          if (res.json.lockedByOther && res.json.lockInfo) {
+            setDocSimultaneousEditLock(res.json.lockInfo);
+          } else {
+            setDocSimultaneousEditLock(null);
+          }
+        }
+      } catch {}
+    };
+
+    void pingLock();
+    const intervalId = setInterval(() => {
+      void pingLock();
+    }, 45000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+      setDocSimultaneousEditLock(null);
+      fetch(realApiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'LIBERAR_LOCK_EDICAO',
+          token: docSnapshotForLock.token,
+          tipoDocumento: docSnapshotForLock.tipoDocumento,
+          numero: docSnapshotForLock.numero,
+          secretaria: docSnapshotForLock.secretaria,
+        }),
+      }).catch(() => {});
+    };
+  }, [
+    isRedatorModalOpen,
+    editingSavedDoc?.numero,
+    editingSavedDoc?.tipoDocumento,
+    editingSavedDoc?.secretaria,
+    redatorNumero,
+    useRealApi,
+    currentUser?.token,
+  ]);
+
+  // =========================================================================
+  // SESSÕES SEGURAS PARA COMPUTADORES COMPARTILHADOS (AUTO-LOCK + RELÓGIO)
+  // =========================================================================
+  const triggerSessionAutoLock = (reasonLabel?: string) => {
+    try {
+      saveProvisionalSnapshotRef.current(false, reasonLabel || 'Backup automático antes do bloqueio de tela');
+    } catch {}
+    setSessionUnlockError('');
+    setIsSessionLocked(true);
+  };
+
+  const handleRenewSessionClock = () => {
+    touchSessionActivityTimestamp();
+    setSessionRemainingSeconds(sessionTimeoutMinutes * 60);
+  };
+
+  const handleChangeSessionTimeoutMinutes = (mins: number) => {
+    setSessionTimeoutMinutes(mins);
+    saveSessionTimeoutMinutes(mins);
+    touchSessionActivityTimestamp();
+    setSessionRemainingSeconds(mins * 60);
+    showToast(`Bloqueio automático por inatividade ajustado para ${mins} minutos.`);
+  };
+
+  const handleUnlockSessionWithPassword = async (password: string) => {
+    if (!currentUser) return;
+    const sen = password.trim();
+    if (!sen) {
+      setSessionUnlockError('Informe sua senha para desbloquear.');
+      return;
+    }
+    setIsUnlockingSession(true);
+    setSessionUnlockError('');
+    try {
+      if (useRealApi) {
+        try {
+          const response = await fetchWithTimeout(
+            realApiUrl,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'LOGIN',
+                matricula: currentUser.matricula,
+                senha: sen,
+              }),
+            },
+            10000
+          );
+          const textResp = await response.text();
+          const result = JSON.parse(textResp);
+          if (result && result.success && result.usuario) {
+            const updatedUser: UsuarioSistema = {
+              ...currentUser,
+              token: result.usuario.token || currentUser.token,
+            };
+            setCurrentUser(updatedUser);
+            try {
+              localStorage.setItem('sgep_user_session', JSON.stringify(stripSensitiveSessionFields(updatedUser)));
+            } catch {}
+            touchSessionActivityTimestamp();
+            setSessionRemainingSeconds(sessionTimeoutMinutes * 60);
+            setIsSessionLocked(false);
+            showToast('Sessão desbloqueada com segurança.');
+            return;
+          }
+          if (result && result.error) {
+            setSessionUnlockError(String(result.error));
+            return;
+          }
+        } catch {
+          // Fallback para base local apenas se a rede falhar e houver usuário local compatível
+        }
+      }
+
+      const matFound = usuarios.find(
+        u => u.matricula.trim().toLowerCase() === currentUser.matricula.trim().toLowerCase()
+      );
+      if (matFound && matFound.senha && matFound.senha === sen) {
+        touchSessionActivityTimestamp();
+        setSessionRemainingSeconds(sessionTimeoutMinutes * 60);
+        setIsSessionLocked(false);
+        showToast('Sessão desbloqueada com segurança.');
+        return;
+      }
+
+      setSessionUnlockError('Senha incorreta ou servidor indisponível para validar sua credencial.');
+    } finally {
+      setIsUnlockingSession(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!currentUser || isSessionLocked) return;
+
+    const timeoutMs = sessionTimeoutMinutes * 60 * 1000;
+    const storedLast = readSessionActivityTimestamp();
+    if (Date.now() - storedLast >= timeoutMs) {
+      touchSessionActivityTimestamp();
+    }
+
+    let lastTouchThrottle = 0;
+    const registerActivity = () => {
+      const now = Date.now();
+      if (now - lastTouchThrottle < 1000) return;
+      lastTouchThrottle = now;
+      touchSessionActivityTimestamp();
+      setSessionRemainingSeconds(sessionTimeoutMinutes * 60);
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+    ];
+    events.forEach(ev => window.addEventListener(ev, registerActivity, { passive: true }));
+
+    const timerId = setInterval(() => {
+      const lastTs = readSessionActivityTimestamp();
+      const elapsedSec = Math.floor((Date.now() - lastTs) / 1000);
+      const remaining = Math.max(0, sessionTimeoutMinutes * 60 - elapsedSec);
+      setSessionRemainingSeconds(remaining);
+      if (remaining <= 0) {
+        triggerSessionAutoLock('Backup automático por inatividade (PC compartilhado)');
+      }
+    }, 1000);
+
+    return () => {
+      events.forEach(ev => window.removeEventListener(ev, registerActivity));
+      clearInterval(timerId);
+    };
+  }, [currentUser?.matricula, isSessionLocked, sessionTimeoutMinutes]);
 
   // Sync data com suporte ao Backend API v4.6 (Token + Pasta da Chefia + Logs + Preferências + ConfigSistema)
   const handleSyncData = async (tokenOverride?: string, silent = false, matriculaOverride?: string) => {
@@ -6731,7 +7604,7 @@ export default function App() {
                   }
                 });
                 const merged = Array.from(map.values());
-                try { localStorage.setItem('bm_usuarios', JSON.stringify(merged)); } catch {}
+                try { localStorage.setItem('bm_usuarios', JSON.stringify(stripSensitiveUserList(merged))); } catch {}
                 return merged;
               });
             }
@@ -6843,6 +7716,9 @@ export default function App() {
                 return merged;
               });
             }
+            if (typeof json.configSistema.driveDossiesConfigurado === 'boolean') {
+              setDriveDossiesConfigurado(json.configSistema.driveDossiesConfigurado);
+            }
           }
           if (Array.isArray(json.integracaoCaixa)) {
             setIntegracaoCloudInbox(prev => {
@@ -6942,20 +7818,25 @@ export default function App() {
     for (let i = 0; i < cloudList.length; i++) {
       const c = cloudList[i];
       const cNumCmp = normalizeNumeroComparacao(c.numero);
+      // Nunca associa números com sufixos de secretaria divergentes (ex: "001/2026 - SMA" vs "001/2026 - SMS")
+      if (numCmp.sufixo && cNumCmp.sufixo && numCmp.sufixo !== cNumCmp.sufixo) continue;
+
       const numMatchExact = cNumCmp.full === numCmp.full;
-      const numMatchSeqAno = Boolean(numCmp.seqAno && cNumCmp.seqAno === numCmp.seqAno);
+      const numMatchSeqAno = Boolean(
+        numCmp.seqAno &&
+        cNumCmp.seqAno === numCmp.seqAno &&
+        (!numCmp.sufixo || !cNumCmp.sufixo || numCmp.sufixo === cNumCmp.sufixo)
+      );
       if (!numMatchExact && !numMatchSeqAno) continue;
 
       const cTipoNorm = normalizeDocumentTypeCode(c.tipoDocumento || 'MEMORANDO');
       if (cTipoNorm !== tipoNorm) continue;
 
       const secCloud = String(c.secretaria || '').trim();
-      const sameSec =
-        !secLocal ||
-        !secCloud ||
-        isSameSecretaria(secLocal, secCloud, secretarias);
+      const sameSec = Boolean(secLocal && secCloud && isSameSecretaria(secLocal, secCloud, secretarias));
+      const bothEmptySec = !secLocal && !secCloud;
 
-      if (sameSec || (numMatchExact && numCmp.full.includes(' - '))) {
+      if (sameSec || bothEmptySec || (numMatchExact && Boolean(numCmp.sufixo))) {
         return c;
       }
     }
@@ -7024,24 +7905,40 @@ export default function App() {
     // Primeiro todos os registros em memória (bm_numeracoes)
     numeracoes.forEach(addCandidate);
 
-    // Depois quaisquer snapshots salvos no cache local (bm_docs_salvos_conteudo_v1) que ainda estejam no navegador
+    // Depois quaisquer snapshots salvos no cache local (bm_docs_salvos_conteudo_v1) que pertencam ao usuário atual (ou qualquer um se ADMIN)
+    const currentMatDigits = extractMatriculaDigits(currentUser.matricula);
     Object.entries(localSnaps).forEach(([snapKey, snapVal]) => {
       if (!snapVal || snapKey.startsWith('MINUTA|')) return;
       const [kTipo = 'MEMORANDO', kNum = '', kSec = ''] = snapKey.split('|');
       if (!kNum || !kNum.trim()) return;
       // Só considera snapshots que realmente tenham texto ou metadados úteis
       if (!String(snapVal.conteudo || '').trim() && !hasRichMetadadosDoc(snapVal)) return;
-      const autorFallback = snapVal.elaboradoPor || snapVal.ultimaEdicaoPor || `${currentUser.nome} (${currentUser.matricula})`;
+
+      // Proteção anti-mistura em PCs compartilhados: não atribui cache de outro servidor ao usuário logado
+      const snapOwnerMat =
+        extractMatriculaDigits(snapVal._ownerMatricula) ||
+        extractMatriculaDigits(snapVal.elaboradoPorMatricula) ||
+        extractMatriculaDigits(snapVal.servidor) ||
+        extractMatriculaDigits(snapVal.usuario);
+      if (!isAdminUser && currentMatDigits && snapOwnerMat && snapOwnerMat !== currentMatDigits) {
+        return;
+      }
+
+      const autorFallback =
+        snapVal.elaboradoPor ||
+        snapVal.ultimaEdicaoPor ||
+        snapVal.servidor ||
+        `${currentUser.nome} (${currentUser.matricula})`;
       addCandidate({
         ...snapVal,
         dataHora: snapVal.dataHora || snapVal.ultimaEdicaoEm || new Date().toISOString(),
-        tipoDocumento: kTipo,
-        numero: kNum,
+        tipoDocumento: snapVal.tipoDocumento || kTipo,
+        numero: snapVal.numero || kNum,
         assunto: snapVal.assunto || 'Documento salvo no navegador',
         usuario: snapVal.usuario || autorFallback,
         servidor: snapVal.servidor || autorFallback,
         destinatario: snapVal.destinatario || 'Administração Geral',
-        secretaria: kSec || currentUser.secretaria,
+        secretaria: snapVal.secretaria || kSec || currentUser.secretaria,
         departamento: snapVal.departamento || currentUser.departamento || 'Geral',
       });
     });
@@ -7203,7 +8100,12 @@ export default function App() {
       }
 
       if (!json || !json.success) {
-        throw new Error(json?.error || 'A planilha não respondeu à verificação. Verifique a conexão e a implantação do GAS v4.7.');
+        throw new Error(json?.error || 'A planilha não respondeu à verificação. Verifique a conexão e a implantação do GAS v5.0.');
+      }
+
+      const detectedGasVer = String(json.versaoBackend || json.versao || gasBackendVersion || '');
+      if (detectedGasVer) {
+        setGasBackendVersion(detectedGasVer);
       }
 
       const liveCloudDocs: RegistroNumeracao[] = Array.isArray(json.registrosNumeracao)
@@ -7216,6 +8118,17 @@ export default function App() {
       setCloudNumeracaoSnapshot(liveCloudDocs);
       setCloudMinutasSnapshot(liveCloudMinutas);
       setNumeracoes(prev => mergeNumeracoesWithSnapshots(liveCloudDocs, prev, undefined, liveCloudMinutas));
+
+      const integrityDiag = runCloudIntegrityAudit({
+        cloudDocs: liveCloudDocs,
+        localSnaps: loadDocSnapshotsMap(),
+        currentUserMatricula: currentUser.matricula,
+        isAdmin: currentUser.nivel === 'ADMIN',
+        gasVersion: detectedGasVer || null,
+        normalizeTipo: raw => normalizeDocumentTypeCode(raw || 'MEMORANDO'),
+        getSigla: sec => getSecretariaSigla(sec || '', secretarias),
+      });
+      setSyncNuvemIntegrityAudit(integrityDiag);
 
       const audit = computePendenciasNuvem(liveCloudDocs, liveCloudMinutas);
       setSyncNuvemTotalLocais(audit.totalLocais);
@@ -7504,19 +8417,18 @@ export default function App() {
         }
       }
 
-      // Atualiza estado local (lista de servidores, sessão ativa e signatário do Redator)
+      // Atualiza estado local (lista de servidores sem persistir senha em texto puro no navegador)
       const updatedUsers = usuarios.map(u => {
         if (u.matricula === currentUser.matricula) {
           return {
             ...u,
-            ...(nomeAlterado ? { nome: novoNome } : {}),
-            ...(senhaAlterada ? { senha: newPasswordInput } : {})
+            ...(nomeAlterado ? { nome: novoNome } : {})
           };
         }
         return u;
       });
       setUsuarios(updatedUsers);
-      localStorage.setItem('bm_usuarios', JSON.stringify(updatedUsers));
+      localStorage.setItem('bm_usuarios', JSON.stringify(stripSensitiveUserList(updatedUsers)));
 
       const updatedCurrent: UsuarioSistema = stripSensitiveSessionFields({
         ...currentUser,
@@ -7565,7 +8477,13 @@ export default function App() {
   // MÓDULO: REDATOR OFICIAL DE MEMORANDO / OFÍCIO
   // -----------------------------------------------------------------
   const handleGerarNumeroNoRedator = async () => {
+    if (isEmittingNumberRef.current) {
+      showToast('Aguarde a confirmação do número atual na planilha Google...', 'Emissão em andamento');
+      return false;
+    }
+    isEmittingNumberRef.current = true;
     setIsRedatorGeneratingNumber(true);
+    try {
     const tipoDoc = redatorTipo.toUpperCase();
     const anoAtual = new Date().getFullYear().toString();
     const processoSeiLimpo = isValidProcessoSei(redatorProcessoSei) ? redatorProcessoSei.trim().toUpperCase() : '';
@@ -7685,8 +8603,11 @@ export default function App() {
         let deptoResp = deptoAlvo;
 
         if (useRealApi) {
+          const batchClientReqId = generateClientRequestId(currentUser?.matricula);
           const gasRes = await postGasWithRetry({
             action: 'GERAR_NUMERO',
+            clientRequestId: batchClientReqId,
+            conteudoHash: computeFastTextHash(redatorTexto),
             tipoDocumento: tipoDoc,
             assunto: assuntoFinal,
             destinatario: destIndividual,
@@ -7704,7 +8625,7 @@ export default function App() {
             metadadosJson: metadadosDocJson,
             usuarioLogado: servidorIdentificado,
             token: currentUser?.token || ''
-          });
+          }, { timeoutMs: 26000, retries: 1 });
           if (gasRes.ok && gasRes.json?.numeroGerado) {
             numeroGeradoItem = gasRes.json.numeroGerado;
             dataHoraItem = gasRes.json.dataHora || dataHoraItem;
@@ -7824,8 +8745,11 @@ export default function App() {
     }
 
     if (useRealApi) {
+      const singleClientReqId = generateClientRequestId(currentUser?.matricula);
       const gasRes = await postGasWithRetry({
         action: 'GERAR_NUMERO',
+        clientRequestId: singleClientReqId,
+        conteudoHash: computeFastTextHash(redatorTexto),
         tipoDocumento: tipoDoc,
         assunto: assuntoFinal,
         destinatario: destinatarioFinal,
@@ -7843,15 +8767,27 @@ export default function App() {
         metadadosJson: metadadosDocJson,
         usuarioLogado: servidorIdentificado,
         token: currentUser?.token || ''
-      });
+      }, { timeoutMs: 26000, retries: 1 });
       if (gasRes.ok && gasRes.json?.numeroGerado) {
         const json = gasRes.json;
+        const gasVerFloat = gasBackendVersion ? parseFloat(gasBackendVersion) : 5.0;
+        const conteudoNaoConfirmadoNuvem =
+          redatorTexto.trim().length > 0 &&
+          (json.conteudoGravado === false || (Number.isFinite(gasVerFloat) && gasVerFloat < 4.6));
         setRedatorNumero(json.numeroGerado);
-        showToast(
-          isRedigidoParaTerceiro
-            ? `Número ${json.numeroGerado} emitido em nome de ${signatarioLimpo} e gravado no Google Sheets!`
-            : `Número ${json.numeroGerado} gerado e gravado no Google Sheets!`
-        );
+        if (conteudoNaoConfirmadoNuvem) {
+          showToast(
+            `Número ${json.numeroGerado} gerado, mas o Apps Script da planilha precisa ser atualizado para a v5.0 para salvar o texto integral na nuvem. Cópia preservada no navegador!`,
+            'Atualize o GAS para v5.0',
+            true
+          );
+        } else {
+          showToast(
+            isRedigidoParaTerceiro
+              ? `Número ${json.numeroGerado} emitido em nome de ${signatarioLimpo} e gravado no Google Sheets! Cópias provisórias limpas.`
+              : `Número ${json.numeroGerado} gerado e gravado no Google Sheets! Cópias provisórias limpas.`
+          );
+        }
         const novoReg: RegistroNumeracao = {
           dataHora: json.dataHora || new Date().toISOString(),
           tipoDocumento: tipoDoc,
@@ -7987,6 +8923,10 @@ export default function App() {
     );
     setIsRedatorGeneratingNumber(false);
     return true;
+    } finally {
+      isEmittingNumberRef.current = false;
+      setIsRedatorGeneratingNumber(false);
+    }
   };
 
   // Modo Conferência (Sem Queimar Número): envia minuta(s) para a Pasta da Chefia aprovar/assinar (sincronizada na nuvem GAS v4.6)
@@ -8162,8 +9102,11 @@ export default function App() {
 
       let numeroFinal = '';
       if (useRealApi) {
+        const minutaClientReqId = generateClientRequestId(currentUser?.matricula);
         const gasRes = await postGasWithRetry({
           action: 'GERAR_NUMERO',
+          clientRequestId: minutaClientReqId,
+          conteudoHash: doc.conteudo ? computeFastTextHash(doc.conteudo) : '',
           tipoDocumento: tipoDoc,
           assunto: doc.assunto,
           destinatario: doc.destinatario || 'Não informado',
@@ -8181,9 +9124,12 @@ export default function App() {
           metadadosJson: metadadosMinutaJson,
           usuarioLogado: aprovadorIdentificado,
           token: currentUser.token || ''
-        });
+        }, { timeoutMs: 26000, retries: 1 });
         if (gasRes.ok && gasRes.json?.numeroGerado) {
           numeroFinal = gasRes.json.numeroGerado;
+          if (doc.minutaId) {
+            purgeProvisionalVersions(currentUser.matricula, `MINUTA|${String(doc.minutaId).trim().toUpperCase()}`);
+          }
         } else {
           showToast(
             `Não foi possível confirmar o número oficial na planilha Google (${gasRes.error || 'sem resposta'}). A minuta permanece intacta na Pasta da Chefia — tente aprovar novamente em instantes.`,
@@ -8609,36 +9555,122 @@ export default function App() {
     showToast(`Modelo "${mod.Titulo}" carregado${mod.EstiloId ? ' com estilo visual do setor' : ''}!`);
   };
 
-  // Ações da Barra de Ferramentas de Formatação Oficial
-  const salvarHistorico = (novoTexto: string) => {
-    setRedatorHistoricoUndo(prev => [redatorTexto, ...prev.slice(0, 25)]);
-    setRedatorHistoricoRedo([]);
+  // Ações da Barra de Ferramentas de Formatação Oficial — Histórico de Alta Capacidade (até 1.000 ações / 25 MB)
+  const trimUndoStackByBudget = (stack: string[]): string[] => {
+    const capped = stack.length > MAX_UNDO_HISTORY_STATES ? stack.slice(0, MAX_UNDO_HISTORY_STATES) : stack;
+    let totalChars = 0;
+    const maxChars = Math.floor(MAX_UNDO_HISTORY_BYTES / 2); // ~2 bytes por char UTF-16
+    let keepCount = 0;
+    for (let i = 0; i < capped.length; i++) {
+      totalChars += capped[i].length;
+      if (totalChars > maxChars && i >= 20) break;
+      keepCount = i + 1;
+    }
+    return keepCount < capped.length ? capped.slice(0, keepCount) : capped;
+  };
+
+  const salvarHistorico = (novoTexto: string, options?: { forceCheckpoint?: boolean }) => {
+    const anterior = redatorTextoRef.current;
+    if (novoTexto === anterior) return;
+
+    const now = Date.now();
+    const charDelta = Math.abs(novoTexto.length - anterior.length);
+    const hasLineBreakChange =
+      (novoTexto.match(/\n/g)?.length || 0) !== (anterior.match(/\n/g)?.length || 0);
+    const isSmallContinuousTyping =
+      !options?.forceCheckpoint &&
+      charDelta <= 2 &&
+      !hasLineBreakChange &&
+      lastUndoActionWasTypingRef.current &&
+      now - lastTypingPushAtRef.current < 650 &&
+      undoStackRef.current.length > 0;
+
+    if (!isSmallContinuousTyping) {
+      const nextUndo = trimUndoStackByBudget([anterior, ...undoStackRef.current]);
+      undoStackRef.current = nextUndo;
+      setRedatorHistoricoUndo(nextUndo);
+      lastTypingPushAtRef.current = now;
+      lastUndoActionWasTypingRef.current = !options?.forceCheckpoint && charDelta <= 2 && !hasLineBreakChange;
+    } else {
+      lastTypingPushAtRef.current = now;
+    }
+
+    if (redoStackRef.current.length > 0) {
+      redoStackRef.current = [];
+      setRedatorHistoricoRedo([]);
+    }
+    redatorTextoRef.current = novoTexto;
     setRedatorTexto(novoTexto);
   };
 
   const handleDesfazerFormatacao = () => {
-    if (redatorHistoricoUndo.length === 0) {
+    if (undoStackRef.current.length === 0) {
       showToast('Nenhuma alteração para desfazer.');
       return;
     }
-    const anterior = redatorHistoricoUndo[0];
-    setRedatorHistoricoRedo(prev => [redatorTexto, ...prev.slice(0, 25)]);
-    setRedatorHistoricoUndo(prev => prev.slice(1));
+    const atual = redatorTextoRef.current;
+    const [anterior, ...restoUndo] = undoStackRef.current;
+    const nextRedo = trimUndoStackByBudget([atual, ...redoStackRef.current]);
+    undoStackRef.current = restoUndo;
+    redoStackRef.current = nextRedo;
+    lastUndoActionWasTypingRef.current = false;
+    redatorTextoRef.current = anterior;
+    setRedatorHistoricoUndo(restoUndo);
+    setRedatorHistoricoRedo(nextRedo);
     setRedatorTexto(anterior);
-    showToast('Alteração desfeita.');
   };
 
   const handleRefazerFormatacao = () => {
-    if (redatorHistoricoRedo.length === 0) {
+    if (redoStackRef.current.length === 0) {
       showToast('Nenhuma alteração para refazer.');
       return;
     }
-    const proximo = redatorHistoricoRedo[0];
-    setRedatorHistoricoUndo(prev => [redatorTexto, ...prev.slice(0, 25)]);
-    setRedatorHistoricoRedo(prev => prev.slice(1));
+    const atual = redatorTextoRef.current;
+    const [proximo, ...restoRedo] = redoStackRef.current;
+    const nextUndo = trimUndoStackByBudget([atual, ...undoStackRef.current]);
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = restoRedo;
+    lastUndoActionWasTypingRef.current = false;
+    redatorTextoRef.current = proximo;
+    setRedatorHistoricoUndo(nextUndo);
+    setRedatorHistoricoRedo(restoRedo);
     setRedatorTexto(proximo);
-    showToast('Alteração refeita.');
   };
+
+  // Atalhos de teclado Ctrl+Z (Desfazer) e Ctrl+Y / Ctrl+Shift+Z (Refazer) vinculados ao histórico ilimitado do Redator
+  const handleDesfazerRef = useRef(handleDesfazerFormatacao);
+  handleDesfazerRef.current = handleDesfazerFormatacao;
+  const handleRefazerRef = useRef(handleRefazerFormatacao);
+  handleRefazerRef.current = handleRefazerFormatacao;
+
+  useEffect(() => {
+    if (!isRedatorModalOpen) return;
+    const onRedatorUndoRedoKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+
+      const target = e.target as HTMLElement | null;
+      const secRedacao = document.getElementById('redator-sec-redacao');
+      if (!target || !secRedacao || !secRedacao.contains(target)) return;
+      // Permite undo nativo em inputs simples (ex: campo de Busca/Substituir) mas assume controle no corpo do documento
+      if (target.tagName === 'INPUT') return;
+
+      if (key === 'z' && !e.shiftKey) {
+        if (undoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleDesfazerRef.current();
+        }
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        if (redoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleRefazerRef.current();
+        }
+      }
+    };
+    window.addEventListener('keydown', onRedatorUndoRedoKeyDown, true);
+    return () => window.removeEventListener('keydown', onRedatorUndoRedoKeyDown, true);
+  }, [isRedatorModalOpen]);
 
   const aplicarFormatacaoSelecao = (antes: string, depois: string, placeholder = 'texto') => {
     const kindMap: Record<string, RedatorInlineFormatKind> = {
@@ -9122,8 +10154,10 @@ export default function App() {
     const isPrint = context === 'print';
     const cor = activeDocumentStyle.corPrimaria || '#002b82';
     const subtituloCab = activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria;
-    const setorTexto = (redatorSetorOrigem || '').trim();
     const pers = redatorPersonalizacao;
+    const estadoTexto = (pers.estadoCabecalhoCustom || '').trim() || ESTADO_CABECALHO_PADRAO;
+    const prefeituraTexto = (pers.prefeituraCabecalhoCustom || '').trim() || PREFEITURA_CABECALHO_PADRAO;
+    const setorTexto = (pers.setorCabecalhoCustom || '').trim() || (redatorSetorOrigem || '').trim();
     const isCentralizado =
       activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' ||
       activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO';
@@ -9192,7 +10226,7 @@ export default function App() {
             className={`font-extrabold ${isCentralizado ? (isPrint ? 'tracking-widest' : 'tracking-wider') : 'tracking-wide'} uppercase leading-tight`}
             style={{ fontSize: szEst }}
           >
-            ESTADO DO RIO DE JANEIRO
+            {estadoTexto}
           </div>
         )}
         {pers.mostrarPrefeituraCabecalho && (
@@ -9200,7 +10234,7 @@ export default function App() {
             className="font-black tracking-tight uppercase leading-tight mt-0.5"
             style={{ fontSize: szPref }}
           >
-            PREFEITURA MUNICIPAL DE RIO CLARO
+            {prefeituraTexto}
           </div>
         )}
         {pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' ? (
@@ -9649,6 +10683,12 @@ export default function App() {
     const metaAlignWord = redatorTipografia.alinhamentoMetadados || 'left';
     const vocAlignWord = redatorTipografia.alinhamentoVocativo || 'left';
     const fechoAlignWord = redatorTipografia.alinhamentoFecho || 'left';
+    const fechoRecuoWordCm = normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm);
+    const fechoTabWordCss =
+      fechoRecuoWordCm > 0 && fechoAlignWord !== 'center' && fechoAlignWord !== 'right'
+        ? `margin-left: ${fechoRecuoWordCm.toFixed(2)}cm;`
+        : '';
+    const fechoEscapedWord = escapeHtmlVocativo(fecho);
 
     const buildEmentaWordHtml = (textoEmenta: string, larguraDir: string) => {
       if (!textoEmenta) return '';
@@ -9681,22 +10721,22 @@ export default function App() {
         <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 16pt 0;">${numTexto}</p>
         ${buildEmentaWordHtml(ass, '58%')}
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 24pt; margin-bottom: 12pt; font-style: italic; font-size: ${fechoPt}pt;">Gabinete do Prefeito, ${dataFormatada}.</p>
+        <p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 24pt; margin-bottom: 12pt; font-style: italic; font-size: ${fechoPt}pt;">Gabinete do Prefeito, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'SOLENE') {
       headerAndBodyHtml = `
         <p style="text-align: center; font-family: ${metaFontWord}; font-size: ${metaPt + 2}pt; font-weight: bold; color: ${corInst}; margin: 0 0 14pt 0;">${numTexto}</p>
         ${buildEmentaWordHtml(ass, '62%')}
         <div class="doc-body">${corpoHTML}</div>
-        ${fecho ? `<p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>` : ''}
-        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        ${fechoEscapedWord ? `<p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fechoEscapedWord}</p>` : ''}
+        <p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'JUDICIAL') {
       headerAndBodyHtml = `
         <p style="text-align: right; font-family: ${metaFontWord}; font-size: ${Math.max(8, metaPt - 1.5)}pt; color: #475569; margin: 0 0 14pt 0;">${numTexto} • ${dataFormatada}</p>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
-        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fechoEscapedWord}</p>
+        <p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'NOTIFICACAO') {
       headerAndBodyHtml = `
@@ -9707,8 +10747,8 @@ export default function App() {
           <p style="margin: 0; text-indent: 0; text-align: ${metaAlignWord}; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>OBJETO:</strong> ${ass}</p>
         </div>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fecho}</p>
-        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-weight: bold; font-size: ${fechoPt}pt;">${fechoEscapedWord}</p>
+        <p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else if (docDef.layout === 'JURIDICO') {
       headerAndBodyHtml = `
@@ -9720,8 +10760,8 @@ export default function App() {
           <p style="margin: 0; text-indent: 0; text-align: ${metaAlignWord}; font-family: ${metaFontWord}; font-size: ${metaPt}pt;"><strong>Assunto / Objeto:</strong> ${ass}</p>
         </div>
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-size: ${fechoPt}pt;">${fecho}</p>
-        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
+        <p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 10pt; font-size: ${fechoPt}pt;">${fechoEscapedWord}</p>
+        <p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-bottom: 24pt; font-style: italic; font-size: ${Math.max(8, fechoPt - 1)}pt;">Rio Claro-RJ, ${dataFormatada}.</p>
       `;
     } else {
       headerAndBodyHtml = `
@@ -9737,7 +10777,7 @@ export default function App() {
         </div>
         ${redatorVocativo.trim() ? `<p style="text-indent: 0; text-align: ${vocAlignWord}; font-family: ${vocFontWord}; font-weight: bold; font-size: ${vocPt}pt; margin-bottom: 14pt;">${escapeHtmlVocativo(redatorVocativo.trim())}</p>` : ''}
         <div class="doc-body">${corpoHTML}</div>
-        <p style="text-indent: 0; text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 28pt; font-size: ${fechoPt}pt;">${fecho}</p>
+        <p style="text-indent: 0; ${fechoTabWordCss} text-align: ${fechoAlignWord}; font-family: ${fechoFontWord}; margin-top: 20pt; margin-bottom: 28pt; font-size: ${fechoPt}pt;">${fechoEscapedWord}</p>
       `;
     }
 
@@ -9754,7 +10794,9 @@ export default function App() {
     const cabSetorPt = Math.max(7, cabBasePt - 3);
     const cabEndPt = Math.max(6.5, cabBasePt - 3.5);
 
-    const setorWord = (redatorSetorOrigem || '').trim();
+    const estadoWord = (persWord.estadoCabecalhoCustom || '').trim() || ESTADO_CABECALHO_PADRAO;
+    const prefeituraWord = (persWord.prefeituraCabecalhoCustom || '').trim() || PREFEITURA_CABECALHO_PADRAO;
+    const setorWord = (persWord.setorCabecalhoCustom || '').trim() || (redatorSetorOrigem || '').trim();
     const mostrarSetorWord =
       persWord.posicaoSetorCabecalho !== 'OCULTO' &&
       Boolean(setorWord) &&
@@ -9773,21 +10815,21 @@ export default function App() {
         : `margin: 0; padding: 0; text-indent: 0 !important; mso-char-indent-count: 0 !important; margin-left: 0 !important; text-align: ${align} !important; line-height: 1.15; mso-line-height-rule: exactly; mso-margin-top-alt: 0pt; mso-margin-bottom-alt: 0pt; font-family: ${cabFontWord};`;
       const linhas: string[] = [];
       if (persWord.mostrarEstado) {
-        linhas.push(`<p style="${pBase} font-size: ${cabEstPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">ESTADO DO RIO DE JANEIRO</p>`);
+        linhas.push(`<p style="${pBase} font-size: ${cabEstPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${escapeHtmlVocativo(estadoWord)}</p>`);
       }
       if (persWord.mostrarPrefeituraCabecalho) {
-        linhas.push(`<p style="${pBase} font-size: ${align === 'center' ? cabPrefPt : cabBasePt}pt; font-weight: 900; color: ${corInst}; text-transform: uppercase;">PREFEITURA MUNICIPAL DE RIO CLARO</p>`);
+        linhas.push(`<p style="${pBase} font-size: ${align === 'center' ? cabPrefPt : cabBasePt}pt; font-weight: 900; color: ${corInst}; text-transform: uppercase;">${escapeHtmlVocativo(prefeituraWord)}</p>`);
       }
       const pSetorAcima = mostrarSetorWord
-        ? `<p style="${pBase} font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${setorWord}</p>`
+        ? `<p style="${pBase} font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${escapeHtmlVocativo(setorWord)}</p>`
         : '';
       const pSetorAbaixo = mostrarSetorWord
-        ? `<p style="${pBase} font-size: ${cabSetorPt}pt; color: #475569;">${setorWord}</p>`
+        ? `<p style="${pBase} font-size: ${cabSetorPt}pt; color: #475569;">${escapeHtmlVocativo(setorWord)}</p>`
         : '';
       const pSec = persWord.mostrarSecretariaCabecalho
         ? persWord.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && mostrarSetorWord
-          ? `<p style="${pBase} font-size: ${cabSetorPt}pt; font-weight: bold; color: #475569; text-transform: uppercase;">${subtituloCabecalho}</p>`
-          : `<p style="${pBase} font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${subtituloCabecalho}</p>`
+          ? `<p style="${pBase} font-size: ${cabSetorPt}pt; font-weight: bold; color: #475569; text-transform: uppercase;">${escapeHtmlVocativo(subtituloCabecalho)}</p>`
+          : `<p style="${pBase} font-size: ${cabSecPt}pt; font-weight: bold; color: ${corInst}; text-transform: uppercase;">${escapeHtmlVocativo(subtituloCabecalho)}</p>`
         : '';
       if (persWord.posicaoSetorCabecalho === 'ACIMA_SECRETARIA') {
         if (pSetorAcima) linhas.push(pSetorAcima);
@@ -9797,7 +10839,7 @@ export default function App() {
         if (pSetorAbaixo) linhas.push(pSetorAbaixo);
       }
       if (linhaEndContatoWord) {
-        linhas.push(`<p class="header-last-line" style="${pBase} margin-bottom: 6pt; mso-margin-bottom-alt: 6pt; font-size: ${cabEndPt}pt; color: #475569;">${linhaEndContatoWord}</p>`);
+        linhas.push(`<p class="header-last-line" style="${pBase} margin-bottom: 6pt; mso-margin-bottom-alt: 6pt; font-size: ${cabEndPt}pt; color: #475569;">${escapeHtmlVocativo(linhaEndContatoWord)}</p>`);
       } else if (linhas.length > 0) {
         linhas[linhas.length - 1] = linhas[linhas.length - 1].replace('<p ', '<p class="header-last-line" ');
       }
@@ -10002,17 +11044,20 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           .map(m => `${m.nome || '___________________________'}\n${m.funcao}${pers.assinaturaMostrarCargo && m.cargoEfetivo ? ` • ${m.cargoEfetivo}` : ''}${pers.assinaturaMostrarMatricula && m.matricula?.trim() ? ` (Matrícula nº ${m.matricula.trim()})` : ''}`)
           .join('\n\n');
 
+    const estadoTxt = ((pers.estadoCabecalhoCustom || '').trim() || ESTADO_CABECALHO_PADRAO).toUpperCase();
+    const prefeituraTxt = ((pers.prefeituraCabecalhoCustom || '').trim() || PREFEITURA_CABECALHO_PADRAO).toUpperCase();
+    const setorCabTxt = (pers.setorCabecalhoCustom || '').trim() || setor;
     const subCabTxt = (activeDocumentStyle.cabecalhoSubtituloCustom || sec).toUpperCase();
-    const showSetorTxt = pers.posicaoSetorCabecalho !== 'OCULTO' && setor && (!pers.mostrarSecretariaCabecalho || setor.toUpperCase() !== subCabTxt);
+    const showSetorTxt = pers.posicaoSetorCabecalho !== 'OCULTO' && setorCabTxt && (!pers.mostrarSecretariaCabecalho || setorCabTxt.toUpperCase() !== subCabTxt);
     const cabEndTxt = buildCabecalhoEnderecoContatoLinha(pers);
     const rodapeTxt = buildRodapeDocumentoLinha(pers, activeDocumentStyle.rodapeTexto);
 
     const cabecalhoInst = [
-      pers.mostrarEstado ? 'ESTADO DO RIO DE JANEIRO' : '',
-      pers.mostrarPrefeituraCabecalho ? 'PREFEITURA MUNICIPAL DE RIO CLARO' : '',
-      pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && showSetorTxt ? setor.toUpperCase() : '',
+      pers.mostrarEstado ? estadoTxt : '',
+      pers.mostrarPrefeituraCabecalho ? prefeituraTxt : '',
+      pers.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && showSetorTxt ? setorCabTxt.toUpperCase() : '',
       pers.mostrarSecretariaCabecalho ? subCabTxt : '',
-      pers.posicaoSetorCabecalho === 'ABAIXO_SECRETARIA' && showSetorTxt ? setor : '',
+      pers.posicaoSetorCabecalho === 'ABAIXO_SECRETARIA' && showSetorTxt ? setorCabTxt : '',
       cabEndTxt
     ].filter(Boolean).join('\n');
 
@@ -10126,6 +11171,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     const metaAlignCap = redatorTipografia.alinhamentoMetadados || 'left';
     const vocAlignCap = redatorTipografia.alinhamentoVocativo || 'left';
     const fechoAlignCap = redatorTipografia.alinhamentoFecho || 'left';
+    const fechoRecuoCapCm = normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm);
+    const fechoTabCapCss =
+      fechoRecuoCapCm > 0 && fechoAlignCap !== 'center' && fechoAlignCap !== 'right'
+        ? ` padding-left: ${fechoRecuoCapCm.toFixed(2)}cm;`
+        : '';
 
     const pxCabEst = ptToScreenFontSize(Math.max(7, cabBase - 2), 'print');
     const pxCabPref = ptToScreenFontSize(cabBase + 1.5, 'print');
@@ -10337,22 +11387,25 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         ? `4px double ${corInst}`
         : `2px solid ${corInst}`;
 
+    const estadoCapTexto = (persCap.estadoCabecalhoCustom || '').trim() || ESTADO_CABECALHO_PADRAO;
+    const prefeituraCapTexto = (persCap.prefeituraCabecalhoCustom || '').trim() || PREFEITURA_CABECALHO_PADRAO;
+    const setorCapEfetivo = (persCap.setorCabecalhoCustom || '').trim() || setorCap;
     const showSetorCap =
       persCap.posicaoSetorCabecalho !== 'OCULTO' &&
-      Boolean(setorCap) &&
-      (!persCap.mostrarSecretariaCabecalho || setorCap.toLowerCase() !== subtituloCabecalho.trim().toLowerCase());
+      Boolean(setorCapEfetivo) &&
+      (!persCap.mostrarSecretariaCabecalho || setorCapEfetivo.toLowerCase() !== subtituloCabecalho.trim().toLowerCase());
     const linhaEndContatoCap = buildCabecalhoEnderecoContatoLinha(persCap);
 
     const setorCapAcimaHtml = showSetorCap
-      ? `<div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${setorCap}</div>`
+      ? `<div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${escapeHtmlVocativo(setorCapEfetivo)}</div>`
       : '';
     const setorCapAbaixoHtml = showSetorCap
-      ? `<div style="font-size: ${pxCabSetor}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 2px;">${setorCap}</div>`
+      ? `<div style="font-size: ${pxCabSetor}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 2px;">${escapeHtmlVocativo(setorCapEfetivo)}</div>`
       : '';
     const secCapHtml = persCap.mostrarSecretariaCabecalho
       ? persCap.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' && showSetorCap
-        ? `<div style="font-size: ${pxCabSetor}; font-weight: 600; color: #475569; text-transform: uppercase; line-height: 1.2; margin-top: 2px;">${subtituloCabecalho}</div>`
-        : `<div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${subtituloCabecalho}</div>`
+        ? `<div style="font-size: ${pxCabSetor}; font-weight: 600; color: #475569; text-transform: uppercase; line-height: 1.2; margin-top: 2px;">${escapeHtmlVocativo(subtituloCabecalho)}</div>`
+        : `<div style="font-size: ${pxCabSec}; font-weight: bold; color: ${corInst}; text-transform: uppercase; line-height: 1.2; margin-top: 3px;">${escapeHtmlVocativo(subtituloCabecalho)}</div>`
       : '';
 
     const isCapCenter = activeDocumentStyle.cabecalhoLayout === 'CENTRALIZADO' || activeDocumentStyle.cabecalhoLayout === 'SOLENE_DUPLO';
@@ -10361,10 +11414,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
     const cabecalhoTextosCapHtml = `
       <div style="font-family: ${cabFontCss}; color: ${corInst}; text-align: ${cabAlignCap}; ${isCapCenter ? 'width: 100%;' : 'flex: 1; min-width: 0;'}">
-        ${persCap.mostrarEstado ? `<div style="font-size: ${pxCabEst}; font-weight: bold; text-transform: uppercase; letter-spacing: 0.6px; line-height: 1.2;">ESTADO DO RIO DE JANEIRO</div>` : ''}
-        ${persCap.mostrarPrefeituraCabecalho ? `<div style="font-size: ${pxCabPref}; font-weight: 900; text-transform: uppercase; letter-spacing: 0px; line-height: 1.2; margin-top: 2px;">PREFEITURA MUNICIPAL DE RIO CLARO</div>` : ''}
+        ${persCap.mostrarEstado ? `<div style="font-size: ${pxCabEst}; font-weight: bold; text-transform: uppercase; letter-spacing: 0.6px; line-height: 1.2;">${escapeHtmlVocativo(estadoCapTexto)}</div>` : ''}
+        ${persCap.mostrarPrefeituraCabecalho ? `<div style="font-size: ${pxCabPref}; font-weight: 900; text-transform: uppercase; letter-spacing: 0px; line-height: 1.2; margin-top: 2px;">${escapeHtmlVocativo(prefeituraCapTexto)}</div>` : ''}
         ${persCap.posicaoSetorCabecalho === 'ACIMA_SECRETARIA' ? `${setorCapAcimaHtml}${secCapHtml}` : `${secCapHtml}${setorCapAbaixoHtml}`}
-        ${linhaEndContatoCap ? `<div style="font-size: ${pxCabEnd}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 3px;">${linhaEndContatoCap}</div>` : ''}
+        ${linhaEndContatoCap ? `<div style="font-size: ${pxCabEnd}; color: #475569; font-weight: 500; line-height: 1.2; margin-top: 3px;">${escapeHtmlVocativo(linhaEndContatoCap)}</div>` : ''}
       </div>
     `;
 
@@ -10387,15 +11440,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         ${corpoHTML}
       </div>
 
-      <div style="margin-bottom: 36px; font-family: ${fechoFontCss}; font-size: ${pxFecho}; color: #1e293b; text-align: ${fechoAlignCap};">
-        <p style="font-weight: 500; text-align: ${fechoAlignCap};">${redatorFecho}</p>
+      <div style="margin-bottom: 36px; font-family: ${fechoFontCss}; font-size: ${pxFecho}; color: #1e293b; text-align: ${fechoAlignCap};${fechoTabCapCss}">
+        <p style="font-weight: 500; text-align: ${fechoAlignCap};">${escapeHtmlVocativo(redatorFecho)}</p>
       </div>
 
       ${assinaturasCapturaHtml}
 
-      ${getRodapeElaboracaoTexto() ? `<div style="margin-top: 18px; padding-top: 6px; border-top: 1px solid #e2e8f0; text-align: left; font-family: ${assFontCss}; font-size: 9px; color: #64748b;">${getRodapeElaboracaoTexto()}</div>` : ''}
+      ${getRodapeElaboracaoTexto() ? `<div style="margin-top: 18px; padding-top: 6px; border-top: 1px solid #e2e8f0; text-align: left; font-family: ${assFontCss}; font-size: 9px; color: #64748b;">${escapeHtmlVocativo(getRodapeElaboracaoTexto())}</div>` : ''}
 
-      ${rodapeDoc ? `<div style="margin-top: 22px; padding-top: 8px; border-top: 1px solid #cbd5e1; text-align: center; font-family: ${cabFontCss}; font-size: 9px; color: #64748b;">${rodapeDoc}</div>` : ''}
+      ${rodapeDoc ? `<div style="margin-top: 22px; padding-top: 8px; border-top: 1px solid #cbd5e1; text-align: center; font-family: ${cabFontCss}; font-size: 9px; color: #64748b;">${escapeHtmlVocativo(rodapeDoc)}</div>` : ''}
     `;
 
     return container;
@@ -10808,8 +11861,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     const metadadosModeloJson = buildDocumentMetadadosJson(metaModeloBase);
 
     if (useRealApi) {
+      const tplClientReqId = generateClientRequestId(currentUser?.matricula);
       const gasRes = await postGasWithRetry({
         action: 'GERAR_NUMERO',
+        clientRequestId: tplClientReqId,
+        conteudoHash: previewText ? computeFastTextHash(previewText) : '',
         tipoDocumento: tipoDoc,
         assunto: assuntoDigitado,
         destinatario: destinatarioDigitado,
@@ -10823,7 +11879,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         metadadosJson: metadadosModeloJson,
         usuarioLogado: servidorIdentificado,
         token: currentUser?.token || ''
-      });
+      }, { timeoutMs: 26000, retries: 1 });
       if (gasRes.ok && gasRes.json?.numeroGerado) {
         const json = gasRes.json;
         setFormVariables(prev => ({ ...prev, [variableTag]: json.numeroGerado }));
@@ -11049,7 +12105,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       newUsuariosList = [updatedUser, ...usuarios];
     }
     setUsuarios(newUsuariosList);
-    localStorage.setItem('bm_usuarios', JSON.stringify(newUsuariosList));
+    localStorage.setItem('bm_usuarios', JSON.stringify(stripSensitiveUserList(newUsuariosList)));
 
     // Se a matrícula estava na lista local de recusados, remove ao salvar/reintegrar
     try {
@@ -12342,6 +13398,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     setRedatorReferenciaDoc('');
     setRedatorProcessoSei('');
     setRedatorTexto('');
+    resetRedatorUndoRedoHistory();
     setRedatorModeloVinculado(null);
     setRedatorAvisosRevisao(null);
     handleJumpToRedatorBlock('identificacao');
@@ -12402,11 +13459,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   className="brasao-oficial-img object-contain shrink-0"
                 />
                 <div className="text-[#002b82]">
-                  <div className="font-extrabold text-[11px] tracking-wide uppercase leading-tight">
-                    PREFEITURA MUNICIPAL DE RIO CLARO – RJ
-                  </div>
+                  {redatorPersonalizacao.mostrarPrefeituraCabecalho && (
+                    <div className="font-extrabold text-[11px] tracking-wide uppercase leading-tight">
+                      {(redatorPersonalizacao.prefeituraCabecalhoCustom || '').trim() || `${PREFEITURA_CABECALHO_PADRAO} – RJ`}
+                    </div>
+                  )}
                   <div className="text-[10px] text-slate-500 font-medium">
-                    Correio Eletrônico Institucional • {redatorSecretaria}
+                    Correio Eletrônico Institucional{redatorPersonalizacao.mostrarSecretariaCabecalho ? ` • ${activeDocumentStyle.cabecalhoSubtituloCustom || redatorSecretaria}` : ''}
                   </div>
                 </div>
               </div>
@@ -12468,7 +13527,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               />
 
               {/* Fecho */}
-              <div className="mb-4 text-slate-800 font-medium" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho) }}>
+              <div
+                onClick={!isRealPaper ? focusFechoEditor : undefined}
+                title={!isRealPaper ? 'Clique para editar o texto ou ajustar a tabulação do fecho' : undefined}
+                className={`mb-4 text-slate-800 font-medium ${!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : ''}`}
+                style={{
+                  fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode),
+                  fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                  textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                  ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                  (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                  (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                    ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                    : {}),
+                }}
+              >
                 {redatorFecho}
               </div>
             </div>
@@ -12571,8 +13644,28 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     }}
                   />
 
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
-                    {redatorFecho && <p className="font-semibold">{redatorFecho}</p>}
+                  <div
+                    className="mb-6 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
+                    {redatorFecho && (
+                      <p
+                        onClick={!isRealPaper ? focusFechoEditor : undefined}
+                        title={!isRealPaper ? 'Clique para editar o texto ou ajustar a tabulação do fecho' : undefined}
+                        className={`font-semibold ${!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : ''}`}
+                      >
+                        {redatorFecho}
+                      </p>
+                    )}
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
@@ -12594,8 +13687,26 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
-                    <p className="font-semibold">{redatorFecho || 'Termos em que, pede e espera deferimento.'}</p>
+                  <div
+                    className="mb-6 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
+                    <p
+                      onClick={!isRealPaper ? focusFechoEditor : undefined}
+                      title={!isRealPaper ? 'Clique para editar o texto ou ajustar a tabulação do fecho' : undefined}
+                      className={`font-semibold ${!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : ''}`}
+                    >
+                      {redatorFecho || 'Termos em que, pede e espera deferimento.'}
+                    </p>
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
@@ -12625,8 +13736,26 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
-                    <p className="font-medium">{redatorFecho}</p>
+                  <div
+                    className="mb-6 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
+                    <p
+                      onClick={!isRealPaper ? focusFechoEditor : undefined}
+                      title={!isRealPaper ? 'Clique para editar o texto ou ajustar a tabulação do fecho' : undefined}
+                      className={`font-medium ${!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : ''}`}
+                    >
+                      {redatorFecho}
+                    </p>
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
@@ -12655,8 +13784,26 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
-                    <p className="font-medium">{redatorFecho}</p>
+                  <div
+                    className="mb-6 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
+                    <p
+                      onClick={!isRealPaper ? focusFechoEditor : undefined}
+                      title={!isRealPaper ? 'Clique para editar o texto ou ajustar a tabulação do fecho' : undefined}
+                      className={`font-medium ${!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : ''}`}
+                    >
+                      {redatorFecho}
+                    </p>
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
@@ -12709,8 +13856,26 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   />
 
                   {/* Fecho Oficial */}
-                  <div className="mb-6 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
-                    <p>{redatorFecho}</p>
+                  <div
+                    className="mb-6 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, renderMode),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
+                    <p
+                      onClick={!isRealPaper ? focusFechoEditor : undefined}
+                      title={!isRealPaper ? 'Clique para editar o texto ou ajustar a tabulação do fecho' : undefined}
+                      className={!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : undefined}
+                    >
+                      {redatorFecho}
+                    </p>
                   </div>
                 </div>
               )}
@@ -13032,6 +14197,14 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       Tema
                     </span>
                   </button>
+
+                  <SessionCountdownClock
+                    remainingSeconds={sessionRemainingSeconds}
+                    timeoutMinutes={sessionTimeoutMinutes}
+                    onChangeTimeoutMinutes={handleChangeSessionTimeoutMinutes}
+                    onRenewNow={handleRenewSessionClock}
+                    onLockNow={() => triggerSessionAutoLock('Bloqueio manual de tela pelo servidor')}
+                  />
 
                   <button
                     onClick={handleLogout}
@@ -14823,10 +15996,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
                       : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                   }`}
-                  title="Salvar ou restaurar versões anteriores durante esta sessão de edição"
+                  title={`Versões provisórias automáticas a cada 60s (próxima em ${nextProvisionalCountdownSec}s${lastProvisionalSavedAt ? ` • última às ${lastProvisionalSavedAt}` : ''}) e pontos de restauração manuais`}
                 >
                   <History className="w-3 h-3" />
-                  <span>Versões{redatorSnapshots.length > 0 ? ` (${redatorSnapshots.length})` : ''}</span>
+                  <span>
+                    Versões
+                    {provisionalVersions.length + redatorSnapshots.length > 0
+                      ? ` (${provisionalVersions.length + redatorSnapshots.length})`
+                      : ''}
+                  </span>
                 </button>
 
                 <button
@@ -14847,19 +16025,114 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               {/* Form Controls (Col 7 ou Col 12 quando flutuante) */}
               <div className={`${isFloatingPreview ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-3.5`}>
 
-                {/* Gaveta de Histórico de Versões da Sessão (Pontos de Restauração) */}
+                {/* Gaveta de Histórico de Versões (Cópias Provisórias 60s + Pontos Manuais) */}
                 {isRedatorSnapshotsOpen && (
                   <RedatorSnapshotsDrawer
                     snapshots={redatorSnapshots}
                     onSaveSnapshot={() => handleSaveRedatorSnapshot()}
                     onRestoreSnapshot={handleRestoreRedatorSnapshot}
                     onDeleteSnapshot={handleDeleteRedatorSnapshot}
+                    provisionalVersions={provisionalVersions}
+                    onRestoreProvisional={handleRestoreProvisionalVersion}
+                    onDeleteProvisional={handleDeleteProvisionalVersion}
+                    onSaveProvisionalNow={() => {
+                      const ok = saveProvisionalSnapshotNow(true, `Cópia provisória manual (${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })})`);
+                      if (!ok) {
+                        showToast('Digite algum conteúdo antes de salvar uma cópia provisória.');
+                      }
+                    }}
+                    nextProvisionalInSec={nextProvisionalCountdownSec}
                     onClose={() => setIsRedatorSnapshotsOpen(false)}
                   />
                 )}
 
-                {/* Banner de Modo de Edição de Documento Salvo (Exclusivo Criador — Auditoria Obrigatória) */}
-                {editingSavedDoc && redatorNumero && isUsuarioCriadorDocumento(currentUser, editingSavedDoc) && (
+                {/* Banner de Recuperação de Cópia Provisória (60s) após interrupção/queda de energia */}
+                {pendingProvisionalRecovery && (
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs animate-in fade-in">
+                    <div className="flex items-start gap-2 text-emerald-950 dark:text-emerald-200 min-w-0">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <strong className="block">
+                          Cópia provisória de segurança encontrada ({pendingProvisionalRecovery.savedAt})
+                        </strong>
+                        <span className="text-[11px] text-emerald-800 dark:text-emerald-300 block truncate">
+                          {pendingProvisionalRecovery.wordCount} palavras · {pendingProvisionalRecovery.charCount} caracteres — salva automaticamente antes do encerramento anterior.
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreProvisionalVersion(pendingProvisionalRecovery)}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold shadow-xs cursor-pointer transition-colors"
+                      >
+                        Restaurar cópia
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingProvisionalRecovery(null)}
+                        className="px-2.5 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-emerald-300 dark:border-emerald-800 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors"
+                      >
+                        Ignorar
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Aviso em Tempo Real de Edição Simultânea ("Em edição por [Servidor]") */}
+                {editingSavedDoc && redatorNumero && docSimultaneousEditLock && (
+                  <div
+                    role="alert"
+                    className="p-3 bg-rose-50 dark:bg-rose-950/45 border border-rose-300 dark:border-rose-700 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs animate-in fade-in"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <strong className="text-rose-950 dark:text-rose-100">
+                            Em edição por {docSimultaneousEditLock.nome}
+                          </strong>
+                          <span className="font-mono tabular-nums text-[11px] text-rose-800 dark:text-rose-300">
+                            (Matrícula {docSimultaneousEditLock.matricula})
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-rose-900/90 dark:text-rose-200/90 mt-0.5">
+                          Outro servidor está com este documento aberto no momento
+                          {docSimultaneousEditLock.departamento ? ` (${docSimultaneousEditLock.departamento})` : ''}.
+                          Evite salvar ao mesmo tempo para não gerar conflito de versões — você pode aguardar ou assumir o bloqueio caso o colega tenha fechado a aba sem sair.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleAssumirLockEdicao(false)}
+                        className="px-2.5 py-1.5 bg-white dark:bg-slate-800 hover:bg-rose-100 dark:hover:bg-slate-700 text-rose-900 dark:text-rose-200 border border-rose-300 dark:border-rose-700 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                      >
+                        Verificar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleAssumirLockEdicao(true)}
+                        className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                      >
+                        Assumir Edição
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Banner de Modo de Edição de Documento Salvo (Elaborador, Signatário ou Admin — Auditoria + Histórico de Versões) */}
+                {editingSavedDoc && redatorNumero && (
+                  isUsuarioCriadorDocumento(currentUser, editingSavedDoc) ||
+                  Boolean(
+                    currentUser &&
+                    editingSavedDoc.assinadoPorMatricula &&
+                    String(editingSavedDoc.assinadoPorMatricula).replace(/\D+/g, '') ===
+                      String(currentUser.matricula || '').replace(/\D+/g, '')
+                  ) ||
+                  currentUser?.nivel === 'ADMIN'
+                ) && (
                   <div className="p-3 bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs animate-in fade-in">
                     <div className="flex items-start gap-2.5 min-w-0">
                       <FilePen className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -14868,38 +16141,50 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           <strong className="text-amber-950 dark:text-amber-100">
                             Editando documento salvo: {editingSavedDoc.tipoDocumento} Nº {editingSavedDoc.numero}
                           </strong>
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-200/80 dark:bg-amber-900/70 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
-                            Auditoria Obrigatória
+                          <span className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                            · Auditoria Obrigatória
                           </span>
                           {Number(editingSavedDoc.totalEdicoes || 0) > 0 && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-white/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-amber-300/80 dark:border-slate-700">
-                              {editingSavedDoc.totalEdicoes} edição(ões) anterior(es)
+                            <span className="text-[11px] font-mono tabular-nums text-amber-800 dark:text-amber-300">
+                              · {editingSavedDoc.totalEdicoes} revisão(ões) anterior(es)
                             </span>
                           )}
                         </div>
                         <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 mt-0.5">
-                          O número oficial será preservado. Após ajustar assunto, destinatário, Processo SEI ou texto, clique em <b>Salvar Edição (Auditoria)</b> para registrar a atualização nos Logs.
+                          O número oficial será preservado. Compare ou restaure revisões no <b>Histórico de Versões</b> ou clique em <b>Salvar Edição (Auditoria)</b> para registrar nos Logs.
                         </p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingSavedDoc(null);
-                        setRedatorNumero('');
-                        setRedatorAssunto('');
-                        applyDestinatarioString('');
-                        setRedatorModoMultiDestinatario('CONJUNTO');
-                        setRedatorReferenciaDoc('');
-                        setRedatorProcessoSei('');
-                        setRedatorTexto('');
-                        showToast('Modo de edição encerrado. Pronto para redigir um novo documento.');
-                      }}
-                      className="px-2.5 py-1.5 bg-white dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-slate-700 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                      title="Sair da edição deste documento salvo e iniciar um documento novo"
-                    >
-                      Novo documento
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleAbrirHistoricoVersoes()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-900 dark:bg-sky-600 hover:bg-slate-800 dark:hover:bg-sky-700 text-white rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                        title="Comparar alterações lado a lado e restaurar qualquer versão anterior em 1 clique"
+                      >
+                        <History className="w-3.5 h-3.5" />
+                        Histórico de Versões
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSavedDoc(null);
+                          setDocSimultaneousEditLock(null);
+                          setRedatorNumero('');
+                          setRedatorAssunto('');
+                          applyDestinatarioString('');
+                          setRedatorModoMultiDestinatario('CONJUNTO');
+                          setRedatorReferenciaDoc('');
+                          setRedatorProcessoSei('');
+                          setRedatorTexto('');
+                          showToast('Modo de edição encerrado. Pronto para redigir um novo documento.');
+                        }}
+                        className="px-2.5 py-1.5 bg-white dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-slate-700 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                        title="Sair da edição deste documento salvo e iniciar um documento novo"
+                      >
+                        Novo documento
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -16993,10 +18278,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={handleDesfazerFormatacao}
                         disabled={redatorHistoricoUndo.length === 0}
-                        className="p-1 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded text-xs w-7 h-7 flex items-center justify-center transition-all cursor-pointer"
-                        title="Desfazer alteração de texto"
+                        className="px-1.5 py-1 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded text-xs min-w-[28px] h-7 flex items-center justify-center gap-0.5 transition-all cursor-pointer tabular-nums"
+                        title={`Desfazer alteração de texto (Ctrl+Z) — ${redatorHistoricoUndo.length} ação(ões) disponível(is) no histórico`}
                       >
-                        <Undo2 className="w-3.5 h-3.5" />
+                        <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                        {redatorHistoricoUndo.length > 0 && (
+                          <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                            {redatorHistoricoUndo.length}
+                          </span>
+                        )}
                       </button>
 
                       <button
@@ -17004,10 +18294,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={handleRefazerFormatacao}
                         disabled={redatorHistoricoRedo.length === 0}
-                        className="p-1 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded text-xs w-7 h-7 flex items-center justify-center transition-all cursor-pointer"
-                        title="Refazer alteração de texto"
+                        className="px-1.5 py-1 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded text-xs min-w-[28px] h-7 flex items-center justify-center gap-0.5 transition-all cursor-pointer tabular-nums"
+                        title={`Refazer alteração de texto (Ctrl+Y / Ctrl+Shift+Z) — ${redatorHistoricoRedo.length} ação(ões) para refazer`}
                       >
-                        <Redo2 className="w-3.5 h-3.5" />
+                        <Redo2 className="w-3.5 h-3.5 shrink-0" />
+                        {redatorHistoricoRedo.length > 0 && (
+                          <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                            {redatorHistoricoRedo.length}
+                          </span>
+                        )}
                       </button>
                     </div>
                   </div>
@@ -18596,6 +19891,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       onTabular={handleTabularTexto}
                       sanitizarTexto={sanitizarTextoSemTabulacaoResidual}
                       onActiveFormatsChange={setRedatorFormatosAtivos}
+                      tipoDocumento={redatorTipo}
+                      assunto={redatorAssunto}
                       placeholder="Digite o teor do documento oficial ou utilize a barra de ferramentas de formatação e régua de parágrafos acima..."
                     />
                     {isGeneratingAiText && (
@@ -18895,7 +20192,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     )}
                   </div>
 
-                  {/* Fecho Oficial (Comum a todos os modos) + Controles de Alinhamento e Tamanho de Fonte */}
+                  {/* Fecho Oficial (Comum a todos os modos) + Edição Livre + Alinhamento + Tabulação + Tamanho de Fonte */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                     <div className="sm:col-span-12 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -18903,6 +20200,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           Fecho Oficial do Documento:
                         </label>
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {/* Alinhamento do Fecho */}
                           <div
                             className="inline-flex items-center bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md p-0.5 shadow-2xs"
                             title="Alinhamento do Fecho Oficial"
@@ -18918,7 +20216,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                 <button
                                   key={opt.val}
                                   type="button"
-                                  onClick={() => handleAtualizarTipografia({ alinhamentoFecho: opt.val })}
+                                  onClick={() =>
+                                    handleAtualizarTipografia({
+                                      alinhamentoFecho: opt.val,
+                                      ...(opt.val === 'center' || opt.val === 'right' ? { recuoFechoCm: 0 } : {}),
+                                    })
+                                  }
                                   className={`w-6 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
                                     isActive
                                       ? 'bg-purple-600 text-white shadow-2xs'
@@ -18934,6 +20237,84 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                               );
                             })}
                           </div>
+
+                          {/* Alinhamento de Tabulação (Recuo) do Fecho */}
+                          {(() => {
+                            const recuoAtual = normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm);
+                            const opcoesTabBase = [0, 1.25, 1.5, 2.0, 2.5, 3.75, 5.0, 6.25, 7.5, 8.75, 10.0];
+                            const opcoesTab = Array.from(
+                              new Set([
+                                ...opcoesTabBase,
+                                ...(Number.isFinite(redatorRecuoParagrafo) && redatorRecuoParagrafo > 0 ? [Math.round(redatorRecuoParagrafo * 100) / 100] : []),
+                                ...(recuoAtual > 0 ? [recuoAtual] : []),
+                              ])
+                            ).sort((a, b) => a - b);
+                            const aplicarTabFecho = (novoCm: number) => {
+                              const limpo = normalizeFechoRecuoCm(novoCm);
+                              const alignAtual = redatorTipografia.alinhamentoFecho || 'left';
+                              handleAtualizarTipografia({
+                                recuoFechoCm: limpo,
+                                ...(limpo > 0 && (alignAtual === 'center' || alignAtual === 'right')
+                                  ? { alinhamentoFecho: 'left' }
+                                  : {}),
+                              });
+                            };
+                            return (
+                              <div
+                                className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-1 py-0.5 shadow-2xs"
+                                title="Alinhamento de tabulação (recuo à esquerda) do Fecho Oficial"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => aplicarTabFecho(Math.max(0, Math.round((recuoAtual - TAB_STOP_CM) * 100) / 100))}
+                                  disabled={recuoAtual <= 0}
+                                  className="w-5 h-5 rounded hover:bg-purple-50 dark:hover:bg-purple-950/60 disabled:opacity-30 flex items-center justify-center cursor-pointer text-slate-700 dark:text-slate-200"
+                                  title="Diminuir tabulação do Fecho (-1,25 cm)"
+                                >
+                                  <Outdent className="w-3 h-3" />
+                                </button>
+                                <select
+                                  value={recuoAtual}
+                                  onChange={e => aplicarTabFecho(Number(e.target.value))}
+                                  className="bg-transparent font-mono font-semibold text-[11px] text-purple-700 dark:text-purple-300 focus:outline-hidden cursor-pointer px-0.5"
+                                  title="Tabulação do Fecho (cm)"
+                                >
+                                  {opcoesTab.map(cm => (
+                                    <option key={cm} value={cm}>
+                                      {cm === 0
+                                        ? 'Tab 0 cm'
+                                        : `Tab ${cm.toFixed(2).replace('.', ',')} cm`}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => aplicarTabFecho(Math.min(10, Math.round((recuoAtual + TAB_STOP_CM) * 100) / 100))}
+                                  disabled={recuoAtual >= 10}
+                                  className="w-5 h-5 rounded hover:bg-purple-50 dark:hover:bg-purple-950/60 disabled:opacity-30 flex items-center justify-center cursor-pointer text-slate-700 dark:text-slate-200"
+                                  title="Aumentar tabulação do Fecho (+1,25 cm)"
+                                >
+                                  <Indent className="w-3 h-3" />
+                                </button>
+                                {redatorRecuoParagrafo > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => aplicarTabFecho(redatorRecuoParagrafo)}
+                                    className={`ml-0.5 px-1.5 h-5 rounded text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                      Math.abs(recuoAtual - redatorRecuoParagrafo) < 0.02
+                                        ? 'bg-purple-600 text-white'
+                                        : 'bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/60'
+                                    }`}
+                                    title={`Alinhar o Fecho exatamente com o recuo do parágrafo (${redatorRecuoParagrafo.toFixed(2).replace('.', ',')} cm)`}
+                                  >
+                                    = Parágrafo
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
+
+                          {/* Tamanho da Fonte do Fecho */}
                           <div
                             className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-1 py-0.5 shadow-2xs"
                             title="Tamanho da fonte do Fecho Oficial"
@@ -18969,24 +20350,61 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           </div>
                         </div>
                       </div>
-                      <select
-                        value={redatorFecho}
-                        onChange={e => setRedatorFecho(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 shadow-xs"
-                      >
-                        <option value="Permanecemos à disposição para eventuais esclarecimentos adicionais.">
-                          Permanecemos à disposição... (Padrão Rio Claro RJ)
-                        </option>
-                        <option value="Dê-se ciência, registre-se, notifique-se e cumpra-se.">
-                          Dê-se ciência, registre-se, notifique-se e cumpra-se. (Padrão Processual Disciplinar)
-                        </option>
-                        <option value="Atenciosamente,">Atenciosamente, (Mesma hierarquia ou inferior)</option>
-                        <option value="Respeitosamente,">Respeitosamente, (Autoridade superior)</option>
-                        <option value="E por estarem justos e acordados, firmam o presente termo.">
-                          E por estarem justos e acordados, firmam o presente termo. (Padrão TAC / CAC)
-                        </option>
-                        <option value="Cordialmente,">Cordialmente,</option>
-                      </select>
+
+                      {/* Campo de Edição Livre do Texto do Fecho */}
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          ref={redatorFechoInputRef}
+                          type="text"
+                          value={redatorFecho}
+                          onChange={e => setRedatorFecho(e.target.value)}
+                          placeholder="Digite ou personalize o texto do fecho oficial (ex.: Atenciosamente,)"
+                          className="flex-1 min-w-0 px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 shadow-xs text-slate-900 dark:text-slate-100"
+                        />
+                        {redatorFecho.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => setRedatorFecho('')}
+                            className="px-2 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded-lg text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer shrink-0"
+                            title="Limpar texto do fecho"
+                          >
+                            Limpar
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Modelos Rápidos de Fecho (clicáveis para carregar e editar livremente) */}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mr-0.5">
+                          Modelos:
+                        </span>
+                        {[
+                          { label: 'Padrão PMRC', texto: 'Permanecemos à disposição para eventuais esclarecimentos adicionais.' },
+                          { label: 'Atenciosamente,', texto: 'Atenciosamente,' },
+                          { label: 'Respeitosamente,', texto: 'Respeitosamente,' },
+                          { label: 'Cordialmente,', texto: 'Cordialmente,' },
+                          { label: 'Processual / PAD', texto: 'Dê-se ciência, registre-se, notifique-se e cumpra-se.' },
+                          { label: 'TAC / Termo', texto: 'E por estarem justos e acordados, firmam o presente termo.' },
+                          { label: 'Deferimento', texto: 'Termos em que, pede e espera deferimento.' },
+                        ].map(preset => {
+                          const isSelected = redatorFecho.trim() === preset.texto;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => setRedatorFecho(preset.texto)}
+                              title={preset.texto}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-medium border transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-purple-600 text-white border-purple-600'
+                                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-purple-400 hover:text-purple-700 dark:hover:text-purple-300'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
 
                       {/* Barra Rápida de Alinhamento e Tamanho de Fonte: Assinatura + Demais Itens do Documento */}
                       <div className="bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200/80 dark:border-purple-800/50 rounded-lg p-2 space-y-2">
@@ -19923,8 +21341,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                 </div>
                               </div>
 
-                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                                <div className="sm:col-span-5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
                                   <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
                                     Cor Institucional:
                                   </label>
@@ -19947,17 +21365,206 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                     ))}
                                   </div>
                                 </div>
-                                <div className="sm:col-span-7">
-                                  <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                    Subtítulo / Órgão no Timbrado (opcional — substitui o nome da Secretaria):
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={estiloEditSubtitulo}
-                                    onChange={e => setEstiloEditSubtitulo(e.target.value)}
-                                    placeholder="Deixe vazio para usar a Secretaria atual ou digite ex: GABINETE DO PREFEITO"
-                                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
-                                  />
+                              </div>
+
+                              {/* Textos Editáveis do Timbrado (Editar ou Ocultar cada linha) */}
+                              <div className="p-2.5 rounded-lg bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-1">
+                                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                                    Textos do Timbrado (Editar ou Ocultar)
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    Deixe vazio para usar o texto padrão oficial
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  {/* 1ª Linha: Estado / Ente Federativo */}
+                                  <div className="space-y-0.5">
+                                    <div className="flex items-center justify-between gap-1">
+                                      <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                        1ª Linha — Estado / Ente:
+                                      </label>
+                                      {redatorPersonalizacao.estadoCabecalhoCustom.trim() && (
+                                        <button
+                                          type="button"
+                                          onClick={() => updateRedatorPersonalizacao({ estadoCabecalhoCustom: '' })}
+                                          className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                          title="Restaurar texto padrão (ESTADO DO RIO DE JANEIRO)"
+                                        >
+                                          Restaurar
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        value={redatorPersonalizacao.estadoCabecalhoCustom}
+                                        onChange={e => updateRedatorPersonalizacao({ estadoCabecalhoCustom: e.target.value })}
+                                        disabled={!redatorPersonalizacao.mostrarEstado}
+                                        placeholder={ESTADO_CABECALHO_PADRAO}
+                                        className={`flex-1 min-w-0 px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs ${
+                                          !redatorPersonalizacao.mostrarEstado ? 'opacity-50 line-through' : ''
+                                        }`}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => updateRedatorPersonalizacao({ mostrarEstado: !redatorPersonalizacao.mostrarEstado })}
+                                        title={redatorPersonalizacao.mostrarEstado ? 'Ocultar linha do Estado no timbrado' : 'Exibir linha do Estado no timbrado'}
+                                        className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
+                                          redatorPersonalizacao.mostrarEstado
+                                            ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                            : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                                        }`}
+                                      >
+                                        {redatorPersonalizacao.mostrarEstado ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                                        <span>{redatorPersonalizacao.mostrarEstado ? 'Visível' : 'Oculto'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {/* 2ª Linha: Prefeitura / Instituição */}
+                                  <div className="space-y-0.5">
+                                    <div className="flex items-center justify-between gap-1">
+                                      <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                        2ª Linha — Prefeitura / Instituição:
+                                      </label>
+                                      {redatorPersonalizacao.prefeituraCabecalhoCustom.trim() && (
+                                        <button
+                                          type="button"
+                                          onClick={() => updateRedatorPersonalizacao({ prefeituraCabecalhoCustom: '' })}
+                                          className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                          title="Restaurar texto padrão (PREFEITURA MUNICIPAL DE RIO CLARO)"
+                                        >
+                                          Restaurar
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        value={redatorPersonalizacao.prefeituraCabecalhoCustom}
+                                        onChange={e => updateRedatorPersonalizacao({ prefeituraCabecalhoCustom: e.target.value })}
+                                        disabled={!redatorPersonalizacao.mostrarPrefeituraCabecalho}
+                                        placeholder={PREFEITURA_CABECALHO_PADRAO}
+                                        className={`flex-1 min-w-0 px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs ${
+                                          !redatorPersonalizacao.mostrarPrefeituraCabecalho ? 'opacity-50 line-through' : ''
+                                        }`}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => updateRedatorPersonalizacao({ mostrarPrefeituraCabecalho: !redatorPersonalizacao.mostrarPrefeituraCabecalho })}
+                                        title={redatorPersonalizacao.mostrarPrefeituraCabecalho ? 'Ocultar linha da Prefeitura no timbrado' : 'Exibir linha da Prefeitura no timbrado'}
+                                        className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
+                                          redatorPersonalizacao.mostrarPrefeituraCabecalho
+                                            ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                            : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                                        }`}
+                                      >
+                                        {redatorPersonalizacao.mostrarPrefeituraCabecalho ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                                        <span>{redatorPersonalizacao.mostrarPrefeituraCabecalho ? 'Visível' : 'Oculto'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {/* 3ª Linha: Secretaria / Órgão */}
+                                  <div className="space-y-0.5">
+                                    <div className="flex items-center justify-between gap-1">
+                                      <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                        3ª Linha — Secretaria / Órgão:
+                                      </label>
+                                      {estiloEditSubtitulo.trim() && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setEstiloEditSubtitulo('')}
+                                          className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                          title="Voltar a usar o nome da Secretaria do documento"
+                                        >
+                                          Restaurar
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        value={estiloEditSubtitulo}
+                                        onChange={e => setEstiloEditSubtitulo(e.target.value)}
+                                        disabled={!redatorPersonalizacao.mostrarSecretariaCabecalho}
+                                        placeholder={redatorSecretaria || 'Ex: GABINETE DO PREFEITO'}
+                                        className={`flex-1 min-w-0 px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs ${
+                                          !redatorPersonalizacao.mostrarSecretariaCabecalho ? 'opacity-50 line-through' : ''
+                                        }`}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => updateRedatorPersonalizacao({ mostrarSecretariaCabecalho: !redatorPersonalizacao.mostrarSecretariaCabecalho })}
+                                        title={redatorPersonalizacao.mostrarSecretariaCabecalho ? 'Ocultar linha da Secretaria / Órgão no timbrado' : 'Exibir linha da Secretaria / Órgão no timbrado'}
+                                        className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
+                                          redatorPersonalizacao.mostrarSecretariaCabecalho
+                                            ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                            : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                                        }`}
+                                      >
+                                        {redatorPersonalizacao.mostrarSecretariaCabecalho ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                                        <span>{redatorPersonalizacao.mostrarSecretariaCabecalho ? 'Visível' : 'Oculto'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {/* 4ª Linha: Setor / Departamento */}
+                                  <div className="space-y-0.5">
+                                    <div className="flex items-center justify-between gap-1">
+                                      <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                        4ª Linha — Setor / Departamento:
+                                      </label>
+                                      {redatorPersonalizacao.setorCabecalhoCustom.trim() && (
+                                        <button
+                                          type="button"
+                                          onClick={() => updateRedatorPersonalizacao({ setorCabecalhoCustom: '' })}
+                                          className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                          title="Voltar a usar o Setor de Origem do documento"
+                                        >
+                                          Restaurar
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        value={redatorPersonalizacao.setorCabecalhoCustom}
+                                        onChange={e => updateRedatorPersonalizacao({ setorCabecalhoCustom: e.target.value })}
+                                        disabled={redatorPersonalizacao.posicaoSetorCabecalho === 'OCULTO'}
+                                        placeholder={redatorSetorOrigem || 'Usar setor de origem do documento'}
+                                        className={`flex-1 min-w-0 px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs ${
+                                          redatorPersonalizacao.posicaoSetorCabecalho === 'OCULTO' ? 'opacity-50 line-through' : ''
+                                        }`}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateRedatorPersonalizacao({
+                                            posicaoSetorCabecalho:
+                                              redatorPersonalizacao.posicaoSetorCabecalho === 'OCULTO'
+                                                ? 'ABAIXO_SECRETARIA'
+                                                : 'OCULTO',
+                                          })
+                                        }
+                                        title={
+                                          redatorPersonalizacao.posicaoSetorCabecalho === 'OCULTO'
+                                            ? 'Exibir Setor / Departamento no timbrado'
+                                            : 'Ocultar Setor / Departamento no timbrado'
+                                        }
+                                        className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
+                                          redatorPersonalizacao.posicaoSetorCabecalho !== 'OCULTO'
+                                            ? 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                            : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                                        }`}
+                                      >
+                                        {redatorPersonalizacao.posicaoSetorCabecalho !== 'OCULTO' ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                                        <span>{redatorPersonalizacao.posicaoSetorCabecalho !== 'OCULTO' ? 'Visível' : 'Oculto'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
                                 </div>
                               </div>
 
@@ -19965,9 +21572,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                                 {(
                                   [
                                     { key: 'mostrarBrasao', label: 'Brasão Oficial', tip: 'Desative ao imprimir em papel pré-timbrado da gráfica' },
-                                    { key: 'mostrarEstado', label: 'Estado do RJ', tip: 'Exibir linha "ESTADO DO RIO DE JANEIRO"' },
-                                    { key: 'mostrarPrefeituraCabecalho', label: 'Prefeitura no Cabeçalho', tip: 'Exibir linha "PREFEITURA MUNICIPAL DE RIO CLARO"' },
-                                    { key: 'mostrarSecretariaCabecalho', label: 'Secretaria / Órgão', tip: 'Exibir nome da Secretaria ou Órgão no cabeçalho' },
+                                    { key: 'mostrarEstado', label: 'Estado do RJ', tip: 'Exibir ou ocultar a 1ª linha do timbrado' },
+                                    { key: 'mostrarPrefeituraCabecalho', label: 'Prefeitura no Cabeçalho', tip: 'Exibir ou ocultar a 2ª linha do timbrado' },
+                                    { key: 'mostrarSecretariaCabecalho', label: 'Secretaria / Órgão', tip: 'Exibir ou ocultar o nome da Secretaria ou Órgão no cabeçalho' },
                                     { key: 'mostrarBordaCabecalho', label: 'Linha Divisória', tip: 'Exibir linha horizontal abaixo do cabeçalho' },
                                     { key: 'mostrarPrefeituraDestinatario', label: 'Prefeitura no Destinatário', tip: 'Desative em Ofícios para órgãos externos (MP, Câmara, empresas)' },
                                   ] as const
@@ -21467,7 +23074,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     }}
                   />
 
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
+                  <div
+                    className="mb-14 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
                     <p className="font-semibold text-slate-800">
                       {redatorFecho || getDocumentTypeDefinition(redatorTipo).defaultFecho}
                     </p>
@@ -21492,7 +23111,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
+                  <div
+                    className="mb-14 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
                     <p className="font-semibold">{redatorFecho || 'Termos em que, pede e espera deferimento.'}</p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -21523,7 +23154,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
+                  <div
+                    className="mb-14 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
                     <p className="font-medium">{redatorFecho}</p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -21553,7 +23196,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
                     }}
                   />
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
+                  <div
+                    className="mb-14 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
                     <p className="font-medium">{redatorFecho}</p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -21619,7 +23274,19 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   />
 
                   {/* Fecho */}
-                  <div className="mb-14 font-sans text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteFecho), textAlign: redatorTipografia.alinhamentoFecho || 'left' }}>
+                  <div
+                    className="mb-14 font-sans text-slate-800"
+                    style={{
+                      fontSize: ptToScreenFontSize(redatorTipografia.fecho, 'print'),
+                      fontFamily: sectionFontToCss(redatorTipografia.fonteFecho),
+                      textAlign: redatorTipografia.alinhamentoFecho || 'left',
+                      ...(normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm) > 0 &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'center' &&
+                      (redatorTipografia.alinhamentoFecho || 'left') !== 'right'
+                        ? { paddingLeft: `${normalizeFechoRecuoCm(redatorTipografia.recuoFechoCm).toFixed(2)}cm` }
+                        : {}),
+                    }}
+                  >
                     <p className="font-medium">{redatorFecho}</p>
                   </div>
                 </div>
@@ -23196,10 +24863,22 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 })()}
               </div>
 
-              <div className="space-y-1.5">
-                <label className="block font-bold text-slate-700 dark:text-slate-200">
-                  Motivo / Justificativa da Edição <span className="text-amber-600">*</span>
-                </label>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block font-bold text-slate-700 dark:text-slate-200">
+                    Motivo / Justificativa da Edição <span className="text-amber-600">*</span>
+                  </label>
+                  {editDocMotivo.trim() && (
+                    <button
+                      type="button"
+                      disabled={isSavingDocEdit}
+                      onClick={() => setEditDocMotivo('')}
+                      className="text-[10.5px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      Limpar
+                    </button>
+                  )}
+                </div>
                 <input
                   type="text"
                   required
@@ -23209,6 +24888,57 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
                   autoFocus
                 />
+                <div className="space-y-1.5">
+                  <p className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                    Sugestões rápidas (clique para carregar ou combinar):
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      'Correção ortográfica / erro material',
+                      'Ajuste de formatação e layout',
+                      'Inclusão / correção de Processo SEI',
+                      'Atualização de destinatário ou setor',
+                      'Complementação de informações no texto',
+                      'Ajuste de data, vocativo ou fecho',
+                      'Correção de dados do signatário / comissão',
+                      'Atendimento à revisão da chefia',
+                    ].map(motivoSugerido => {
+                      const partesAtuais = editDocMotivo
+                        .split(';')
+                        .map(p => p.trim())
+                        .filter(Boolean);
+                      const jaSelecionado = partesAtuais.some(
+                        p => p.toLowerCase() === motivoSugerido.toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={motivoSugerido}
+                          type="button"
+                          disabled={isSavingDocEdit}
+                          onClick={() => {
+                            if (jaSelecionado) {
+                              const restantes = partesAtuais.filter(
+                                p => p.toLowerCase() !== motivoSugerido.toLowerCase()
+                              );
+                              setEditDocMotivo(restantes.join('; '));
+                            } else if (partesAtuais.length === 0) {
+                              setEditDocMotivo(motivoSugerido);
+                            } else {
+                              setEditDocMotivo([...partesAtuais, motivoSugerido].join('; '));
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                            jaSelecionado
+                              ? 'bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-100 border-amber-400 dark:border-amber-600 font-semibold'
+                              : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:border-amber-300 dark:hover:border-amber-700'
+                          }`}
+                        >
+                          {jaSelecionado ? `✓ ${motivoSugerido}` : `+ ${motivoSugerido}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
                   O número oficial <strong>{editingSavedDoc.numero}</strong> será mantido e esta justificativa será gravada permanentemente na aba <strong>Logs (Auditoria)</strong>.
                 </p>
@@ -23459,6 +25189,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           }
           currentUser={currentUser}
           isSyncingCloud={isSyncingDossiesCloud}
+          syncErrorMsg={dossieCloudSyncError}
+          onForceSyncCloud={handleForceSyncDossiesCloud}
           onGerarPecaNoRedator={handleGerarPecaDoDossie}
           onAbrirDocumentoNoRedator={(doc) => {
             setIsProcessosDossieOpen(false);
@@ -23483,7 +25215,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         />
       )}
 
-      {/* Modal Central de Integrações SGEP & SGRH (PMRC-BRIDGE v1) */}
+      {/* Modal Central de Integrações SGEP & SGRH (PMRC-BRIDGE v1 + Arquivamento Drive Padrão SGEP) */}
       {currentUser && (
         <IntegracaoSistemasModal
           isOpen={isIntegracaoModalOpen}
@@ -23501,12 +25233,65 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           }
           dossiesDisponiveis={dossiesVisiveisEscopo}
           cloudInboxExtra={integracaoCloudInbox}
+          driveDossiesConfigurado={driveDossiesConfigurado}
           onMirrorToGasCloud={handleMirrorIntegracaoToGasCloud}
+          onArchivePdfToDriveDossier={handleArchivePdfToDriveDossier}
+          onSaveDriveDossiersFolderId={handleSaveDriveDossiersFolderId}
           onRecriarNoRedator={handleRecriarDocumentoIntegrado}
           onCatalogarNoLivro={(doc) => handleCatalogarDocumentoIntegrado(doc)}
           onEmitirMemorandoNoRedator={handleEmitirMemorandoIntegracao}
           onVincularAoDossie={handleVincularIntegradoAoDossie}
           onShowToast={(msg, title, isError) => showToast(msg, title, isError)}
+        />
+      )}
+
+      {/* Modal de Histórico Visual de Versões (Comparação Lado a Lado + Restauração em 1 Clique) */}
+      {currentUser && (
+        <HistoricoVersoesModal
+          isOpen={isHistoricoVersoesOpen}
+          onClose={() => setIsHistoricoVersoesOpen(false)}
+          documentoAtual={
+            editingSavedDoc && redatorNumero
+              ? {
+                  tipoDocumento: editingSavedDoc.tipoDocumento,
+                  numero: editingSavedDoc.numero,
+                  secretaria: editingSavedDoc.secretaria || '',
+                  assunto: redatorAssunto,
+                  destinatario: redatorDestinatario,
+                  processoSei: redatorProcessoSei,
+                  conteudo: redatorTexto,
+                  totalEdicoes: Number(editingSavedDoc.totalEdicoes || 0),
+                  autorOriginal: editingSavedDoc.elaboradoPor || editingSavedDoc.servidor || editingSavedDoc.usuario || '',
+                  ultimaEdicaoPor: editingSavedDoc.ultimaEdicaoPor,
+                  ultimaEdicaoEm: editingSavedDoc.ultimaEdicaoEm,
+                }
+              : null
+          }
+          versoes={historicoVersoesLista}
+          isLoading={isLoadingHistoricoVersoes}
+          errorMsg={historicoVersoesError}
+          onRecarregar={() => void handleAbrirHistoricoVersoes()}
+          onRestaurarVersao={handleRestaurarVersaoHistorico}
+        />
+      )}
+
+      {/* Aviso de 60 segundos antes do bloqueio automático + Tela de Bloqueio para PC Compartilhado */}
+      {currentUser && !isSessionLocked && (
+        <SessionInactivityWarningBanner
+          remainingSeconds={sessionRemainingSeconds}
+          onRenew={handleRenewSessionClock}
+        />
+      )}
+      {currentUser && (
+        <SessionLockScreen
+          isLocked={isSessionLocked}
+          userName={currentUser.nome}
+          userMatricula={currentUser.matricula}
+          userSecretaria={currentUser.secretaria}
+          isVerifying={isUnlockingSession}
+          unlockError={sessionUnlockError}
+          onUnlock={handleUnlockSessionWithPassword}
+          onSwitchUserLogout={handleLogout}
         />
       )}
 
@@ -23631,6 +25416,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         progress={syncNuvemProgress}
         onReverificar={handleAbrirVerificacaoNuvem}
         onSalvarSelecionados={handleSalvarPendenciasNaNuvem}
+        integrityAudit={syncNuvemIntegrityAudit}
+        gasBackendVersion={gasBackendVersion || null}
       />
 
       {/* Indicador de Conexão Offline */}

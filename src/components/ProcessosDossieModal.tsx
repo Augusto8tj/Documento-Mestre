@@ -85,6 +85,8 @@ interface ProcessosDossieModalProps {
   activeSecretaria: string;
   currentUser: UsuarioSistema | null;
   isSyncingCloud?: boolean;
+  syncErrorMsg?: string | null;
+  onForceSyncCloud?: () => void;
   onGerarPecaNoRedator: (
     dossie: DossieProcesso,
     etapa: EtapaRitoTemplate,
@@ -125,6 +127,8 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
   activeSecretaria,
   currentUser,
   isSyncingCloud = false,
+  syncErrorMsg = null,
+  onForceSyncCloud,
   onGerarPecaNoRedator,
   onAbrirDocumentoNoRedator,
   onVisualizarDocumento,
@@ -136,18 +140,29 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
   const [filtroTipo, setFiltroTipo] = useState<'TODOS' | TipoProcessoDossie>('TODOS');
   const [isCreatingNew, setIsCreatingNew] = useState(false);
 
+  const secretariasEfetivas = useMemo(() => {
+    const cleaned = (secretariasDisponiveis || []).map(s => String(s || '').trim()).filter(Boolean);
+    if (cleaned.length > 0) return cleaned;
+    const fallback = (activeSecretaria && activeSecretaria !== 'TODAS' ? activeSecretaria : '')
+      || currentUser?.secretaria
+      || 'Secretaria Municipal de Administração';
+    return [fallback];
+  }, [secretariasDisponiveis, activeSecretaria, currentUser?.secretaria]);
+
   // Form Novo Dossiê
   const [novoTipo, setNovoTipo] = useState<TipoProcessoDossie>('SINDICANCIA');
   const [novoTitulo, setNovoTitulo] = useState('');
   const [novoNumeroProc, setNovoNumeroProc] = useState('');
   const [novaPortaria, setNovaPortaria] = useState('');
-  const [novaSecretaria, setNovaSecretaria] = useState(activeSecretaria || 'Secretaria Municipal de Administração');
+  const [novaSecretaria, setNovaSecretaria] = useState(secretariasEfetivas[0] || 'Secretaria Municipal de Administração');
   const [novaDataInicio, setNovaDataInicio] = useState(hojeISO());
   const [novoPrazoDias, setNovoPrazoDias] = useState(30);
   const [novoSigiloso, setNovoSigiloso] = useState(true);
   const [novaComissao, setNovaComissao] = useState<MembroComissao[]>(DEFAULT_COMISSAO.map(m => ({ ...m })));
   const [novasVariaveis, setNovasVariaveis] = useState<DossieVariaveisDocumentos>({ ...DEFAULT_DOSSIE_VARIAVEIS });
   const [mostrarVarsNovo, setMostrarVarsNovo] = useState(false);
+  const [formNovoErro, setFormNovoErro] = useState<string>('');
+  const novoTituloInputRef = useRef<HTMLInputElement>(null);
 
   // Preenchimento inteligente com IA na Trilha Guiada
   const [usarIAPreenchimento, setUsarIAPreenchimento] = useState(true);
@@ -279,20 +294,28 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
     setNovoTitulo('');
     setNovoNumeroProc('');
     setNovaPortaria('');
-    setNovaSecretaria(activeSecretaria || secretariasDisponiveis[0] || 'Secretaria Municipal de Administração');
+    const defaultSec = (activeSecretaria && activeSecretaria !== 'TODAS' && secretariasEfetivas.includes(activeSecretaria))
+      ? activeSecretaria
+      : secretariasEfetivas[0] || 'Secretaria Municipal de Administração';
+    setNovaSecretaria(defaultSec);
     setNovaDataInicio(hojeISO());
     setNovaComissao(DEFAULT_COMISSAO.map(m => ({ ...m })));
     setNovasVariaveis({ ...DEFAULT_DOSSIE_VARIAVEIS });
     setMostrarVarsNovo(false);
+    setFormNovoErro('');
     setIsCreatingNew(true);
   };
 
   const handleCriarDossie = (e: React.FormEvent) => {
     e.preventDefault();
     if (!novoTitulo.trim()) {
+      setFormNovoErro('Informe um título ou identificação curta para o processo/dossiê antes de salvar.');
       onShowToast('Informe um título ou identificador curto para o processo/dossiê.');
+      novoTituloInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      novoTituloInputRef.current?.focus();
       return;
     }
+    setFormNovoErro('');
     const nowIso = new Date().toISOString();
     const variaveisSanitizadas: DossieVariaveisDocumentos = {
       ...DEFAULT_DOSSIE_VARIAVEIS,
@@ -300,6 +323,7 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
         Object.entries(novasVariaveis).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])
       ) as Partial<DossieVariaveisDocumentos>),
     };
+    const secretariaFinal = novaSecretaria || secretariasEfetivas[0] || currentUser?.secretaria || 'Secretaria Municipal de Administração';
     const novo: DossieProcesso = {
       id: `DOS-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
       tipo: novoTipo,
@@ -307,7 +331,7 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
       titulo: novoTitulo.trim(),
       numeroProcesso: novoNumeroProc.trim(),
       portariaInstauracao: novaPortaria.trim(),
-      secretaria: novaSecretaria || activeSecretaria,
+      secretaria: secretariaFinal,
       dataInstauracao: novaDataInicio || hojeISO(),
       prazoDias: Math.max(1, Number(novoPrazoDias) || TIPO_PROCESSO_META[novoTipo].prazoPadraoDias),
       prorrogacoes: [],
@@ -327,10 +351,12 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
       atualizadoEm: nowIso,
     };
     onSaveDossie(novo);
+    setFiltroTipo('TODOS');
+    setSearchList('');
     onSelectDossieId(novo.id);
     setIsCreatingNew(false);
     setActiveTab('TRILHA');
-    onShowToast(`Dossiê "${novo.titulo}" criado e pronto para condução!`);
+    onShowToast(`Dossiê "${novo.titulo}" criado e salvo!`);
   };
 
   const handleAplicarComissaoSalva = (nomeComissao: string, alvo: 'NOVO' | 'ATUAL') => {
@@ -496,6 +522,27 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
           </div>
         </div>
 
+        {syncErrorMsg && (
+          <div className="px-4 sm:px-6 py-2.5 bg-amber-50 dark:bg-amber-950/60 border-b border-amber-300 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="truncate">
+                <strong>Aviso de sincronização na nuvem:</strong> {syncErrorMsg} (seus dados foram preservados neste computador).
+              </span>
+            </div>
+            {onForceSyncCloud && (
+              <button
+                type="button"
+                onClick={onForceSyncCloud}
+                disabled={isSyncingCloud}
+                className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] whitespace-nowrap cursor-pointer"
+              >
+                {isSyncingCloud ? 'Salvando...' : 'Tentar salvar na nuvem'}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Corpo Principal Split: Sidebar Esquerda + Painel Direito */}
         <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
           {/* Coluna Esquerda: Lista de Dossiês */}
@@ -645,7 +692,7 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
           <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-white dark:bg-slate-900">
             {isCreatingNew ? (
               <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-                <form onSubmit={handleCriarDossie} className="max-w-3xl mx-auto space-y-5">
+                <form onSubmit={handleCriarDossie} noValidate className="max-w-3xl mx-auto space-y-5">
                   <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
                     <div>
                       <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
@@ -704,12 +751,19 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                         Título / Identificação Curta do Processo *
                       </label>
                       <input
+                        ref={novoTituloInputRef}
                         type="text"
-                        required
                         value={novoTitulo}
-                        onChange={e => setNovoTitulo(e.target.value)}
+                        onChange={e => {
+                          setNovoTitulo(e.target.value);
+                          if (formNovoErro) setFormNovoErro('');
+                        }}
                         placeholder="Ex: Sindicância 001/2026 — Apuração de Faltas / Unidade Saúde"
-                        className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        className={`w-full px-3 py-2 text-xs rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-white ${
+                          formNovoErro
+                            ? 'border-rose-500 ring-2 ring-rose-500/30'
+                            : 'border-slate-300 dark:border-slate-700'
+                        }`}
                       />
                     </div>
 
@@ -748,7 +802,7 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                         onChange={e => setNovaSecretaria(e.target.value)}
                         className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                       >
-                        {secretariasDisponiveis.map(sec => (
+                        {secretariasEfetivas.map(sec => (
                           <option key={sec} value={sec}>
                             {sec}
                           </option>
@@ -964,6 +1018,13 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                     </span>
                   </label>
 
+                  {formNovoErro && (
+                    <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>{formNovoErro}</span>
+                    </div>
+                  )}
+
                   <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                     {dossies.length > 0 && (
                       <button
@@ -976,7 +1037,7 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                     )}
                     <button
                       type="submit"
-                      className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow"
+                      className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow cursor-pointer"
                     >
                       Criar Processo / Dossiê
                     </button>
@@ -1654,6 +1715,26 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                   {/* ABA 3: COMISSÃO, PRAZOS & NOTAS */}
                   {activeTab === 'COMISSAO' && (
                     <div className="space-y-5 max-w-4xl">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs">
+                        <span className="text-slate-600 dark:text-slate-300">
+                          {isSyncingCloud
+                            ? 'Salvando alterações na nuvem...'
+                            : syncErrorMsg
+                            ? 'Salvo localmente (pendente de sincronia na nuvem).'
+                            : 'Alterações gravadas automaticamente com sincronização em nuvem.'}
+                        </span>
+                        {onForceSyncCloud && (
+                          <button
+                            type="button"
+                            onClick={onForceSyncCloud}
+                            disabled={isSyncingCloud}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            <CloudCheck className="w-3.5 h-3.5" />
+                            {isSyncingCloud ? 'Salvando...' : 'Salvar agora na Nuvem'}
+                          </button>
+                        )}
+                      </div>
                       {/* Metadados editáveis */}
                       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-3">
                         <h4 className="text-xs font-extrabold uppercase tracking-wide text-slate-700 dark:text-slate-200">

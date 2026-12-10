@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { RegistroNumeracao } from '../mockData';
+import type { CloudIntegrityDiagnostic } from '../utils/provisionalVersions';
 
 export type PendenciaNuvemMotivo =
   | 'AUSENTE_NA_PLANILHA'
@@ -48,6 +49,8 @@ interface SincronizarNuvemModalProps {
   progress: { current: number; total: number } | null;
   onReverificar: () => void;
   onSalvarSelecionados: () => void;
+  integrityAudit?: CloudIntegrityDiagnostic | null;
+  gasBackendVersion?: string | null;
 }
 
 const MOTIVO_META: Record<
@@ -98,6 +101,8 @@ export const SincronizarNuvemModal: React.FC<SincronizarNuvemModalProps> = ({
   progress,
   onReverificar,
   onSalvarSelecionados,
+  integrityAudit,
+  gasBackendVersion,
 }) => {
   if (!isOpen) return null;
 
@@ -191,6 +196,70 @@ export const SincronizarNuvemModal: React.FC<SincronizarNuvemModalProps> = ({
             </div>
           </div>
 
+          {/* Painel de Auditoria de Integridade da Nuvem */}
+          {!isScanning && !scanError && integrityAudit && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/40 p-3.5 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
+                  <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>Auditoria de Integridade da Nuvem</span>
+                </div>
+                {gasBackendVersion && (
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                      integrityAudit.isGasOutdatedForIdempotency
+                        ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800'
+                        : 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-800'
+                    }`}
+                  >
+                    Planilha Apps Script v{gasBackendVersion}
+                    {integrityAudit.isGasOutdatedForIdempotency ? ' (Atualize p/ v5.0)' : ' ✓ Blindado'}
+                  </span>
+                )}
+              </div>
+
+              {integrityAudit.isGasOutdatedForIdempotency && (
+                <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/80 text-[11px] text-amber-900 dark:text-amber-200">
+                  <strong>Recomendação crítica:</strong> atualize o script do Google Apps Script para a <strong>v5.0</strong> (disponível no Hub Técnico) para ativar a chave anti-duplicidade (idempotência), gravação imediata (<code>flush</code>), leitura sem bloqueio e proteção contra fórmulas quebradas no texto.
+                </div>
+              )}
+
+              {integrityAudit.duplicateNumbers.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/80 space-y-1 text-[11px] text-rose-900 dark:text-rose-200">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                    <span>
+                      {integrityAudit.duplicateNumbers.length} número(s) duplicado(s) detectado(s) na planilha:
+                    </span>
+                  </p>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {integrityAudit.duplicateNumbers.slice(0, 5).map((dup, idx) => (
+                      <li key={idx}>
+                        <strong>{dup.tipoDocumento} {dup.numero}</strong> ({dup.secretaria}) — {dup.count} registros ({dup.autores.join(', ')})
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                <span>
+                  Registros na nuvem sem corpo integral: <strong className={integrityAudit.cloudMissingContentCount > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}>{integrityAudit.cloudMissingContentCount}</strong>
+                </span>
+                {integrityAudit.foreignLocalSnapshotsCount > 0 && (
+                  <span className="text-blue-700 dark:text-blue-300">
+                    • {integrityAudit.foreignLocalSnapshotsCount} cache(s) de outro(s) servidor(es) neste PC isolado(s) automaticamente
+                  </span>
+                )}
+                {integrityAudit.duplicateNumbers.length === 0 && !integrityAudit.isGasOutdatedForIdempotency && (
+                  <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                    ✓ Nenhuma colisão de numeração detectada
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Barra de Progresso */}
           {isSyncing && progress && (
             <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 p-3.5 space-y-2">
@@ -280,7 +349,7 @@ export const SincronizarNuvemModal: React.FC<SincronizarNuvemModalProps> = ({
                 </label>
                 {errosCount > 0 && (
                   <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400">
-                    {errosCount} falha(s) — verifique se o GAS v4.7 está implantado
+                    {errosCount} falha(s) — verifique se o GAS v5.0 está implantado
                   </span>
                 )}
               </div>

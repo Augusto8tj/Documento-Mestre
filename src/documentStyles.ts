@@ -20,10 +20,13 @@ export interface PersonalizacaoDocumentoConfig {
   // Cabeçalho & Identidade
   mostrarBrasao: boolean;
   mostrarEstado: boolean;
+  estadoCabecalhoCustom: string;
   mostrarPrefeituraCabecalho: boolean;
+  prefeituraCabecalhoCustom: string;
   mostrarSecretariaCabecalho: boolean;
   mostrarBordaCabecalho: boolean;
   posicaoSetorCabecalho: PosicaoSetorCabecalho;
+  setorCabecalhoCustom: string;
 
   // Endereço, CNPJ & Contato (Secretarias com endereços diversos)
   localEndereco: LocalEnderecoDocumento;
@@ -50,6 +53,8 @@ export interface PersonalizacaoDocumentoConfig {
   rodapeTextoCustom: string;
 }
 
+export const ESTADO_CABECALHO_PADRAO = 'ESTADO DO RIO DE JANEIRO';
+export const PREFEITURA_CABECALHO_PADRAO = 'PREFEITURA MUNICIPAL DE RIO CLARO';
 export const ENDERECO_SEDE_PMRC = 'Av. João Batista Portugal, nº 230';
 export const ENDERECO_SEDE_PMRC_COMPLETO = 'Av. João Batista Portugal, nº 230 – Centro – Rio Claro/RJ – CEP 27460-000';
 export const CNPJ_PMRC = 'CNPJ: 29.051.216/0001-68';
@@ -57,10 +62,13 @@ export const CNPJ_PMRC = 'CNPJ: 29.051.216/0001-68';
 export const DEFAULT_PERSONALIZACAO_DOC: PersonalizacaoDocumentoConfig = {
   mostrarBrasao: true,
   mostrarEstado: true,
+  estadoCabecalhoCustom: '',
   mostrarPrefeituraCabecalho: true,
+  prefeituraCabecalhoCustom: '',
   mostrarSecretariaCabecalho: true,
   mostrarBordaCabecalho: true,
   posicaoSetorCabecalho: 'ABAIXO_SECRETARIA',
+  setorCabecalhoCustom: '',
   localEndereco: 'CABECALHO',
   usarEnderecoCustom: false,
   enderecoCustom: '',
@@ -126,6 +134,7 @@ export interface PerfilEstiloDocumental {
     alinhamentoMetadados?: 'left' | 'center' | 'right' | 'justify';
     alinhamentoVocativo?: 'left' | 'center' | 'right';
     alinhamentoFecho?: 'left' | 'center' | 'right' | 'justify';
+    recuoFechoCm?: number;
   };
 }
 
@@ -345,13 +354,16 @@ export function normalizePersonalizacaoDoc(
   return {
     mostrarBrasao: raw.mostrarBrasao !== false,
     mostrarEstado: raw.mostrarEstado !== false,
+    estadoCabecalhoCustom: typeof raw.estadoCabecalhoCustom === 'string' ? raw.estadoCabecalhoCustom : '',
     mostrarPrefeituraCabecalho: raw.mostrarPrefeituraCabecalho !== false,
+    prefeituraCabecalhoCustom: typeof raw.prefeituraCabecalhoCustom === 'string' ? raw.prefeituraCabecalhoCustom : '',
     mostrarSecretariaCabecalho: raw.mostrarSecretariaCabecalho !== false,
     mostrarBordaCabecalho: raw.mostrarBordaCabecalho !== false,
     posicaoSetorCabecalho:
       posSetor === 'ACIMA_SECRETARIA' || posSetor === 'OCULTO' || posSetor === 'ABAIXO_SECRETARIA'
         ? posSetor
         : DEFAULT_PERSONALIZACAO_DOC.posicaoSetorCabecalho,
+    setorCabecalhoCustom: typeof raw.setorCabecalhoCustom === 'string' ? raw.setorCabecalhoCustom : '',
     localEndereco:
       locEnd === 'CABECALHO' || locEnd === 'RODAPE' || locEnd === 'AMBOS' || locEnd === 'OCULTO'
         ? locEnd

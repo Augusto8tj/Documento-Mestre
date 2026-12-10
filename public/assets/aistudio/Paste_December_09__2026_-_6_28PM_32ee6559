@@ -1,0 +1,1388 @@
+// =================================================================
+//       SGEP Web Backend - Google Apps Script (v1.66.1 - Produção)
+// =================================================================
+//  Changelog v1.66.1 (09/07/2026):
+//    - [FIX CRÍTICO] generateAndSavePdf: Troca de .clear() por .removeFromParent()
+//      nas seções de Header e Footer para eliminar a margem superior fantasma.
+//    - [FIX] Ajuste de margens físicas zero via atributos estruturais do Body.
+//    - [ESTABILIDADE] Versão consolidada para sincronia com Frontend v1.66.1.
+// =================================================================
+
+const SCRIPT_PROPERTY_SPREADSHEET_ID = 'SGEP_SPREADSHEET_ID';
+const PROFILE_PHOTOS_FOLDER_ID       = 'PROFILE_PHOTOS_FOLDER_ID';
+const SERVER_DOSSIERS_FOLDER_ID      = 'SERVER_DOSSIERS_FOLDER_ID';
+const SUPPORT_DOCS_FOLDER_ID         = 'SUPPORT_DOCS_FOLDER_ID';
+const CANDIDATES_SPREADSHEET_ID      = 'CANDIDATES_SPREADSHEET_ID';
+
+const ADMIN_EMAIL         = 'rh.pmrc.rioclaro@gmail.com';
+const ESTAGIO_PRAZO_DIAS  = 365;
+const DEADLINE_THRESHOLDS = [60, 30, 15, 7, 1];
+
+// =================================================================
+//       ROTEADORES PRINCIPAIS
+// =================================================================
+
+function doOptions(e) {
+  return ContentService.createTextOutput('').setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  let response;
+  try {
+    const requestData = JSON.parse(e.postData.contents);
+    const action = requestData.action;
+    if (!action) throw new Error('Nenhuma "action" foi especificada na requisição.');
+
+    let result;
+    switch (action) {
+      case 'createRecord':         result = createRecord(requestData);         break;
+      case 'updateRecord':         result = updateRecord(requestData);         break;
+      case 'deleteRecord':         result = deleteRecord(requestData);         break;
+      case 'deleteRecordsByIds':   result = deleteRecordsByIds(requestData);   break;
+      case 'getSheetData':         result = getSheetData(requestData);         break;
+      case 'getFilteredData':      result = getFilteredData(requestData);      break;
+      case 'getImageAsBase64':     result = getImageAsBase64(requestData);     break;
+      case 'uploadFileToDrive':    result = uploadFileToDrive(requestData);    break;
+      case 'generateAndSavePdf':   result = generateAndSavePdf(requestData);   break;
+      case 'checkDeadlines':       result = runDailyDeadlineCheck();           break;
+      case 'listSupportDocuments': result = listSupportDocuments();            break;
+      case 'deleteFileFromDrive':  result = deleteFileFromDrive(requestData);  break;
+      case 'sendEmail':            result = sendEmail(requestData);            break;
+      case 'getCandidateData':     result = getCandidateData(requestData);     break;
+      case 'logAuditAction':
+        log(
+          'AUDIT',
+          requestData.actionToLog,
+          requestData.details || {},
+          requestData.userNameOverride,
+          requestData.userMatriculaOverride,
+          requestData.userEmailOverride
+        );
+        result = { success: true };
+        break;
+      case 'getAuditLogs':         result = getAuditLogs();                    break;
+      case 'clearAuditLogs':       result = clearAuditLogs(requestData);       break;
+      case 'deleteAuditLogsByIds': result = deleteAuditLogsByIds(requestData); break;
+      case 'getServerFolderUrl':   result = getServerFolderUrl(requestData);   break;
+      case 'listServerDocuments':  result = listServerDocuments(requestData);  break;
+      case 'setAppBaseUrl':        result = setAppBaseUrl(requestData);        break;
+      case 'saveDriveFolderIds':   result = saveDriveFolderIds(requestData);   break;
+      case 'getScriptProperties':  result = getScriptProperties();             break;
+      case 'getDashboardOverview': result = getDashboardOverview();            break;
+      case 'testConnection':
+        result = {
+          success: true,
+          data: {
+            message: 'Conexão com o backend v1.66.1 OK!',
+            version: '1.66.1'
+          }
+        };
+        break;
+      default:
+        throw new Error(`Ação desconhecida: ${action}`);
+    }
+
+    response = result || { success: false, error: `Ação '${action}' não retornou um resultado.` };
+  } catch (error) {
+    log(
+      'ERROR',
+      `Erro no doPost: ${error.message}. Requisição: ${e.postData.contents}`,
+      {},
+      'Sistema',
+      'N/A',
+      'N/A'
+    );
+    response = { success: false, error: error.message };
+  }
+  return createJsonResponse(response);
+}
+
+// =================================================================
+//       GERAÇÃO DE PDF DE ALTA FIDELIDADE
+// =================================================================
+
+/**
+ * Converte um bloco de HTML em PDF e o salva no dossiê do servidor no Drive.
+ * Força margens físicas zeradas no documento base para garantir a fidelidade do layout.
+ *
+ * @param {object} params
+ */
+function generateAndSavePdf({
+  serverName,
+  serverMatricula,
+  cycle,
+  fileName: providedFileName,
+  htmlContent,
+  userNameOverride,
+  userMatriculaOverride,
+  userEmailOverride
+}) {
+  if (!serverName || !serverMatricula || !htmlContent) {
+    throw new Error('Dados obrigatórios ausentes para geração de PDF.');
+  }
+
+  try {
+    let fileName = providedFileName;
+    if (!fileName) {
+      const cycleSuffix = cycle ? `_${cycle}` : '';
+      const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+      fileName = `Dossie_${serverMatricula}${cycleSuffix}_${timestamp}.pdf`;
+    }
+
+    const htmlBlob = Utilities.newBlob(htmlContent, 'text/html', 'capture.html');
+    
+    // Etapa 1: Insere o arquivo temporário no Drive como Google Docs
+    const tempDoc = Drive.Files.insert(
+      { title: `tmp_render_${serverMatricula}`, mimeType: 'application/vnd.google-apps.document' },
+      htmlBlob,
+      { convert: true }
+    );
+
+    // Etapa 2: Manipulação direta do documento (Correção Definitiva v1.66.1)
+    const docElement = DocumentApp.openById(tempDoc.id);
+    const body = docElement.getBody();
+
+    // Remove fisicamente as estruturas fantasmas de cabeçalho e rodapé injetadas pelo Google
+    const parent = body.getParent();
+    for (let i = 0; i < parent.getNumChildren(); i++) {
+      const child = parent.getChild(i);
+      if (child.getType() === DocumentApp.ElementType.HEADER_SECTION) {
+        child.asHeaderSection().removeFromParent();
+      }
+      if (child.getType() === DocumentApp.ElementType.FOOTER_SECTION) {
+        child.asFooterSection().removeFromParent();
+      }
+    }
+
+    // Força o reset de margens físicas diretamente nos atributos estruturais da folha
+    const pageStyles = {};
+    pageStyles[DocumentApp.Attribute.MARGIN_TOP] = 0;
+    pageStyles[DocumentApp.Attribute.MARGIN_BOTTOM] = 0;
+    pageStyles[DocumentApp.Attribute.MARGIN_LEFT] = 0;
+    pageStyles[DocumentApp.Attribute.MARGIN_RIGHT] = 0;
+    body.setAttributes(pageStyles);
+
+    // Grava e encerra a edição física
+    docElement.saveAndClose();
+
+    // Etapa 3: Exportação nativa PDF
+    const pdfBlob = DriveApp.getFileById(tempDoc.id).getAs('application/pdf').setName(fileName);
+
+    const targetFolder = getFolder('serverDossier', serverName, serverMatricula);
+    const savedFile = targetFolder.createFile(pdfBlob);
+    const fileId = savedFile.getId();
+
+    Drive.Files.trash(tempDoc.id);
+
+    log(
+      'AUDIT',
+      `PDF "${fileName}" arquivado com ajuste absoluto de margens (v1.66.1).`,
+      { fileId, fileName },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+
+    return {
+      success: true,
+      data: {
+        fileId,
+        fileUrl: `https://drive.google.com/file/d/${fileId}/view`,
+        fileName
+      }
+    };
+  } catch (e) {
+    log('ERROR', `Falha no motor de PDF: ${e.message}`, {}, userNameOverride, userMatriculaOverride, userEmailOverride);
+    return { success: false, error: e.message };
+  }
+}
+
+// =================================================================
+//       LÓGICA DE NEGÓCIO
+// =================================================================
+
+function getCandidateData(requestData) {
+  const { cpf, name, cargo, edital } = requestData;
+  if (!cpf && !name) throw new Error('CPF ou Nome é obrigatório para busca.');
+
+  const targetId = PropertiesService.getScriptProperties().getProperty(CANDIDATES_SPREADSHEET_ID);
+  if (!targetId) throw new Error('Planilha de Candidatos não configurada.');
+
+  try {
+    const ss = SpreadsheetApp.openById(targetId);
+    const sheet = ss.getSheets()[0];
+    const data = sheet.getDataRange().getValues();
+    const headers = data[0].map(h => String(h).toLowerCase().trim());
+    
+    const cpfColIdx = headers.findIndex(h => h === 'cpf');
+    const nomeColIdx = headers.findIndex(h => h === 'nome');
+    const cargoColIdx = headers.findIndex(h => h === 'cargo');
+    const editalColIdx = headers.findIndex(h => h === 'edital');
+
+    const cleanInputCpf = cpf ? String(cpf).replace(/[^\d]/g, '') : null;
+    const cleanInputName = name ? String(name).toLowerCase().trim() : null;
+    const filterCargo = cargo ? String(cargo).toLowerCase().trim() : null;
+    const filterEdital = edital ? String(edital).toLowerCase().trim() : null;
+
+    const matches = [];
+
+    for (let i = 1; i < data.length; i++) {
+      let isMatch = false;
+
+      if (cleanInputCpf && cpfColIdx !== -1) {
+        if (String(data[i][cpfColIdx]).replace(/[^\d]/g, '') === cleanInputCpf) isMatch = true;
+      }
+      
+      if (!isMatch && cleanInputName && nomeColIdx !== -1) {
+        if (String(data[i][metricColIdx]).toLowerCase().includes(cleanInputName)) isMatch = true;
+      }
+
+      if (isMatch) {
+        if (filterCargo && cargoColIdx !== -1) {
+          if (!String(data[i][cargoColIdx]).toLowerCase().includes(filterCargo)) isMatch = false;
+        }
+        if (filterEdital && editalColIdx !== -1) {
+          if (!String(data[i][editalColIdx]).toLowerCase().includes(filterEdital)) isMatch = false;
+        }
+      }
+
+      if (isMatch) {
+        const candidate = {};
+        headers.forEach((h, idx) => candidate[h] = data[i][idx]);
+        matches.push(candidate);
+        if (matches.length >= 20) break;
+      }
+    }
+
+    return { success: true, data: matches };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+}
+
+function findIdColumnIndex(headers) {
+  const normalizedHeaders = headers.map(h => String(h).toLowerCase().trim());
+  let idx = normalizedHeaders.indexOf('id');
+  if (idx === -1) idx = normalizedHeaders.indexOf('_id');
+  if (idx === -1) idx = normalizedHeaders.indexOf('uuid');
+  if (idx === -1) idx = normalizedHeaders.findIndex(h => h.includes('id'));
+  return idx;
+}
+
+function getDashboardOverview() {
+  try {
+    const counts = {
+      activeServersCount:      countRows('Servidores', 'status', ['Ativo', 'Estágio Probatório']),
+      pendingEvaluationsCount: countRows('Avaliacoes', 'status', ['Pendente Chefia', 'Pendente Servidor']),
+      approvedPlansCount:      countRows('PlanosTrabalho', 'status', ['Aprovado']),
+      pendingAppealsCount:     countRows('Recursos', 'status', ['Submetido', 'Em Análise CAS', 'Parecer CAS Emitido'])
+    };
+    return { success: true, data: counts };
+  } catch (e) {
+    log('ERROR', `Falha ao obter visão geral do dashboard: ${e.message}`);
+    throw e;
+  }
+}
+
+function getServerFolderUrl(requestData) {
+  const { serverName, serverMatricula } = requestData;
+  if (!serverName || !serverMatricula) throw new Error('Nome e matrícula são necessários.');
+  try {
+    const parentFolder = getFolderById(SERVER_DOSSIERS_FOLDER_ID, 'Dossiês de Servidores');
+    const folder = getOrCreateFolder(parentFolder, `${serverName} - ${serverMatricula}`);
+    return { success: true, data: { folderId: folder.getId() } };
+  } catch (e) {
+    log('ERROR', `Falha ao obter pasta do servidor ${serverMatricula}: ${e.message}`, requestData);
+    throw new Error(`Não foi possível localizar ou criar a pasta do dossiê. Detalhe: ${e.message}`);
+  }
+}
+
+function listServerDocuments(requestData) {
+  const { serverName, serverMatricula } = requestData;
+  if (!serverName || !serverMatricula) throw new Error('Nome e matrícula são necessários para listar documentos.');
+  try {
+    const folder = getFolder('serverDossier', serverName, serverMatricula);
+    const files = folder.getFiles();
+    const documents = [];
+    while (files.hasNext()) {
+      const file = files.next();
+      documents.push({
+        id: file.getId(),
+        fileName: file.getName(),
+        fileUrl: file.getUrl(),
+        uploadDate: file.getDateCreated().toISOString(),
+        uploadedBy: 'Google Drive'
+      });
+    }
+    return { success: true, data: documents };
+  } catch (e) {
+    log('ERROR', `Falha ao listar documentos do servidor ${serverMatricula}: ${e.message}`, requestData);
+    return { success: false, error: 'Falha ao acessar pasta no Drive: ' + e.message };
+  }
+}
+
+function runDailyDeadlineCheck() {
+  try {
+    const alertSheet = getOrCreateSheet('AlertasEnviados');
+    _ensureAlertSheetHeader(alertSheet);
+
+    const result = getSheetData({ sheetName: 'Servidores' });
+    if (!result.success || !Array.isArray(result.data)) {
+      log('WARN', 'AlertasPrazo: Nenhum servidor encontrado ou falha na leitura.');
+      return { success: false, error: 'Falha ao ler servidores.' };
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const alertsSent = _getAlertsSentSet(alertSheet);
+    const adminEmail = PropertiesService.getScriptProperties().getProperty('ADMIN_NOTIFY_EMAIL') || ADMIN_EMAIL;
+    let alertCount = 0;
+
+    result.data.forEach(server => {
+      const status = String(server.status || '').toLowerCase();
+      if (!status.includes('estágio') && !status.includes('estagio') &&
+          !status.includes('probatório') && !status.includes('probatorio')) return;
+
+      const dataInicio = server.dataInicioEstagio ? new Date(server.dataInicioEstagio) : null;
+      if (!dataInicio || isNaN(dataInicio.getTime())) return;
+
+      const dataFim = new Date(dataInicio.getTime() + ESTAGIO_PRAZO_DIAS * 86400000);
+      const diasRestantes = Math.ceil((dataFim.getTime() - today.getTime()) / 86400000);
+      const limiarAtivo = DEADLINE_THRESHOLDS.find(t => t === diasRestantes);
+      if (limiarAtivo === undefined) return;
+
+      const matricula = String(server.matricula || server.id || '');
+      const alertKey = `${matricula}_${limiarAtivo}d`;
+      if (alertsSent.has(alertKey)) return;
+
+      const serverName = server.nomeCompleto || server.nome || matricula;
+      const emailServidor = server.email || '';
+      const dataFimStr = Utilities.formatDate(dataFim, Session.getScriptTimeZone(), 'dd/MM/yyyy');
+      const appBaseUrl = PropertiesService.getScriptProperties().getProperty('APP_BASE_URL') || '';
+
+      const severidadeTxt = diasRestantes <= 7 ? '🔴 CRÍTICO'
+        : diasRestantes <= 15 ? '🟠 ATENÇÃO'
+        : '🔵 INFORMATIVO';
+
+      const htmlBody = `
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">
+          <h2 style="color:#01696f;">SGEP — Alerta de Prazo de Estágio Probatório</h2>
+          <p><strong>Servidor:</strong> ${serverName}</p>
+          <p><strong>Matrícula:</strong> ${matricula}</p>
+          <p><strong>Término do Estágio:</strong> ${dataFimStr}</p>
+          <p style="font-size:18px;font-weight:bold;">${severidadeTxt} — Faltam <u>${diasRestantes} dia(s)</u></p>
+          <hr style="border:none;border-top:1px solid #eee;margin:16px 0;">
+          <p>É necessário providenciar a avaliação final e encerramento do estágio probatório.</p>
+          ${appBaseUrl ? `<p><a href="${appBaseUrl}" style="color:#01696f;">Acessar o SGEP</a></p>` : ''}
+          <p style="font-size:12px;color:#999;">Mensagem automática. Não responda.</p>
+        </div>`;
+
+      const recipients = [adminEmail];
+      if (emailServidor && emailServidor !== adminEmail) recipients.push(emailServidor);
+
+      sendEmail({
+        to: recipients,
+        subject: `[SGEP] ${severidadeTxt} — Prazo de estágio de ${serverName} vence em ${diasRestantes} dia(s)`,
+        body: htmlBody,
+        userNameOverride: 'Sistema SGEP',
+        userMatriculaOverride: 'SISTEMA',
+        userEmailOverride: adminEmail
+      });
+
+      alertSheet.appendRow([Utilities.getUuid(), matricula, limiarAtivo, new Date().toISOString()]);
+      alertsSent.add(alertKey);
+      alertCount++;
+    });
+
+    log('INFO', `AlertasPrazo: ${alertCount} alerta(s) enviado(s).`, {});
+    return { success: true, data: { alertsSent: alertCount } };
+  } catch (e) {
+    log('ERROR', `Falha em runDailyDeadlineCheck: ${e.message}`);
+    return { success: false, error: e.message };
+  }
+}
+
+function _ensureAlertSheetHeader(alertSheet) {
+  const firstCell = alertSheet.getRange(1, 1).getValue();
+  if (!firstCell || firstCell === '') {
+    alertSheet.getRange(1, 1, 1, 4).setValues([['id', 'matricula', 'diasRestantes', 'dataEnvio']]);
+    alertSheet.setFrozenRows(1);
+    CacheService.getScriptCache().remove(
+      `${alertSheet.getParent().getId()}_${alertSheet.getName()}_headers`
+    );
+  }
+}
+
+function _getAlertsSentSet(alertSheet) {
+  const sent = new Set();
+  const lastRow = alertSheet.getLastRow();
+  if (lastRow < 2) return sent;
+
+  const data = alertSheet.getRange(2, 1, lastRow - 1, 4).getValues();
+  data.forEach(row => {
+    const mat = String(row[1] || '').trim();
+    const dias = String(row[2] || '').trim();
+    if (mat && dias) sent.add(`${mat}_${dias}d`);
+  });
+  return sent;
+}
+
+// =================================================================
+//       OPERAÇÕES DE PLANILHA (CRUD)
+// =================================================================
+
+function getOrCreateSheet(sheetName) {
+  const ss = getSpreadsheet();
+  let sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    sheet = ss.insertSheet(sheetName);
+    sheet.appendRow(['id']);
+    sheet.setFrozenRows(1);
+    CacheService.getScriptCache().remove(`${ss.getId()}_${sheetName}_headers`);
+  }
+  return sheet;
+}
+
+function getHeaders(sheet) {
+  const cache = CacheService.getScriptCache();
+  const cacheKey = `${sheet.getParent().getId()}_${sheet.getName()}_headers`;
+  const cached = cache.get(cacheKey);
+  if (cached) return JSON.parse(cached);
+
+  const headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0];
+  cache.put(cacheKey, JSON.stringify(headers), 3600);
+  return headers;
+}
+
+function createRecord({ sheetName, recordData, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  if (!sheetName || !recordData || typeof recordData !== 'object') {
+    throw new Error('Nome da planilha e um objeto de dados são obrigatórios.');
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const sheet = getOrCreateSheet(sheetName);
+    let headers = getHeaders(sheet);
+    recordData.id = recordData.id || Utilities.getUuid();
+
+    const missingHeaders = Object.keys(recordData).filter(k => !headers.includes(k));
+    if (missingHeaders.length > 0) {
+      sheet.getRange(1, sheet.getLastColumn() + 1, 1, missingHeaders.length).setValues([missingHeaders]);
+      headers = [...headers, ...missingHeaders];
+      CacheService.getScriptCache().remove(`${sheet.getParent().getId()}_${sheet.getName()}_headers`);
+    }
+
+    const newRow = headers.map(header => {
+      const value = recordData[header];
+      if (value === undefined || value === null) return '';
+      return typeof value === 'object' ? JSON.stringify(value) : value;
+    });
+
+    sheet.appendRow(newRow);
+    log(
+      'AUDIT',
+      `Novo registro criado em "${sheetName}".`,
+      { id: recordData.id },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    return { success: true, data: recordData };
+  } catch (e) {
+    log(
+      'ERROR',
+      `Falha ao criar registro em "${sheetName}": ${e.message}`,
+      { recordData },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    throw e;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function updateRecord({ sheetName, recordId, updatedData, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  if (!sheetName || !recordId || !updatedData) {
+    throw new Error('Nome da planilha, ID e dados de atualização são obrigatórios.');
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const sheet = getOrCreateSheet(sheetName);
+    const headers = getHeaders(sheet);
+    const idColIdx = findIdColumnIndex(headers);
+    if (idColIdx === -1) throw new Error("A planilha deve ter uma coluna 'id'.");
+
+    const data = sheet.getDataRange().getValues();
+    const rowIndexInSlice = data.slice(1).findIndex(row => String(row[idColIdx]) === String(recordId));
+
+    if (rowIndexInSlice === -1) {
+      log(
+        'INFO',
+        `Registro ${recordId} não encontrado em "${sheetName}". Criando via upsert.`,
+        { updatedData },
+        userNameOverride,
+        userMatriculaOverride,
+        userEmailOverride
+      );
+      return createRecord({
+        sheetName,
+        recordData: { id: recordId, ...updatedData },
+        userNameOverride,
+        userMatriculaOverride,
+        userEmailOverride
+      });
+    }
+
+    const rowToUpdate = data[rowIndexInSlice + 1];
+    headers.forEach((header, index) => {
+      if (updatedData.hasOwnProperty(header)) {
+        const value = updatedData[header];
+        rowToUpdate[index] = (typeof value === 'object' && value !== null) ? JSON.stringify(value) : value;
+      }
+    });
+
+    sheet.getRange(rowIndexInSlice + 2, 1, 1, headers.length).setValues([rowToUpdate]);
+    log(
+      'AUDIT',
+      `Registro ${recordId} atualizado em "${sheetName}".`,
+      { updatedFields: Object.keys(updatedData).join(', ') },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    return { success: true };
+  } catch (e) {
+    log(
+      'ERROR',
+      `Falha ao atualizar registro ${recordId} em "${sheetName}": ${e.message}`,
+      { updatedData },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    throw e;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function deleteRecord({ sheetName, recordId, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  if (!sheetName || !recordId) throw new Error('Nome da planilha e ID do registro são obrigatórios.');
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const sheet = getOrCreateSheet(sheetName);
+    const headers = getHeaders(sheet);
+    const idColIdx = findIdColumnIndex(headers);
+    if (idColIdx === -1) throw new Error("A planilha deve ter uma coluna 'id'.");
+
+    const data = sheet.getDataRange().getValues();
+    const normalizedId = String(recordId).trim();
+    const rowIndexInSlice = data.slice(1).findIndex(row => String(row[idColIdx]).trim() === normalizedId);
+
+    if (rowIndexInSlice === -1) {
+      log(
+        'WARN',
+        `Tentativa de deletar registro ${recordId} não encontrado em "${sheetName}".`,
+        {},
+        userNameOverride,
+        userMatriculaOverride,
+        userEmailOverride
+      );
+      return { success: false, error: `Registro ${recordId} não encontrado em "${sheetName}".` };
+    }
+
+    sheet.deleteRow(rowIndexInSlice + 2);
+    log(
+      'AUDIT',
+      `Registro ${recordId} deletado de "${sheetName}".`,
+      {},
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    return { success: true };
+  } catch (e) {
+    log(
+      'ERROR',
+      `Falha ao deletar registro ${recordId} em "${sheetName}": ${e.message}`,
+      {},
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    throw e;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function deleteRecordsByIds({ sheetName, recordIds, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  if (!sheetName) throw new Error('Nome da planilha é obrigatório.');
+  if (!recordIds || !Array.isArray(recordIds) || recordIds.length === 0) {
+    throw new Error('Lista de IDs obrigatória.');
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const sheet = getOrCreateSheet(sheetName);
+    const headers = getHeaders(sheet);
+    const idColIdx = findIdColumnIndex(headers);
+
+    if (idColIdx === -1) {
+      throw new Error(`A planilha "${sheetName}" deve ter uma coluna 'id'.`);
+    }
+
+    const data = sheet.getDataRange().getValues();
+    const normalizedTokens = recordIds.map(v => String(v || '').trim()).filter(Boolean);
+    const idSet = new Set(normalizedTokens.map(v => v.toLowerCase()));
+    
+    // Suporte a rowNumber como salvaguarda se passado no array de IDs
+    const rowNumberSet = new Set(normalizedTokens.filter(v => /^\d+$/.test(v)).map(Number).filter(n => n > 1));
+
+    let rowsDeleted = 0;
+
+    for (let i = data.length - 1; i >= 1; i--) {
+      const sheetRowNumber = i + 1;
+      const currentId = String(data[i][idColIdx] || '').trim().toLowerCase();
+
+      if (idSet.has(currentId) || rowNumberSet.has(sheetRowNumber)) {
+        sheet.deleteRow(sheetRowNumber);
+        rowsDeleted++;
+      }
+    }
+
+    log(
+      'AUDIT',
+      `${rowsDeleted} registro(s) excluído(s) de "${sheetName}" via limpeza massiva.`,
+      { ids: normalizedTokens.join(', '), sheetName },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+
+    return {
+      success: true,
+      data: {
+        deletedCount: rowsDeleted,
+        requestedCount: normalizedTokens.length,
+        sheetName
+      }
+    };
+  } catch (e) {
+    log(
+      'ERROR',
+      `Falha ao deletar registros de "${sheetName}": ${e.message}`,
+      { sheetName, recordIds },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    throw e;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function getSheetData({ sheetName }) {
+  try {
+    const sheet = getOrCreateSheet(sheetName);
+    const data = sheet.getDataRange().getValues();
+    if (data.length <= 1) return { success: true, data: [] };
+
+    const headers = data[0];
+    const jsonData = data.slice(1).map((row, index) => {
+      if (!row.some(cell => cell !== '')) return null;
+
+      const obj = {};
+      headers.forEach((header, i) => {
+        if (!header) return;
+        const cell = row[i];
+        try {
+          obj[header] = (typeof cell === 'string' && (cell.startsWith('[') || cell.startsWith('{')))
+            ? JSON.parse(cell)
+            : cell;
+        } catch (e) {
+          obj[header] = cell;
+        }
+      });
+      // Injeta rowNumber por padrão para permitir exclusão por linha física em casos críticos
+      obj.rowNumber = index + 2;
+      return obj;
+    }).filter(Boolean);
+
+    return { success: true, data: jsonData };
+  } catch (e) {
+    log('ERROR', `Falha ao ler dados da planilha ${sheetName}: ${e.message}`);
+    throw e;
+  }
+}
+
+function getFilteredData({ sheetName, filterColumn, filterValue }) {
+  try {
+    const sheet = getOrCreateSheet(sheetName);
+    const headers = getHeaders(sheet);
+    const colIndex = headers.indexOf(filterColumn);
+    if (colIndex === -1) return { success: true, data: [] };
+
+    const data = sheet.getDataRange().getValues();
+    if (data.length <= 1) return { success: true, data: [] };
+
+    const jsonData = data.slice(1)
+      .filter(row => String(row[colIndex]) === String(filterValue))
+      .map((row, index) => {
+        const obj = {};
+        headers.forEach((header, i) => {
+          if (!header) return;
+          try {
+            obj[header] = JSON.parse(row[i]);
+          } catch (e) {
+            obj[header] = row[i];
+          }
+        });
+        obj.rowNumber = index + 2;
+        return obj;
+      });
+
+    return { success: true, data: jsonData };
+  } catch (e) {
+    log('ERROR', `Falha ao obter dados filtrados da planilha ${sheetName}: ${e.message}`);
+    throw e;
+  }
+}
+
+// =================================================================
+//       AUDITORIA
+// =================================================================
+
+function getAuditLogs() {
+  try {
+    const sheet = getOrCreateSheet('Logs');
+    const values = sheet.getDataRange().getValues();
+    if (values.length <= 1) return { success: true, data: [] };
+
+    const headers = values[0];
+    const logs = values.slice(1).map((row, index) => {
+      if (row.every(cell => cell === '')) return null;
+      const logEntry = {};
+      headers.forEach((header, i) => {
+        if (header) logEntry[header] = row[i];
+      });
+      logEntry.rowNumber = index + 2;
+      return logEntry;
+    }).filter(Boolean);
+
+    return { success: true, data: logs };
+  } catch (e) {
+    log('ERROR', `Falha ao ler os logs de auditoria: ${e.message}`);
+    throw e;
+  }
+}
+
+function deleteAuditLogsByIds({ logIds, sheetName, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  return deleteRecordsByIds({
+    sheetName: sheetName || 'Logs',
+    recordIds: logIds,
+    userNameOverride,
+    userMatriculaOverride,
+    userEmailOverride
+  });
+}
+
+function clearAuditLogs({ userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  try {
+    const sheet = getOrCreateSheet('Logs');
+    if (sheet.getLastRow() > 1) sheet.deleteRows(2, sheet.getLastRow() - 1);
+
+    log(
+      'AUDIT',
+      'Todos os logs de auditoria foram limpos.',
+      {},
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+
+    return { success: true, message: 'Logs limpos com sucesso.' };
+  } catch (e) {
+    log(
+      'ERROR',
+      `Falha ao limpar os logs: ${e.message}`,
+      {},
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    throw e;
+  }
+}
+
+// =================================================================
+//       GOOGLE DRIVE
+// =================================================================
+
+function uploadFileToDrive({ fileName, mimeType, fileData, folderType, serverMatricula, serverName, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  if (!fileName || !mimeType || !fileData || !folderType) {
+    throw new Error('Nome, tipo MIME, dados e tipo da pasta são obrigatórios.');
+  }
+
+  try {
+    const blob = Utilities.newBlob(Utilities.base64Decode(fileData), mimeType, fileName);
+    const targetFolder = getFolder(folderType, serverName, serverMatricula);
+
+    if (folderType === 'profilePhoto' && serverMatricula) {
+      const existingFiles = targetFolder.getFilesByName(`${serverMatricula}_*`);
+      while (existingFiles.hasNext()) existingFiles.next().setTrashed(true);
+    }
+
+    const file = targetFolder.createFile(blob);
+    const fileId = file.getId();
+
+    log(
+      'AUDIT',
+      `Arquivo "${fileName}" enviado para "${targetFolder.getName()}".`,
+      { matricula: serverMatricula, folderType, fileId },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+
+    return {
+      success: true,
+      data: {
+        fileId,
+        fileUrl: `https://drive.usercontent.com/uc?id=${fileId}&export=view`
+      }
+    };
+  } catch (e) {
+    log(
+      'ERROR',
+      `Falha no upload do arquivo "${fileName}": ${e.message}`,
+      {},
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    throw e;
+  }
+}
+
+function getImageAsBase64({ fileId }) {
+  if (!fileId) throw new Error('O fileId é obrigatório.');
+
+  try {
+    const blob = DriveApp.getFileById(fileId).getBlob();
+    return {
+      success: true,
+      data: {
+        base64Data: Utilities.base64Encode(blob.getBytes()),
+        mimeType: blob.getContentType()
+      }
+    };
+  } catch (e) {
+    log('ERROR', `Falha ao obter Base64 para fileId ${fileId}: ${e.message}`);
+    throw e;
+  }
+}
+
+function deleteFileFromDrive({ fileId, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  if (!fileId) throw new Error('O ID do arquivo é obrigatório para exclusão.');
+
+  try {
+    DriveApp.getFileById(fileId).setTrashed(true);
+    log(
+      'AUDIT',
+      `Arquivo ${fileId} movido para a lixeira do Drive.`,
+      {},
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    return { success: true };
+  } catch (e) {
+    log(
+      'ERROR',
+      `Falha ao deletar arquivo ${fileId}: ${e.message}`,
+      {},
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    throw e;
+  }
+}
+
+function listSupportDocuments() {
+  try {
+    const supportFolder = getFolderById(SUPPORT_DOCS_FOLDER_ID, 'Documentos de Apoio');
+    const files = supportFolder.getFiles();
+    const documents = [];
+
+    while (files.hasNext()) {
+      const file = files.next();
+      documents.push({
+        id: file.getId(),
+        name: file.getName(),
+        url: `https://drive.google.com/uc?id=${file.getId()}&export=download`
+      });
+    }
+
+    return { success: true, data: documents };
+  } catch (e) {
+    log('ERROR', `Falha ao listar documentos de apoio: ${e.message}`);
+    throw e;
+  }
+}
+
+// =================================================================
+//       EMAIL
+// =================================================================
+
+function sendEmail({ to, subject, body, replyTo, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  try {
+    if (!to || !subject || !body) {
+      throw new Error('Destinatário, assunto e corpo do email são obrigatórios.');
+    }
+
+    const toStr = [].concat(to).filter(Boolean).join(',');
+    const appBaseUrl = PropertiesService.getScriptProperties().getProperty('APP_BASE_URL') || 'URL_NAO_CONFIGURADA';
+    const urlFooter = `<p style="font-size:12px;color:#888;margin-top:20px;border-top:1px solid #eee;padding-top:10px;">
+                          Acesse o sistema: <a href="${appBaseUrl}">${appBaseUrl}</a><br>
+                          <em>Mensagem automática. Não responda.</em>
+                       </p>`;
+
+    const emailOptions = {
+      to: toStr,
+      subject,
+      htmlBody: `${body}<br><br>${urlFooter}`
+    };
+
+    if (replyTo) emailOptions.replyTo = replyTo;
+
+    MailApp.sendEmail(emailOptions);
+
+    log(
+      'AUDIT',
+      `Email enviado para: ${toStr}`,
+      { subject },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+
+    return { success: true, message: 'Email enviado com sucesso.' };
+  } catch (e) {
+    log(
+      'ERROR',
+      `Falha ao enviar email para ${[].concat(to).join(',')}: ${e.message}`,
+      {},
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    return { success: false, message: `Falha ao enviar email: ${e.message}` };
+  }
+}
+
+// =================================================================
+//       CONFIGURAÇÕES E PROPRIEDADES
+// =================================================================
+
+function setAppBaseUrl({ url, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  if (!url) throw new Error('A URL do aplicativo é obrigatória.');
+
+  try {
+    PropertiesService.getScriptProperties().setProperty('APP_BASE_URL', url);
+    log('AUDIT', `URL Base definida como: ${url}`, {}, userNameOverride, userMatriculaOverride, userEmailOverride);
+    return { success: true, message: 'URL Base salva com sucesso.' };
+  } catch (e) {
+    log('ERROR', `Falha ao salvar a URL Base: ${e.message}`, {}, userNameOverride, userMatriculaOverride, userEmailOverride);
+    throw new Error(`Falha ao salvar a URL: ${e.message}`);
+  }
+}
+
+function saveDriveFolderIds({ folderIds, userNameOverride, userMatriculaOverride, userEmailOverride }) {
+  if (!folderIds || !folderIds.profilePhotos || !folderIds.serverDossiers || !folderIds.supportDocs) {
+    throw new Error('Todos os IDs das pastas são obrigatórios.');
+  }
+
+  try {
+    const props = PropertiesService.getScriptProperties();
+    props.setProperty(PROFILE_PHOTOS_FOLDER_ID, folderIds.profilePhotos);
+    props.setProperty(SERVER_DOSSIERS_FOLDER_ID, folderIds.serverDossiers);
+    props.setProperty(SUPPORT_DOCS_FOLDER_ID,    folderIds.supportDocs);
+    if (folderIds.candidatesSpreadsheetId) {
+        props.setProperty(CANDIDATES_SPREADSHEET_ID, folderIds.candidatesSpreadsheetId);
+    }
+
+    log(
+      'AUDIT',
+      'IDs das pastas do Drive atualizados.',
+      { folderIds },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+
+    return { success: true, message: 'IDs das pastas salvos com sucesso.' };
+  } catch (e) {
+    log(
+      'ERROR',
+      `Falha ao salvar IDs das pastas: ${e.message}`,
+      { folderIds },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+    throw e;
+  }
+}
+
+function getScriptProperties() {
+  try {
+    return { success: true, data: PropertiesService.getScriptProperties().getProperties() };
+  } catch (e) {
+    log('ERROR', `Falha ao ler propriedades do script: ${e.message}`);
+    throw e;
+  }
+}
+
+// =================================================================
+//       FUNÇÕES AUXILIARES INTERNAS
+// =================================================================
+
+function createJsonResponse(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function getFolderById(propertyKey, folderDescription) {
+  const folderId = PropertiesService.getScriptProperties().getProperty(propertyKey);
+  if (!folderId) throw new Error(`ID da pasta para "${folderDescription}" não configurado nas propriedades do script.`);
+
+  try {
+    return DriveApp.getFolderById(folderId);
+  } catch (e) {
+    log('ERROR', `Pasta "${folderDescription}" com ID ${folderId} não encontrada ou sem acesso.`);
+    throw new Error(`Pasta de ${folderDescription} não encontrada. Verifique as configurações.`);
+  }
+}
+
+function getFolder(folderType, serverName, serverMatricula) {
+  switch (folderType) {
+    case 'profilePhoto':
+      return getFolderById(PROFILE_PHOTOS_FOLDER_ID, 'Fotos de Perfil');
+    case 'supportDoc':
+      return getFolderById(SUPPORT_DOCS_FOLDER_ID, 'Documentos de Apoio');
+    case 'serverDossier':
+      if (!serverName || !serverMatricula) {
+        throw new Error('Nome e matrícula são necessários para a pasta do dossiê.');
+      }
+      return getOrCreateFolder(
+        getFolderById(SERVER_DOSSIERS_FOLDER_ID, 'Dossiês de Servidores'),
+        `${serverName} - ${serverMatricula}`
+      );
+    default:
+      log('ERROR', `getFolder chamado com tipo desconhecido: ${folderType}`);
+      throw new Error(`Tipo de pasta desconhecido: ${folderType}`);
+  }
+}
+
+function getSpreadsheet() {
+  const properties = PropertiesService.getScriptProperties();
+  const spreadsheetId = properties.getProperty(SCRIPT_PROPERTY_SPREADSHEET_ID);
+
+  if (spreadsheetId) {
+    try {
+      return SpreadsheetApp.openById(spreadsheetId);
+    } catch (e) {
+      console.warn(`Não foi possível abrir a planilha pelo ID ${spreadsheetId}. Tentando ativa. Erro: ${e.message}`);
+    }
+  }
+
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  if (!spreadsheet) throw new Error('O script não está vinculado a nenhuma Planilha Google.');
+
+  properties.setProperty(SCRIPT_PROPERTY_SPREADSHEET_ID, spreadsheet.getId());
+  return spreadsheet;
+}
+
+function getOrCreateFolder(parentFolder, folderName) {
+  const folders = parentFolder.getFoldersByName(folderName);
+  return folders.hasNext() ? folders.next() : parentFolder.createFolder(folderName);
+}
+
+function log(level, action, details, userNameOverride, userMatriculaOverride, userEmailOverride) {
+  const detailsString = (typeof details === 'object' && details !== null)
+    ? JSON.stringify(details)
+    : String(details || '');
+
+  Logger.log(`[${level}] - Action: ${action} - User: ${userNameOverride || 'N/A'} (Mat: ${userMatriculaOverride || 'N/A'}) - Details: ${detailsString}`);
+
+  try {
+    const ss = getSpreadsheet();
+    let sheet = ss.getSheetByName('Logs');
+
+    if (!sheet) {
+      sheet = ss.insertSheet('Logs');
+      sheet.getRange(1, 1, 1, 8).setValues([['id', 'Timestamp', 'Level', 'Action', 'Details', 'User (Email)', 'Nome', 'Matricula']]);
+      sheet.setFrozenRows(1);
+    }
+
+    sheet.appendRow([
+      Utilities.getUuid(),
+      new Date(),
+      level,
+      action,
+      detailsString,
+      userEmailOverride || 'N/A',
+      userNameOverride || 'N/A',
+      userMatriculaOverride || 'N/A'
+    ]);
+  } catch (logErr) {
+    console.error(`Falha CRÍTICA ao registrar log: ${logErr.message}`);
+  }
+}
+
+function countRows(sheetName, columnName, filterValues) {
+  try {
+    const sheet = getOrCreateSheet(sheetName);
+    const headers = getHeaders(sheet);
+    const colIndex = headers.indexOf(columnName);
+    if (colIndex === -1) return 0;
+
+    const data = sheet.getDataRange().getValues();
+    if (data.length <= 1) return 0;
+
+    const valuesToMatch = (Array.isArray(filterValues) ? filterValues : [filterValues])
+      .map(v => String(v).toLowerCase());
+
+    let count = 0;
+    for (let i = 1; i < data.length; i++) {
+      if (valuesToMatch.includes(String(data[i][colIndex]).toLowerCase())) count++;
+    }
+
+    return count;
+  } catch (e) {
+    log('ERROR', `Falha ao contar linhas em "${sheetName}": ${e.message}`);
+    return 0;
+  }
+}
+
+function forceAuthorization() {
+  try {
+    DriveApp.getStorageUsed();
+    Logger.log('✅ Serviço de Drive: OK');
+    SpreadsheetApp.getActiveSpreadsheet().getName();
+    Logger.log('✅ Serviço de Planilhas: OK');
+    MailApp.getRemainingDailyQuota();
+    Logger.log('✅ Serviço de Email: OK');
+    Logger.log('AUTORIZAÇÃO COMPLETA: Todos os serviços estão prontos para uso.');
+  } catch (e) {
+    Logger.log('❌ ERRO NA AUTORIZAÇÃO: ' + e.message);
+    throw new Error("Falha na autorização. Atualize o appsscript.json e tente 'Executar' novamente.");
+  }
+}
+
+function runTests() {
+  const testEmail = Session.getActiveUser().getEmail() || ADMIN_EMAIL;
+  log('INFO', `Iniciando suíte de testes v1.66.1... (email: ${testEmail})`, {}, 'Usuário de Teste', 'TEST001', testEmail);
+
+  try {
+    log('INFO', '--> Etapa 1: Pastas...', {}, 'Usuário de Teste', 'TEST001', testEmail);
+    const photosFolder = getFolderById(PROFILE_PHOTOS_FOLDER_ID, 'Fotos de Perfil');
+    if (!photosFolder) throw new Error('Falha ao obter pasta de Fotos.');
+    log('INFO', '[OK] Pastas.', {}, 'Usuário de Teste', 'TEST001', testEmail);
+
+    log('INFO', '--> Etapa 2: Upload de imagem...', {}, 'Usuário de Teste', 'TEST001', testEmail);
+    const imgResult = uploadFileToDrive({
+      fileName:              `teste_${Date.now()}.jpg`,
+      mimeType:              'image/jpeg',
+      fileData:              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/wcAAwAB/epv2AAAAABJRU5ErkJggg==',
+      folderType:            'profilePhoto',
+      serverMatricula:       'TEST001',
+      userNameOverride:      'Teste',
+      userMatriculaOverride: 'TEST001',
+      userEmailOverride:     testEmail
+    });
+    if (!imgResult.success) throw new Error('Falha upload imagem: ' + imgResult.error);
+    log('INFO', '[OK] Upload de imagem.', {}, 'Usuário de Teste', 'TEST001', testEmail);
+
+    log('INFO', '--> Etapa 3: Proxy Base64...', {}, 'Usuário de Teste', 'TEST001', testEmail);
+    const b64 = getImageAsBase64({ fileId: imgResult.data.fileId });
+    if (!b64.success || !b64.data.base64Data) throw new Error('Falha no proxy Base64.');
+    log('INFO', '[OK] Proxy Base64.', {}, 'Usuário de Teste', 'TEST001', testEmail);
+
+    log('INFO', '--> Etapa 4: Envio de e-mail...', {}, 'Usuário de Teste', 'TEST001', testEmail);
+    const emailResult = sendEmail({
+      to:                    testEmail,
+      subject:               'SGEP v1.66.1 - Teste',
+      body:                  '<h2>Teste OK</h2><p>Backend v1.66.1 funcionando.</p>',
+      userNameOverride:      'Teste',
+      userMatriculaOverride: 'TEST001',
+      userEmailOverride:     testEmail
+    });
+    if (!emailResult.success) throw new Error('Falha e-mail: ' + emailResult.message);
+    log('INFO', '[OK] E-mail.', {}, 'Usuário de Teste', 'TEST001', testEmail);
+
+    log('INFO', '--> Etapa 5: createRecord...', {}, 'Usuário de Teste', 'TEST001', testEmail);
+    const crResult = createRecord({
+      sheetName: 'Logs',
+      recordData: {
+        id:            `test_${Date.now()}`,
+        Timestamp:     new Date().toISOString(),
+        Level:         'TEST',
+        Action:        'Teste OK v1.66.1',
+        'User (Email)': testEmail,
+        Nome:          'Teste',
+        Matricula:     'TEST001',
+        Details:       '{}'
+      },
+      userNameOverride:      'Teste',
+      userMatriculaOverride: 'TEST001',
+      userEmailOverride:     testEmail
+    });
+    if (!crResult.success) throw new Error('Falha createRecord: ' + crResult.message);
+    log('INFO', '[OK] createRecord.', {}, 'Usuário de Teste', 'TEST001', testEmail);
+
+    log('INFO', '--> Etapa 6: deleteRecordsByIds...', {}, 'Usuário de Teste', 'TEST001', testEmail);
+    const batchCreate1 = createRecord({
+      sheetName: 'Logs',
+      recordData: {
+        id: `batch_${Date.now()}_1`, Timestamp: new Date().toISOString(),
+        Level: 'TEST', Action: 'Batch delete test 1',
+        'User (Email)': testEmail, Nome: 'Teste', Matricula: 'TEST001', Details: '{}'
+      },
+      userNameOverride: 'Teste', userMatriculaOverride: 'TEST001', userEmailOverride: testEmail
+    });
+    const batchCreate2 = createRecord({
+      sheetName: 'Logs',
+      recordData: {
+        id: `batch_${Date.now()}_2`, Timestamp: new Date().toISOString(),
+        Level: 'TEST', Action: 'Batch delete test 2',
+        'User (Email)': testEmail, Nome: 'Teste', Matricula: 'TEST001', Details: '{}'
+      },
+      userNameOverride: 'Teste', userMatriculaOverride: 'TEST001', userEmailOverride: testEmail
+    });
+    const delBatch = deleteRecordsByIds({
+      sheetName: 'Logs',
+      recordIds: [batchCreate1.data.id, batchCreate2.data.id],
+      userNameOverride: 'Teste', userMatriculaOverride: 'TEST001', userEmailOverride: testEmail
+    });
+    if (!delBatch.success) throw new Error('Falha deleteRecordsByIds.');
+    log('INFO', `[OK] deleteRecordsByIds. Excluídos: ${delBatch.data.deletedCount}.`, {}, 'Usuário de Teste', 'TEST001', testEmail);
+
+    log('INFO', '--> Etapa 7: runDailyDeadlineCheck...', {}, 'Usuário de Teste', 'TEST001', testEmail);
+    const dlResult = runDailyDeadlineCheck();
+    if (!dlResult.success) throw new Error('Falha deadlineCheck: ' + dlResult.error);
+    log('INFO', `[OK] DeadlineCheck. Alertas enviados: ${dlResult.data.alertsSent}.`, {}, 'Usuário de Teste', 'TEST001', testEmail);
+
+    log('INFO', '[FINAL] Suíte de testes v1.66.1 concluída com SUCESSO!', {}, 'Usuário de Teste', 'TEST001', testEmail);
+  } catch (e) {
+    log('ERROR', `[ERRO FATAL] ${e.message}. Stack: ${e.stack}`, {}, 'Usuário de Teste', 'TEST001', testEmail);
+  }
+}
+
+/**
+ * Converte um bloco de HTML em PDF e o salva no dossiê do servidor no Drive.
+ * Implementação Refatorada (v1.66.1): Remove fisicamente seções fantasmagóricas de Header/Footer.
+ */
+function generateAndSavePdf({
+  serverName,
+  serverMatricula,
+  cycle,
+  fileName: providedFileName,
+  htmlContent,
+  userNameOverride,
+  userMatriculaOverride,
+  userEmailOverride
+}) {
+  if (!serverName || !serverMatricula || !htmlContent) {
+    throw new Error('Dados obrigatórios ausentes para geração de PDF.');
+  }
+
+  try {
+    let fileName = providedFileName;
+    if (!fileName) {
+      const cycleSuffix = cycle ? `_${cycle}` : '';
+      const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+      fileName = `Dossie_${serverMatricula}${cycleSuffix}_${timestamp}.pdf`;
+    }
+
+    const htmlBlob = Utilities.newBlob(htmlContent, 'text/html', 'capture.html');
+    
+    // Etapa 1: Insere o arquivo temporário no Drive como Google Docs
+    const tempDoc = Drive.Files.insert(
+      { title: `tmp_render_${serverMatricula}`, mimeType: 'application/vnd.google-apps.document' },
+      htmlBlob,
+      { convert: true }
+    );
+
+    // Etapa 2: Manipulação direta do documento (Correção Definitiva v1.66.1)
+    const docElement = DocumentApp.openById(tempDoc.id);
+    const body = docElement.getBody();
+
+    // Remove fisicamente as estruturas fantasmas de cabeçalho e rodapé injetadas pelo Google
+    const parent = body.getParent();
+    for (let i = 0; i < parent.getNumChildren(); i++) {
+      const child = parent.getChild(i);
+      if (child.getType() === DocumentApp.ElementType.HEADER_SECTION) {
+        child.asHeaderSection().removeFromParent();
+      }
+      if (child.getType() === DocumentApp.ElementType.FOOTER_SECTION) {
+        child.asFooterSection().removeFromParent();
+      }
+    }
+
+    // Força o reset de margens físicas diretamente nos atributos estruturais da folha
+    const pageStyles = {};
+    pageStyles[DocumentApp.Attribute.MARGIN_TOP] = 0;
+    pageStyles[DocumentApp.Attribute.MARGIN_BOTTOM] = 0;
+    pageStyles[DocumentApp.Attribute.MARGIN_LEFT] = 0;
+    pageStyles[DocumentApp.Attribute.MARGIN_RIGHT] = 0;
+    body.setAttributes(pageStyles);
+
+    // Grava e encerra a edição física
+    docElement.saveAndClose();
+
+    // Etapa 3: Exportação nativa PDF
+    const pdfBlob = DriveApp.getFileById(tempDoc.id).getAs('application/pdf').setName(fileName);
+
+    const targetFolder = getFolder('serverDossier', serverName, serverMatricula);
+    const savedFile = targetFolder.createFile(pdfBlob);
+    const fileId = savedFile.getId();
+
+    Drive.Files.trash(tempDoc.id);
+
+    log(
+      'AUDIT',
+      `PDF "${fileName}" arquivado com ajuste absoluto de margens (v1.66.1).`,
+      { fileId, fileName },
+      userNameOverride,
+      userMatriculaOverride,
+      userEmailOverride
+    );
+
+    return {
+      success: true,
+      data: {
+        fileId,
+        fileUrl: `https://drive.google.com/file/d/${fileId}/view`,
+        fileName
+      }
+    };
+  } catch (e) {
+    log('ERROR', `Falha no motor de PDF: ${e.message}`, {}, userNameOverride, userMatriculaOverride, userEmailOverride);
+    return { success: false, error: e.message };
+  }
+}

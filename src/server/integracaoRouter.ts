@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -33,6 +34,14 @@ export interface DocumentoIntegracaoRecebido {
   temPdfOriginal: boolean;
   pdfNomeArquivo?: string;
   pdfTamanhoBytes?: number;
+  pdfCompactadoBytes?: number;
+  pdfEconomiaPct?: number;
+  driveFileId?: string;
+  driveFileUrl?: string;
+  driveFolderId?: string;
+  driveFolderUrl?: string;
+  driveArquivoNome?: string;
+  driveArquivadoEm?: string;
   hashSha256: string;
   recebidoEm: string;
   status: StatusRecepcaoIntegracao;
@@ -59,12 +68,26 @@ function ensureStorageDirs(): void {
   }
 }
 
-function resolveSafePdfPath(id: string): string | null {
+function resolveSafePdfPath(id: string, compressed = false): string | null {
   const cleanId = String(id || '').trim();
   if (!/^[A-Za-z0-9_-]{6,64}$/.test(cleanId)) return null;
-  const resolved = path.resolve(PDF_DIR, `${cleanId}.pdf`);
+  const ext = compressed ? '.pdf.gz' : '.pdf';
+  const resolved = path.resolve(PDF_DIR, `${cleanId}${ext}`);
   if (!resolved.startsWith(PDF_DIR + path.sep)) return null;
   return resolved;
+}
+
+function readStoredPdfBuffer(id: string): Buffer | null {
+  const gzPath = resolveSafePdfPath(id, true);
+  if (gzPath && fs.existsSync(gzPath)) {
+    const compressed = fs.readFileSync(gzPath);
+    return zlib.gunzipSync(compressed);
+  }
+  const rawPath = resolveSafePdfPath(id, false);
+  if (rawPath && fs.existsSync(rawPath)) {
+    return fs.readFileSync(rawPath);
+  }
+  return null;
 }
 
 function loadInbox(): DocumentoIntegracaoRecebido[] {
@@ -82,7 +105,9 @@ function loadInbox(): DocumentoIntegracaoRecebido[] {
 function saveInbox(items: DocumentoIntegracaoRecebido[]): void {
   ensureStorageDirs();
   const trimmed = items.slice(0, MAX_INBOX_ITEMS);
-  fs.writeFileSync(INBOX_FILE, JSON.stringify(trimmed, null, 2), 'utf8');
+  const tmpFile = `${INBOX_FILE}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(trimmed, null, 2), 'utf8');
+  fs.renameSync(tmpFile, INBOX_FILE);
 }
 
 function sha256Hex(input: string | Buffer): string {
@@ -113,24 +138,42 @@ function verifyIntegrationKey(req: express.Request): { configured: boolean; vali
 function verifySameOriginAppRequest(req: express.Request): boolean {
   const marker = String(req.header('x-requested-with') || '').trim();
   const matricula = String(req.header('x-pmrc-user-matricula') || '').trim();
-  if (marker !== 'DocsPMRC' || !matricula || matricula.length > 40) {
+  if (marker !== 'DocsPMRC' || !matricula || matricula.length > 40 || !/^[A-Za-z0-9._-]+$/.test(matricula)) {
     return false;
   }
+
+  const secFetchSite = String(req.header('sec-fetch-site') || '').trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== 'same-origin') {
+    return false;
+  }
+
+  const forwardedHost = String(req.header('x-forwarded-host') || req.header('host') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
   const origin = String(req.header('origin') || '').trim();
-  if (origin) {
-    try {
-      const originHost = new URL(origin).host.toLowerCase();
-      const forwardedHost = String(req.header('x-forwarded-host') || req.header('host') || '')
-        .split(',')[0]
-        .trim()
-        .toLowerCase();
-      if (forwardedHost && originHost !== forwardedHost) {
-        return false;
-      }
-    } catch {
+  const referer = String(req.header('referer') || '').trim();
+  const sourceUrl = origin || referer;
+
+  // Exige Origin ou Referer válido pertencente exatamente ao mesmo host do servidor
+  if (!sourceUrl || !forwardedHost) {
+    return false;
+  }
+  try {
+    const sourceHost = new URL(sourceUrl).host.toLowerCase();
+    if (sourceHost !== forwardedHost) {
       return false;
     }
+  } catch {
+    return false;
   }
+
+  // Em requisições com chave de integração configurada, exige também token de sessão ou fetch same-origin do navegador
+  const sessionToken = String(req.header('x-pmrc-session-token') || '').trim();
+  if (!sessionToken && secFetchSite !== 'same-origin') {
+    return false;
+  }
+
   return true;
 }
 
@@ -187,7 +230,7 @@ integracaoRouter.use((req, res, next) => {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-PMRC-Integration-Key, X-Requested-With, X-PMRC-User-Matricula'
+        'Content-Type, Authorization, X-PMRC-Integration-Key, X-Requested-With, X-PMRC-User-Matricula, X-PMRC-Session-Token'
       );
     }
   }
@@ -325,13 +368,22 @@ integracaoRouter.post('/receber-documento', (req, res) => {
       ? sha256Hex(pdfBuffer)
       : sha256Hex(`${sistemaRaw}|${titulo}|${assunto}|${conteudoTexto}|${JSON.stringify(dadosEstruturados)}`);
 
+    let pdfCompactadoBytes: number | undefined;
+    let pdfEconomiaPct: number | undefined;
     if (pdfBuffer) {
       ensureStorageDirs();
-      const targetPdfPath = resolveSafePdfPath(id);
-      if (!targetPdfPath) {
-        return res.status(500).json({ success: false, error: 'Erro interno ao alocar armazenamento de PDF.' });
+      const targetGzPath = resolveSafePdfPath(id, true);
+      if (!targetGzPath) {
+        return res.status(500).json({ success: false, error: 'Erro interno ao alocar armazenamento compactado de PDF.' });
       }
-      fs.writeFileSync(targetPdfPath, pdfBuffer);
+      const compressedBuf = zlib.gzipSync(pdfBuffer, { level: 9 });
+      pdfCompactadoBytes = compressedBuf.length;
+      pdfEconomiaPct = pdfBuffer.length > 0
+        ? Math.max(0, Math.round((1 - compressedBuf.length / pdfBuffer.length) * 100))
+        : 0;
+      const tmpPdf = `${targetGzPath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPdf, compressedBuf);
+      fs.renameSync(tmpPdf, targetGzPath);
     }
 
     const origemEnvio: DocumentoIntegracaoRecebido['origemEnvio'] = isInternalApp
@@ -361,6 +413,8 @@ integracaoRouter.post('/receber-documento', (req, res) => {
       temPdfOriginal: Boolean(pdfBuffer),
       pdfNomeArquivo,
       pdfTamanhoBytes: pdfBuffer ? pdfBuffer.length : undefined,
+      pdfCompactadoBytes,
+      pdfEconomiaPct,
       hashSha256: hashCalculado,
       recebidoEm: nowIso,
       status: 'RECEBIDO',
@@ -434,8 +488,8 @@ integracaoRouter.get('/caixa-entrada/:id/pdf', (req, res) => {
   }
 
   const id = sanitizeText(req.params.id, 64);
-  const pdfPath = resolveSafePdfPath(id);
-  if (!pdfPath || !fs.existsSync(pdfPath)) {
+  const pdfBuf = readStoredPdfBuffer(id);
+  if (!pdfBuf) {
     return res.status(404).json({ success: false, error: 'PDF original não encontrado para este protocolo.' });
   }
 
@@ -446,12 +500,38 @@ integracaoRouter.get('/caixa-entrada/:id/pdf', (req, res) => {
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${safeFile}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  return res.sendFile(pdfPath);
+  return res.send(pdfBuf);
+});
+
+/**
+ * GET /api/integracao/caixa-entrada/:id/pdf-base64
+ * Retorna o PDF descompactado em Base64 (autenticado) para arquivamento ZIP no Dossiê do Servidor no Google Drive.
+ */
+integracaoRouter.get('/caixa-entrada/:id/pdf-base64', (req, res) => {
+  const isInternalApp = verifySameOriginAppRequest(req);
+  const keyStatus = verifyIntegrationKey(req);
+  if (!isInternalApp && !keyStatus.valid) {
+    return res.status(401).json({ success: false, error: 'Autenticação necessária.' });
+  }
+
+  const id = sanitizeText(req.params.id, 64);
+  const pdfBuf = readStoredPdfBuffer(id);
+  if (!pdfBuf) {
+    return res.status(404).json({ success: false, error: 'PDF original não encontrado para arquivamento no Drive.' });
+  }
+  const inbox = loadInbox();
+  const meta = inbox.find(i => i.id === id);
+  return res.json({
+    success: true,
+    fileName: sanitizeFilenameAscii(meta?.pdfNomeArquivo || `${id}.pdf`),
+    originalBytes: pdfBuf.length,
+    pdfBase64: pdfBuf.toString('base64'),
+  });
 });
 
 /**
  * POST /api/integracao/caixa-entrada/:id/status
- * Atualiza status do documento recepcionado (CATALOGADO, RECRIADO, ARQUIVADO) após ação no Docs PMRC.
+ * Atualiza status do documento recepcionado (CATALOGADO, RECRIADO, ARQUIVADO) e metadados do Dossiê no Google Drive.
  */
 integracaoRouter.post('/caixa-entrada/:id/status', (req, res) => {
   const isInternalApp = verifySameOriginAppRequest(req);
@@ -472,11 +552,31 @@ integracaoRouter.post('/caixa-entrada/:id/status', (req, res) => {
     return res.status(404).json({ success: false, error: 'Protocolo não encontrado.' });
   }
 
+  const safeDriveUrl = (raw: unknown): string | undefined => {
+    const val = sanitizeText(raw, 400);
+    if (!val) return undefined;
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === 'https:' && (parsed.hostname === 'drive.google.com' || parsed.hostname.endsWith('.google.com'))) {
+        return parsed.toString();
+      }
+    } catch {}
+    return undefined;
+  };
+
   inbox[idx] = {
     ...inbox[idx],
     status: novoStatus,
     ...(req.body?.numeroDocsPmrc ? { numeroDocsPmrc: sanitizeText(req.body.numeroDocsPmrc, 60) } : {}),
     ...(req.body?.dossieId ? { dossieId: sanitizeText(req.body.dossieId, 80) } : {}),
+    ...(req.body?.servidorAlvoNome ? { servidorAlvoNome: sanitizeText(req.body.servidorAlvoNome, 140) } : {}),
+    ...(req.body?.servidorAlvoMatricula ? { servidorAlvoMatricula: sanitizeText(req.body.servidorAlvoMatricula, 40) } : {}),
+    ...(req.body?.driveFileId ? { driveFileId: sanitizeText(req.body.driveFileId, 120) } : {}),
+    ...(safeDriveUrl(req.body?.driveFileUrl) ? { driveFileUrl: safeDriveUrl(req.body?.driveFileUrl) } : {}),
+    ...(req.body?.driveFolderId ? { driveFolderId: sanitizeText(req.body.driveFolderId, 120) } : {}),
+    ...(safeDriveUrl(req.body?.driveFolderUrl) ? { driveFolderUrl: safeDriveUrl(req.body?.driveFolderUrl) } : {}),
+    ...(req.body?.driveArquivoNome ? { driveArquivoNome: sanitizeText(req.body.driveArquivoNome, 180) } : {}),
+    ...(req.body?.driveArquivadoEm ? { driveArquivadoEm: sanitizeText(req.body.driveArquivadoEm, 40) } : {}),
     atualizadoEm: new Date().toISOString(),
   };
   saveInbox(inbox);
@@ -486,7 +586,7 @@ integracaoRouter.post('/caixa-entrada/:id/status', (req, res) => {
 
 /**
  * DELETE /api/integracao/caixa-entrada/:id
- * Remove item da caixa de recepção e apaga o PDF temporário correspondente.
+ * Remove item da caixa de recepção e apaga o PDF (compactado ou bruto) correspondente.
  */
 integracaoRouter.delete('/caixa-entrada/:id', (req, res) => {
   const isInternalApp = verifySameOriginAppRequest(req);
@@ -503,11 +603,12 @@ integracaoRouter.delete('/caixa-entrada/:id', (req, res) => {
   }
 
   saveInbox(inbox.filter(i => i.id !== id));
-  const pdfPath = resolveSafePdfPath(id);
-  if (pdfPath && fs.existsSync(pdfPath)) {
-    try {
-      fs.unlinkSync(pdfPath);
-    } catch {}
-  }
+  [resolveSafePdfPath(id, true), resolveSafePdfPath(id, false)].forEach(pdfPath => {
+    if (pdfPath && fs.existsSync(pdfPath)) {
+      try {
+        fs.unlinkSync(pdfPath);
+      } catch {}
+    }
+  });
   return res.json({ success: true });
 });

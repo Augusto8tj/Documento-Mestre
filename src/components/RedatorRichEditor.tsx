@@ -1,5 +1,21 @@
-import React, { useEffect, useImperativeHandle, useRef, forwardRef, useCallback, useState } from 'react';
-import { Code2, Eye, Maximize2, Minimize2, Minus, Plus, Table as TableIcon, Trash2 } from 'lucide-react';
+import React, { useEffect, useImperativeHandle, useRef, forwardRef, useCallback, useState, useMemo } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCheck,
+  Code2,
+  Eye,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Plus,
+  Sparkles,
+  SpellCheck,
+  Table as TableIcon,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { TamanhoFonteEstilo } from '../documentStyles';
 import {
   ActiveParagraphInfo,
@@ -20,6 +36,14 @@ import {
   renderTableBlockHtml,
   transformTextCase,
 } from '../utils/editorTools';
+import {
+  ContextSuggestion,
+  WritingIssue,
+  WritingIssueKind,
+  applyWritingIssueFix,
+  getLocalContextSuggestions,
+  runLocalProofread,
+} from '../utils/officialWritingAssist';
 
 export type RedatorInlineFormatKind = 'bold' | 'italic' | 'underline' | 'strike' | 'mark' | 'campo' | 'sup' | 'sub';
 export type RedatorBlockFormatKind = 'ul' | 'ol' | 'quote' | 'hr' | 'inciso' | 'alinea';
@@ -91,7 +115,34 @@ interface RedatorRichEditorProps {
   onActiveFormatsChange?: (formats: RedatorActiveFormats) => void;
   onActiveParagraphChange?: (info: ActiveParagraphInfo | null) => void;
   textareaFallbackRef?: React.RefObject<HTMLTextAreaElement | null>;
+  tipoDocumento?: string;
+  assunto?: string;
 }
+
+const ASSISTENTE_STORAGE_KEY = 'bm_redator_assistente_escrita_v1';
+
+const ISSUE_KIND_META: Record<WritingIssueKind, { label: string; badgeClass: string }> = {
+  ortografia: {
+    label: 'Ortografia',
+    badgeClass: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800',
+  },
+  gramatica: {
+    label: 'Gramática',
+    badgeClass: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800',
+  },
+  pontuacao: {
+    label: 'Pontuação',
+    badgeClass: 'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800',
+  },
+  estilo_oficial: {
+    label: 'Redação Oficial',
+    badgeClass: 'bg-indigo-100 text-indigo-800 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-200 dark:border-indigo-800',
+  },
+  ia: {
+    label: 'IA',
+    badgeClass: 'bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-950/60 dark:text-purple-200 dark:border-purple-800',
+  },
+};
 
 const DEFAULT_ACTIVE_FORMATS: RedatorActiveFormats = {
   bold: false,
@@ -762,6 +813,8 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
       onActiveFormatsChange,
       onActiveParagraphChange,
       textareaFallbackRef,
+      tipoDocumento,
+      assunto,
     },
     ref
   ) => {
@@ -775,6 +828,83 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
     sanitizarRef.current = sanitizarTexto;
     const [activeParagraphState, setActiveParagraphState] = useState<ActiveParagraphInfo | null>(null);
     const [activeTableInfo, setActiveTableInfo] = useState<ActiveTableInfo | null>(null);
+
+    // Estado do Corretor Ortográfico/Redação Oficial e Sugestões Contextuais
+    const [assistenteAtivo, setAssistenteAtivo] = useState<boolean>(() => {
+      try {
+        const saved = localStorage.getItem(ASSISTENTE_STORAGE_KEY);
+        return saved === null ? true : saved === '1';
+      } catch {
+        return true;
+      }
+    });
+    const [debouncedValue, setDebouncedValue] = useState<string>(value);
+    const [cursorContext, setCursorContext] = useState<string>('');
+    const [ignoredIssueIds, setIgnoredIssueIds] = useState<Set<string>>(() => new Set());
+    const [aiIssues, setAiIssues] = useState<WritingIssue[]>([]);
+    const [aiReviewRan, setAiReviewRan] = useState<boolean>(false);
+    const [aiReviewPiiProtected, setAiReviewPiiProtected] = useState<boolean>(false);
+    const [isLoadingAiReview, setIsLoadingAiReview] = useState<boolean>(false);
+    const [aiSuggestions, setAiSuggestions] = useState<ContextSuggestion[]>([]);
+    const [isLoadingAiSuggest, setIsLoadingAiSuggest] = useState<boolean>(false);
+    const [isProofreadOpen, setIsProofreadOpen] = useState<boolean>(false);
+    const [assistError, setAssistError] = useState<string | null>(null);
+
+    useEffect(() => {
+      try {
+        localStorage.setItem(ASSISTENTE_STORAGE_KEY, assistenteAtivo ? '1' : '0');
+      } catch {}
+    }, [assistenteAtivo]);
+
+    useEffect(() => {
+      const t = window.setTimeout(() => {
+        setDebouncedValue(value);
+      }, 280);
+      return () => window.clearTimeout(t);
+    }, [value]);
+
+    // Limpa sugestões antigas da IA assim que o texto é alterado
+    useEffect(() => {
+      setAiSuggestions((prev) => (prev.length > 0 ? [] : prev));
+    }, [value]);
+
+    const localIssues = useMemo<WritingIssue[]>(() => {
+      if (!assistenteAtivo) return [];
+      return runLocalProofread(debouncedValue, ignoredIssueIds);
+    }, [assistenteAtivo, debouncedValue, ignoredIssueIds]);
+
+    const allIssues = useMemo<WritingIssue[]>(() => {
+      if (!assistenteAtivo) return [];
+      const seenOriginals = new Set<string>(localIssues.map((i) => i.original.toLowerCase()));
+      const activeAi = aiIssues.filter((item) => {
+        if (ignoredIssueIds.has(item.id)) return false;
+        if (!value.includes(item.original)) return false;
+        const key = item.original.toLowerCase();
+        if (seenOriginals.has(key)) return false;
+        seenOriginals.add(key);
+        return true;
+      });
+      return [...localIssues, ...activeAi];
+    }, [assistenteAtivo, localIssues, aiIssues, ignoredIssueIds, value]);
+
+    const localSuggestions = useMemo<ContextSuggestion[]>(() => {
+      if (!assistenteAtivo) return [];
+      return getLocalContextSuggestions(cursorContext, tipoDocumento);
+    }, [assistenteAtivo, cursorContext, tipoDocumento]);
+
+    const displayedSuggestions = useMemo<ContextSuggestion[]>(() => {
+      if (!assistenteAtivo) return [];
+      const seen = new Set<string>();
+      const merged: ContextSuggestion[] = [];
+      for (const s of [...aiSuggestions, ...localSuggestions]) {
+        const key = s.label.trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        merged.push(s);
+        if (merged.length >= 5) break;
+      }
+      return merged;
+    }, [assistenteAtivo, aiSuggestions, localSuggestions]);
 
     const syncInvisiblesMirror = useCallback(() => {
       if (!showNonPrintingChars || mode !== 'visual') return;
@@ -1202,10 +1332,50 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
       return true;
     }, [getActiveTableContext, removeTableCleanly]);
 
+    const refreshCursorContext = useCallback(() => {
+      if (!assistenteAtivo) return;
+      if (mode === 'visual') {
+        const el = editorRef.current;
+        const sel = window.getSelection();
+        if (el && sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+          try {
+            const curRange = sel.getRangeAt(0);
+            const block =
+              findAncestorTag(curRange.startContainer, el, ['P', 'DIV', 'LI', 'BLOCKQUOTE', 'TD', 'TH']) || el;
+            const beforeRange = document.createRange();
+            beforeRange.setStart(block, 0);
+            beforeRange.setEnd(curRange.startContainer, curRange.startOffset);
+            const txt = beforeRange.toString().replace(/\u00A0/g, ' ');
+            setCursorContext(txt.slice(-300));
+            return;
+          } catch {
+            // fallback abaixo
+          }
+        }
+        const plain = stripParagraphDirectives(value);
+        setCursorContext(plain.slice(-300));
+        return;
+      }
+
+      const ta = textareaFallbackRef?.current;
+      if (ta) {
+        const pos = ta.selectionStart ?? ta.value.length;
+        setCursorContext(ta.value.slice(Math.max(0, pos - 300), pos));
+      } else {
+        setCursorContext(value.slice(-300));
+      }
+    }, [assistenteAtivo, mode, value, textareaFallbackRef]);
+
+    useEffect(() => {
+      if (!assistenteAtivo) return;
+      refreshCursorContext();
+    }, [assistenteAtivo, value, mode, refreshCursorContext]);
+
     // Detecta formatações ativas na posição atual do cursor para acender os botões da barra
     const updateActiveFormats = useCallback(() => {
       reportActiveParagraph();
       refreshActiveTableInfo();
+      refreshCursorContext();
       if (!onActiveFormatsChange) return;
       if (mode !== 'visual') {
         onActiveFormatsChange(DEFAULT_ACTIVE_FORMATS);
@@ -1244,7 +1414,7 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
       } catch {
         onActiveFormatsChange(DEFAULT_ACTIVE_FORMATS);
       }
-    }, [mode, onActiveFormatsChange, reportActiveParagraph, refreshActiveTableInfo]);
+    }, [mode, onActiveFormatsChange, reportActiveParagraph, refreshActiveTableInfo, refreshCursorContext]);
 
     useEffect(() => {
       if (mode !== 'visual') return;
@@ -2051,7 +2221,244 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
       updateActiveFormats();
     };
 
+    const handleApplyContextSuggestion = useCallback(
+      (suggestion: ContextSuggestion) => {
+        if (disabled) return;
+        setAssistError(null);
+
+        const formatWithSmartSpace = (beforeText: string, rawInsert: string): string => {
+          if (suggestion.replacePrefixLen > 0) return rawInsert;
+          if (!beforeText) return rawInsert;
+          const lastChar = beforeText.slice(-1);
+          const firstChar = rawInsert.slice(0, 1);
+          if (
+            suggestion.kind === 'ia' &&
+            lastChar &&
+            !/[\s(\[\n]/.test(lastChar) &&
+            firstChar &&
+            !/^[\s,.;:!?)\]]/.test(firstChar)
+          ) {
+            return ` ${rawInsert}`;
+          }
+          return rawInsert;
+        };
+
+        if (mode === 'visual') {
+          const range = ensureSelectionInsideEditor();
+          const sel = window.getSelection();
+          if (range && sel) {
+            if (suggestion.replacePrefixLen > 0) {
+              if (
+                range.startContainer.nodeType === Node.TEXT_NODE &&
+                range.startOffset >= suggestion.replacePrefixLen
+              ) {
+                range.setStart(range.startContainer, range.startOffset - suggestion.replacePrefixLen);
+                sel.removeAllRanges();
+                sel.addRange(range);
+              }
+            }
+            const textToInsert = formatWithSmartSpace(cursorContext, suggestion.insertText);
+            document.execCommand('insertText', false, textToInsert);
+            emitFromDom();
+            updateActiveFormats();
+            setAiSuggestions([]);
+            window.setTimeout(refreshCursorContext, 10);
+          }
+          return;
+        }
+
+        const ta = textareaFallbackRef?.current;
+        if (ta) {
+          const curStart = ta.selectionStart ?? ta.value.length;
+          const curEnd = ta.selectionEnd ?? ta.value.length;
+          const replaceStart = Math.max(0, curStart - suggestion.replacePrefixLen);
+          const beforeText = ta.value.slice(0, replaceStart);
+          const textToInsert = formatWithSmartSpace(beforeText, suggestion.insertText);
+          const nextText = beforeText + textToInsert + ta.value.slice(curEnd);
+          onChange(nextText);
+          setAiSuggestions([]);
+          const nextPos = replaceStart + textToInsert.length;
+          window.setTimeout(() => {
+            ta.focus();
+            ta.setSelectionRange(nextPos, nextPos);
+            refreshCursorContext();
+          }, 10);
+        } else {
+          const textToInsert = formatWithSmartSpace(value, suggestion.insertText);
+          onChange(
+            value.slice(0, Math.max(0, value.length - suggestion.replacePrefixLen)) + textToInsert
+          );
+          setAiSuggestions([]);
+        }
+      },
+      [
+        disabled,
+        mode,
+        ensureSelectionInsideEditor,
+        cursorContext,
+        emitFromDom,
+        updateActiveFormats,
+        refreshCursorContext,
+        textareaFallbackRef,
+        onChange,
+        value,
+      ]
+    );
+
+    const handleFetchAiCompletions = useCallback(async () => {
+      if (disabled || isLoadingAiSuggest) return;
+      setIsLoadingAiSuggest(true);
+      setAssistError(null);
+      try {
+        const res = await fetch('/api/ai/corretor-contexto', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            modo: 'completar',
+            texto: value,
+            trechoAntesCursor: cursorContext || stripParagraphDirectives(value).slice(-1200),
+            tipoDocumento: tipoDocumento || 'Ofício',
+            assunto: assunto || '',
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          setAssistError(data?.error || 'Não foi possível gerar sugestões contextuais pela IA.');
+          return;
+        }
+        const rawList = Array.isArray(data.sugestoes) ? data.sugestoes : [];
+        const mapped: ContextSuggestion[] = rawList.map((item: { texto: string; detalhe?: string }, idx: number) => ({
+          id: `ai-sug-${idx}-${item.texto.slice(0, 18)}`,
+          label: item.texto,
+          insertText: item.texto,
+          replacePrefixLen: 0,
+          kind: 'ia',
+          detail: item.detalhe || 'Sugestão IA',
+        }));
+        setAiSuggestions(mapped);
+        if (mapped.length === 0) {
+          setAssistError('Nenhuma continuação contextual sugerida para o trecho atual.');
+        }
+      } catch {
+        setAssistError('Falha de conexão ao consultar sugestões contextuais da IA.');
+      } finally {
+        setIsLoadingAiSuggest(false);
+      }
+    }, [disabled, isLoadingAiSuggest, value, cursorContext, tipoDocumento, assunto]);
+
+    const handleRunAiReview = useCallback(async () => {
+      if (disabled || isLoadingAiReview) return;
+      if (!value.trim()) {
+        setAssistError('Digite o texto do documento antes de acionar a revisão por IA.');
+        setIsProofreadOpen(true);
+        return;
+      }
+      setIsLoadingAiReview(true);
+      setAssistError(null);
+      setIsProofreadOpen(true);
+      try {
+        const res = await fetch('/api/ai/corretor-contexto', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            modo: 'revisar',
+            texto: value,
+            tipoDocumento: tipoDocumento || 'Ofício',
+            assunto: assunto || '',
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          setAssistError(data?.error || 'Não foi possível concluir a revisão ortográfica/gramatical pela IA.');
+          return;
+        }
+        const rawCorrecoes = Array.isArray(data.correcoes) ? data.correcoes : [];
+        const mapped: WritingIssue[] = rawCorrecoes.map(
+          (c: { original: string; sugestao: string; tipo?: string; explicacao?: string }, idx: number) => {
+            const tipoMap: WritingIssueKind =
+              c.tipo === 'ortografia'
+                ? 'ortografia'
+                : c.tipo === 'pontuacao'
+                  ? 'pontuacao'
+                  : c.tipo === 'oficial'
+                    ? 'estilo_oficial'
+                    : c.tipo === 'gramatica'
+                      ? 'gramatica'
+                      : 'ia';
+            return {
+              id: `ai-rev-${idx}-${c.original.toLowerCase()}`,
+              tipo: tipoMap,
+              original: c.original,
+              sugestao: c.sugestao,
+              explicacao: c.explicacao || 'Sugestão de ajuste pela revisão contextual de IA.',
+              origem: 'ia',
+            };
+          }
+        );
+        setAiIssues(mapped);
+        setAiReviewRan(true);
+        setAiReviewPiiProtected(Boolean(data.piiProtegido));
+      } catch {
+        setAssistError('Falha de conexão ao executar a revisão por IA.');
+      } finally {
+        setIsLoadingAiReview(false);
+      }
+    }, [disabled, isLoadingAiReview, value, tipoDocumento, assunto]);
+
+    const handleApplyIssue = useCallback(
+      (issue: WritingIssue) => {
+        const updated = applyWritingIssueFix(value, issue);
+        if (updated !== value) {
+          onChange(updated);
+        }
+        if (issue.origem === 'ia') {
+          setAiIssues((prev) => prev.filter((i) => i.id !== issue.id));
+        }
+      },
+      [value, onChange]
+    );
+
+    const handleApplyAllIssues = useCallback(() => {
+      if (allIssues.length === 0) return;
+      let current = value;
+      for (const issue of allIssues) {
+        current = applyWritingIssueFix(current, issue);
+      }
+      if (current !== value) {
+        onChange(current);
+      }
+      setAiIssues([]);
+    }, [allIssues, value, onChange]);
+
+    const handleIgnoreIssue = useCallback((issueId: string) => {
+      setIgnoredIssueIds((prev) => {
+        const next = new Set(prev);
+        next.add(issueId);
+        return next;
+      });
+      setAiIssues((prev) => prev.filter((i) => i.id !== issueId));
+    }, []);
+
     const handleKeyDownVisual = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'Escape') {
+        if (aiSuggestions.length > 0) {
+          e.preventDefault();
+          setAiSuggestions([]);
+          return;
+        }
+        if (isProofreadOpen) {
+          e.preventDefault();
+          setIsProofreadOpen(false);
+          return;
+        }
+      }
+
+      if (e.ctrlKey && e.code === 'Space' && assistenteAtivo && !disabled) {
+        e.preventDefault();
+        handleFetchAiCompletions();
+        return;
+      }
+
       if (e.key === 'Tab') {
         const el = editorRef.current;
         const sel = window.getSelection();
@@ -2329,7 +2736,26 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
                 }, 10);
               }
             }}
+            onKeyUp={refreshCursorContext}
+            onClick={refreshCursorContext}
             onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                if (aiSuggestions.length > 0) {
+                  e.preventDefault();
+                  setAiSuggestions([]);
+                  return;
+                }
+                if (isProofreadOpen) {
+                  e.preventDefault();
+                  setIsProofreadOpen(false);
+                  return;
+                }
+              }
+              if (e.ctrlKey && e.code === 'Space' && assistenteAtivo && !disabled) {
+                e.preventDefault();
+                handleFetchAiCompletions();
+                return;
+              }
               if (e.key === 'Tab') {
                 e.preventDefault();
                 onTabular(e.shiftKey ? 'diminuir' : 'aumentar');
@@ -2384,6 +2810,268 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
               >
                 Remover espaços duplos
               </button>
+            )}
+          </div>
+        )}
+
+        {/* Faixa de Sugestões Contextuais & Corretor de Redação Oficial */}
+        {assistenteAtivo && !disabled && (
+          <div className="border-t border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-900/50">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-1.5">
+              {/* Sugestões de Palavras e Continuações por Contexto */}
+              <div className="flex flex-wrap items-center gap-1 min-w-0 flex-1">
+                <span
+                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400 mr-0.5 shrink-0"
+                  title="Clique em uma sugestão para completar no cursor ou pressione Ctrl+Espaço para continuações por IA"
+                >
+                  <Sparkles className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
+                  <span className="hidden sm:inline">Completar:</span>
+                </span>
+
+                {displayedSuggestions.length > 0 ? (
+                  displayedSuggestions.map((sug) => (
+                    <button
+                      key={sug.id}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => handleApplyContextSuggestion(sug)}
+                      className={`inline-flex items-center gap-1 max-w-[260px] truncate px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                        sug.kind === 'ia'
+                          ? 'bg-purple-50 dark:bg-purple-950/50 hover:bg-purple-100 dark:hover:bg-purple-900/60 border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-100'
+                          : sug.kind === 'expressao'
+                            ? 'bg-indigo-50/90 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border-indigo-200 dark:border-indigo-800 text-indigo-900 dark:text-indigo-100'
+                            : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border-slate-300/80 dark:border-slate-600 text-slate-800 dark:text-slate-100'
+                      }`}
+                      title={
+                        sug.detail
+                          ? `${sug.detail}: clique para inserir "${sug.insertText.trim()}"`
+                          : `Clique para completar com "${sug.insertText.trim()}"`
+                      }
+                    >
+                      {sug.kind === 'ia' && <Sparkles className="w-2.5 h-2.5 text-purple-600 dark:text-purple-300 shrink-0" />}
+                      <span className="truncate">{sug.label}</span>
+                    </button>
+                  ))
+                ) : (
+                  <span className="text-[10px] text-slate-400 dark:text-slate-500 italic">
+                    Continue digitando ou pressione <kbd className="px-1 py-0.2 rounded bg-slate-200/80 dark:bg-slate-800 font-mono text-[9px] not-italic border border-slate-300/80 dark:border-slate-700">Ctrl+Espaço</kbd> para completar
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleFetchAiCompletions}
+                  disabled={isLoadingAiSuggest}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-600/10 hover:bg-purple-600/20 dark:bg-purple-500/20 dark:hover:bg-purple-500/30 border border-purple-300/80 dark:border-purple-700 text-purple-800 dark:text-purple-200 text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                  title="Gerar continuações contextuais com IA para a frase atual (Atalho: Ctrl+Espaço)"
+                >
+                  {isLoadingAiSuggest ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  <span>IA Completar</span>
+                </button>
+              </div>
+
+              {/* Controles do Corretor Ortográfico & Revisão IA */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setIsProofreadOpen((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                    allIssues.length > 0
+                      ? 'bg-amber-100/90 dark:bg-amber-950/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/70 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                      : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                  }`}
+                  title={
+                    allIssues.length > 0
+                      ? `Abrir painel do corretor (${allIssues.length} sugestão/ões encontrada(s))`
+                      : 'Nenhum erro local detectado — clique para abrir o painel do corretor'
+                  }
+                >
+                  {allIssues.length > 0 ? (
+                    <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                  ) : (
+                    <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                  )}
+                  <span>
+                    {allIssues.length > 0
+                      ? `${allIssues.length} ${allIssues.length === 1 ? 'ajuste' : 'ajustes'}`
+                      : 'Sem erros'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleRunAiReview}
+                  disabled={isLoadingAiReview || !value.trim()}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-45"
+                  title="Executar revisão profunda de gramática, crase, concordância e redação oficial com IA (LGPD)"
+                >
+                  {isLoadingAiReview ? (
+                    <Loader2 className="w-3 h-3 animate-spin text-indigo-600 dark:text-indigo-400" />
+                  ) : (
+                    <SpellCheck className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+                  )}
+                  <span className="hidden sm:inline">Revisar IA</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Erro discreto fora do painel caso ocorra em IA Completar */}
+            {assistError && !isProofreadOpen && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1 bg-rose-50 dark:bg-rose-950/50 border-t border-rose-200 dark:border-rose-900/70 text-[10px] text-rose-800 dark:text-rose-200">
+                <span className="truncate">{assistError}</span>
+                <button
+                  type="button"
+                  onClick={() => setAssistError(null)}
+                  className="p-0.5 rounded hover:bg-rose-200/60 dark:hover:bg-rose-900/60 cursor-pointer shrink-0"
+                  aria-label="Fechar aviso"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {/* Painel Expansível do Corretor Ortográfico e de Redação Oficial */}
+            {isProofreadOpen && (
+              <div className="border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/95 px-3 py-2 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                    <SpellCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span>Corretor Ortográfico e de Redação Oficial</span>
+                    {aiReviewRan && (
+                      <span className="px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 border border-purple-200 dark:border-purple-800 text-[9px] font-semibold">
+                        Revisão IA ativa{aiReviewPiiProtected ? ' · LGPD' : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {allIssues.length > 1 && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={handleApplyAllIssues}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition-colors cursor-pointer"
+                        title="Aplicar todas as correções listadas de uma vez"
+                      >
+                        <CheckCheck className="w-3 h-3" />
+                        <span>Aplicar todas ({allIssues.length})</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={handleRunAiReview}
+                      disabled={isLoadingAiReview || !value.trim()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-200 text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-45"
+                    >
+                      {isLoadingAiReview ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3 h-3" />
+                      )}
+                      <span>{isLoadingAiReview ? 'Revisando...' : 'Revisar com IA'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setIsProofreadOpen(false)}
+                      className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 cursor-pointer"
+                      aria-label="Fechar painel do corretor"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {assistError && (
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-800 dark:text-rose-200">
+                    <span>{assistError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAssistError(null)}
+                      className="p-0.5 rounded hover:bg-rose-200/60 dark:hover:bg-rose-900/60 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+
+                {allIssues.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-md bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/70 text-[11px] text-emerald-900 dark:text-emerald-200">
+                    <div className="flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>
+                        {aiReviewRan
+                          ? 'Texto revisado: nenhum erro ortográfico, gramatical ou de redação oficial encontrado.'
+                          : 'Nenhum erro local detectado. Acione "Revisar com IA" para análise contextual de crase e concordância.'}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700/70 border border-slate-200 dark:border-slate-700 rounded-md">
+                    {allIssues.map((issue) => {
+                      const meta = ISSUE_KIND_META[issue.tipo] || ISSUE_KIND_META.ortografia;
+                      return (
+                        <div
+                          key={issue.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-900/50 transition-colors"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span
+                                className={`px-1.5 py-0.2 rounded border text-[9px] font-bold uppercase tracking-tight ${meta.badgeClass}`}
+                              >
+                                {meta.label}
+                              </span>
+                              {issue.origem === 'ia' && issue.tipo !== 'ia' && (
+                                <span className="px-1 py-0.2 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 text-[9px] font-bold">
+                                  IA
+                                </span>
+                              )}
+                              <span className="line-through text-rose-700 dark:text-rose-300 font-mono text-[11px]">
+                                {issue.original}
+                              </span>
+                              <span className="text-slate-400">→</span>
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-300 font-mono text-[11px]">
+                                {issue.sugestao}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                              {issue.explicacao}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => handleApplyIssue(issue)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition-colors cursor-pointer"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>Corrigir</span>
+                            </button>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => handleIgnoreIssue(issue.id)}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 text-[10px] font-semibold transition-colors cursor-pointer"
+                            >
+                              Ignorar
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -2446,6 +3134,25 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setAssistenteAtivo((prev) => !prev)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold transition-all cursor-pointer ${
+                assistenteAtivo
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700 font-bold'
+                  : 'bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-300/70 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+              title={
+                assistenteAtivo
+                  ? 'Ocultar corretor ortográfico e sugestões de contexto'
+                  : 'Ativar corretor ortográfico e sugestões de contexto'
+              }
+            >
+              <SpellCheck className="w-3 h-3" />
+              <span className="hidden sm:inline">Corretor</span>
+            </button>
+
             {onToggleExpanded && (
               <button
                 type="button"
