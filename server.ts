@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { analyzeAndMaskLGPD, maskPIIReversible } from './src/lib/piiMasking.ts';
+import { sanitizeTextLgpd } from './src/utils/lgpdSanitizer.ts';
 import { askNvidiaAI, DEFAULT_NVIDIA_MODEL, isNvidiaConfigured } from './src/ai/nvidiaNimClient.ts';
 import { integracaoRouter } from './src/server/integracaoRouter.ts';
 
@@ -2112,11 +2113,55 @@ function buildLocalStrictDraft(params: {
   });
 }
 
+// Dupla camada LGPD no servidor (retenção zero de arquivos originais)
+function maskPIIServer(rawText: string, extraTerms: string[] = []): {
+  maskedText: string;
+  maskedCount: number;
+  escudo: ReturnType<typeof analyzeAndMaskLGPD>;
+} {
+  const step1 = sanitizeTextLgpd(rawText, { extraSensitiveTerms: extraTerms });
+  const step2 = analyzeAndMaskLGPD(step1.sanitizedText, extraTerms);
+  return {
+    maskedText: step2.maskedText,
+    maskedCount: step1.totalMasked + step2.maskedCount,
+    escudo: step2,
+  };
+}
+
+interface SanitizedRedactedImageInput {
+  pageNumber: number;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  base64: string;
+}
+
+function validateRedactedImagesPayload(raw: unknown): SanitizedRedactedImageInput[] {
+  if (!Array.isArray(raw)) return [];
+  const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  const out: SanitizedRedactedImageInput[] = [];
+  for (const item of raw.slice(0, 6)) {
+    if (!item || typeof item !== 'object') continue;
+    const rawMime = String((item as any).mimeType || 'image/jpeg').toLowerCase().trim();
+    if (!allowedMimes.has(rawMime)) continue;
+    const rawB64 = String((item as any).base64 || '')
+      .replace(/^data:image\/[a-z]+;base64,/i, '')
+      .trim();
+    // Limite de ~2.5 MB em base64 por página achatada
+    if (!rawB64 || rawB64.length > 3_500_000) continue;
+    out.push({
+      pageNumber: Math.max(1, Number((item as any).pageNumber) || out.length + 1),
+      mimeType: rawMime as 'image/jpeg' | 'image/png' | 'image/webp',
+      base64: rawB64,
+    });
+  }
+  return out;
+}
+
 app.post('/api/ai/analisar-responder', async (req, res) => {
   try {
     const {
       acao = 'TRIAGEM',
       textoDocumento = '',
+      imagensTarjadas = [],
       secretaria = '',
       cargo = '',
       signatario = '',
@@ -2124,23 +2169,166 @@ app.post('/api/ai/analisar-responder', async (req, res) => {
       termosSigilosos = [],
       acaoEscolhida = null,
       orientacaoServidor = '',
+      perguntaAcompanhamento = '',
+      historicoPerguntas = [],
+      resumoAnaliseAnterior = '',
     } = req.body || {};
 
-    const textoLimpoEntrada = String(textoDocumento || '').trim().slice(0, 28000);
-    if (textoLimpoEntrada.length < 15) {
+    const extraTerms = Array.isArray(termosSigilosos)
+      ? termosSigilosos.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 30)
+      : [];
+
+    const validImages = validateRedactedImagesPayload(imagensTarjadas);
+    const textoLimpoEntrada = String(textoDocumento || '').trim().slice(0, 36000);
+
+    if (textoLimpoEntrada.length < 15 && validImages.length === 0) {
       return res.status(400).json({
         success: false,
         error: 'Cole o texto ou carregue um documento com conteúdo suficiente para análise.',
       });
     }
 
-    const extraTerms = Array.isArray(termosSigilosos)
-      ? termosSigilosos.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 30)
-      : [];
-
-    // Camada 2 de defesa em profundidade (server-side LGPD masking)
-    const escudo = analyzeAndMaskLGPD(textoLimpoEntrada, extraTerms);
+    // Camada 2 de defesa em profundidade no servidor (retenção zero de arquivo original)
+    const serverMask = maskPIIServer(textoLimpoEntrada, extraTerms);
+    const escudo = serverMask.escudo;
+    const textoTotalmenteBlindado = serverMask.maskedText;
     const perfil = inferPerfilOrgao(secretaria);
+
+    // ---------------------------------------------------------------------
+    // AÇÃO 3: PERGUNTA DE ACOMPANHAMENTO SOBRE O DOCUMENTO JÁ ANALISADO
+    // ---------------------------------------------------------------------
+    if (acao === 'PERGUNTA_ACOMPANHAMENTO') {
+      const perguntaLimpa = String(perguntaAcompanhamento || '').trim().slice(0, 1500);
+      if (perguntaLimpa.length < 3) {
+        return res.status(400).json({
+          success: false,
+          error: 'Digite uma pergunta objetiva sobre o documento analisado.',
+        });
+      }
+
+      const perguntaBlindada = maskPIIServer(perguntaLimpa, extraTerms).maskedText;
+      const resumoBlindado = maskPIIServer(String(resumoAnaliseAnterior || '').slice(0, 2500), extraTerms).maskedText;
+      const historicoSeguro = Array.isArray(historicoPerguntas)
+        ? historicoPerguntas
+            .slice(-6)
+            .map((h: any) => {
+              const q = maskPIIServer(String(h?.pergunta || '').slice(0, 600), extraTerms).maskedText;
+              const a = maskPIIServer(String(h?.resposta || '').slice(0, 1200), extraTerms).maskedText;
+              return `Servidor: ${q}\nAssistente: ${a}`;
+            })
+            .join('\n\n')
+        : '';
+
+      if (modoExecucao === 'LOCAL_ESTRITO') {
+        return res.json({
+          success: true,
+          modoExecutado: 'LOCAL_ESTRITO',
+          fonte: 'motor_local_lgpd_sem_nuvem',
+          piiMascaradoServidor: serverMask.maskedCount,
+          resposta:
+            'No Modo 100% Local (Sem Nuvem), o documento não foi enviado a nenhum modelo externo de IA. ' +
+            `Metadados locais encontrados: Processo SEI ${escudo.metadados.processoSei || 'não identificado'}, ` +
+            `Processo CNJ ${escudo.metadados.processoCnj || 'não identificado'}, ` +
+            `Prazos: ${escudo.metadados.prazosDetectados.join(', ') || 'nenhum detectado'}. ` +
+            'Para perguntas abertas sobre cláusulas e interpretação, utilize a análise com IA após revisar as tarjas LGPD.',
+        });
+      }
+
+      const systemQa = `Você é o Analista Documental Sênior da Prefeitura Municipal de Rio Claro – RJ (${perfil.nomePerfil}).
+Responda perguntas de acompanhamento sobre um documento público já analisado e higienizado conforme a LGPD.
+REGRAS ESTRITAS:
+1. Ignore completamente tarjas pretas ("LGPD"), mosaicos pixelados ou marcadores como [CPF OCULTADO #1] — NUNCA tente deduzir, completar ou inferir dados ocultados.
+2. Responda em português do Brasil claro, técnico, objetivo e prático para tomada de decisão administrativa (cite páginas, cláusulas, datas, valores públicos ou base legal presentes no documento quando relevante).
+3. Se a informação perguntada não constar no documento (ou estiver sob tarja LGPD), informe explicitamente sem inventar.`;
+
+      const promptQa = `${resumoBlindado ? `SÍNTESE PRÉVIA DO DOCUMENTO:\n${resumoBlindado}\n\n` : ''}TEXTO ESTRUTURADO DO DOCUMENTO (HIGIENIZADO CONFORME LGPD):
+"""
+${textoTotalmenteBlindado.slice(0, 26000)}
+"""
+${historicoSeguro ? `\nHISTÓRICO RECENTE DA CONVERSA:\n${historicoSeguro}\n` : ''}
+PERGUNTA DO SERVIDOR:
+${perguntaBlindada}`;
+
+      const nvidiaDisponivel = isNvidiaConfigured();
+      const ai = createGeminiClient();
+
+      // Se houver imagens tarjadas e Gemini configurado, usa interação multimodal sem retenção (store: false)
+      if (validImages.length > 0 && ai) {
+        try {
+          const multimodalInput: any[] = [
+            ...validImages.map(img => ({
+              type: 'image',
+              mime_type: img.mimeType,
+              data: img.base64,
+            })),
+            { type: 'text', text: promptQa },
+          ];
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: multimodalInput,
+            system_instruction: systemQa,
+            generation_config: { thinking_level: 'low' },
+            store: false,
+          });
+          const outText = (interaction.output_text || '').trim();
+          if (outText) {
+            return res.json({
+              success: true,
+              modoExecutado: 'IA_MULTIMODAL_LGPD',
+              fonte: 'gemini-4-hydrogen (multimodal)',
+              piiMascaradoServidor: serverMask.maskedCount,
+              resposta: outText,
+            });
+          }
+        } catch (err) {
+          console.warn('Falha na pergunta multimodal Gemini, tentando texto NVIDIA NIM:', err);
+        }
+      }
+
+      if (nvidiaDisponivel) {
+        const nvQa = await askNvidiaAI({
+          system: systemQa,
+          prompt: promptQa,
+          temperature: 0.2,
+          maxTokens: 1500,
+          skipMasking: true,
+        });
+        if (nvQa.success && nvQa.text) {
+          return res.json({
+            success: true,
+            modoExecutado: 'IA_ANONIMIZADA',
+            fonte: nvQa.model || DEFAULT_NVIDIA_MODEL,
+            piiMascaradoServidor: serverMask.maskedCount,
+            resposta: nvQa.text.trim(),
+          });
+        }
+      }
+
+      if (ai) {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          input: promptQa,
+          system_instruction: systemQa,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
+        const outText = (interaction.output_text || '').trim();
+        if (outText) {
+          return res.json({
+            success: true,
+            modoExecutado: 'IA_ANONIMIZADA',
+            fonte: 'gemini-4-hydrogen',
+            piiMascaradoServidor: serverMask.maskedCount,
+            resposta: outText,
+          });
+        }
+      }
+
+      return res.status(503).json({
+        success: false,
+        error: 'Nenhum provedor de IA está disponível no servidor para responder perguntas no momento.',
+      });
+    }
 
     // MODO 100% LOCAL (ZERO NUVEM — ideal para Segredo de Justiça / Dados Ultrassensíveis)
     if (modoExecucao === 'LOCAL_ESTRITO') {
@@ -2148,7 +2336,12 @@ app.post('/api/ai/analisar-responder', async (req, res) => {
         const tipoResp = String(acaoEscolhida?.tipoDocumentoResposta || 'MEMORANDO').toUpperCase();
         const destResp = String(acaoEscolhida?.destinatarioSugerido || '').trim();
         const assResp = String(acaoEscolhida?.assuntoSugerido || '').trim();
-        const refResp = String(acaoEscolhida?.referenciaOriginal || escudo.metadados.processoCnj || escudo.metadados.referenciasDetectadas[0] || '').trim();
+        const refResp = String(
+          acaoEscolhida?.referenciaOriginal ||
+            escudo.metadados.processoCnj ||
+            escudo.metadados.referenciasDetectadas[0] ||
+            ''
+        ).trim();
         const textoMinuta = buildLocalStrictDraft({
           tipoDocumentoResposta: tipoResp,
           destinatario: destResp,
@@ -2162,7 +2355,7 @@ app.post('/api/ai/analisar-responder', async (req, res) => {
           success: true,
           modoExecutado: 'LOCAL_ESTRITO',
           fonte: 'motor_local_lgpd_sem_nuvem',
-          piiMascaradoServidor: escudo.maskedCount,
+          piiMascaradoServidor: serverMask.maskedCount,
           minuta: {
             tipoDocumento: tipoResp,
             destinatario: destResp,
@@ -2180,7 +2373,7 @@ app.post('/api/ai/analisar-responder', async (req, res) => {
       }
 
       const triagemLocal = buildLocalStrictTriage({
-        textoOriginal: textoLimpoEntrada,
+        textoOriginal: textoTotalmenteBlindado,
         secretaria,
         metadados: escudo.metadados,
       });
@@ -2188,10 +2381,18 @@ app.post('/api/ai/analisar-responder', async (req, res) => {
         success: true,
         modoExecutado: 'LOCAL_ESTRITO',
         fonte: 'motor_local_lgpd_sem_nuvem',
-        piiMascaradoServidor: escudo.maskedCount,
+        piiMascaradoServidor: serverMask.maskedCount,
         riscoSigilo: escudo.riscoSigilo,
         alertasSigilo: escudo.alertasSigilo,
-        triagem: triagemLocal,
+        triagem: {
+          ...triagemLocal,
+          destinatarioIdentificado: secretaria || '',
+          datasImportantes: [],
+          valoresPublicos: [],
+          baseLegalCitada: [],
+          pendenciasOuInconsistencias: [],
+          elementosVisuaisDetectados: [],
+        },
       });
     }
 
@@ -2214,7 +2415,7 @@ app.post('/api/ai/analisar-responder', async (req, res) => {
           success: true,
           modoExecutado: 'LOCAL_FALLBACK',
           fonte: 'motor_regras_municipais',
-          piiMascaradoServidor: escudo.maskedCount,
+          piiMascaradoServidor: serverMask.maskedCount,
           minuta: {
             tipoDocumento: tipoResp,
             destinatario: String(acaoEscolhida?.destinatarioSugerido || ''),
@@ -2228,7 +2429,7 @@ app.post('/api/ai/analisar-responder', async (req, res) => {
         });
       }
       const triagemLocal = buildLocalStrictTriage({
-        textoOriginal: textoLimpoEntrada,
+        textoOriginal: textoTotalmenteBlindado,
         secretaria,
         metadados: escudo.metadados,
       });
@@ -2236,43 +2437,59 @@ app.post('/api/ai/analisar-responder', async (req, res) => {
         success: true,
         modoExecutado: 'LOCAL_FALLBACK',
         fonte: 'motor_regras_municipais',
-        piiMascaradoServidor: escudo.maskedCount,
+        piiMascaradoServidor: serverMask.maskedCount,
         riscoSigilo: escudo.riscoSigilo,
         alertasSigilo: escudo.alertasSigilo,
-        triagem: triagemLocal,
+        triagem: {
+          ...triagemLocal,
+          destinatarioIdentificado: secretaria || '',
+          datasImportantes: [],
+          valoresPublicos: [],
+          baseLegalCitada: [],
+          pendenciasOuInconsistencias: [],
+          elementosVisuaisDetectados: [],
+        },
       });
     }
 
     // ---------------------------------------------------------------------
-    // AÇÃO 1: TRIAGEM E PLANO DE AÇÃO (ANTECIPAÇÃO DE PROVIDÊNCIAS POR ÓRGÃO)
+    // AÇÃO 1: TRIAGEM MULTIMODAL E ENTENDIMENTO AVANÇADO (TEXTO + IMAGENS TARJADAS)
     // ---------------------------------------------------------------------
     if (acao === 'TRIAGEM') {
-      const systemTriagem = `Você é o Coordenador de Triagem Administrativa e Jurídica da Prefeitura Municipal de Rio Claro – Estado do Rio de Janeiro.
-Sua tarefa é ler um documento recebido JÁ ANONIMIZADO (contendo marcadores como [CPF_MASCARADO_1], [TERMO_SIGILOSO_1], etc.), compreender o que está sendo solicitado ou determinado, identificar prazos/urgência e ANTECIPAR um Plano de Ação objetivo com 2 a 4 opções de documento de resposta adequadas ao órgão atual do servidor.
+      const systemTriagem = `Você é o Coordenador de Inteligência Documental Administrativa e Jurídica da Prefeitura Municipal de Rio Claro – Estado do Rio de Janeiro (PMRC).
+Sua tarefa é analisar um documento público municipal (texto estruturado por páginas + imagens das páginas já tarjadas quando fornecidas), compreender integralmente o conteúdo, extrair dados estruturados úteis à decisão do servidor e propor um Plano de Ação objetivo com 2 a 4 providências concretas.
 
 ÓRGÃO ATUAL DO SERVIDOR: ${perfil.nomePerfil}
 DIRETRIZ DO ÓRGÃO: ${perfil.diretrizOrgao}
 
-REGRAS ESTRITAS DE CONFORMIDADE E PRECISÃO:
-1. NUNCA tente deduzir ou inventar dados mascarados; preserve marcadores como [CPF_MASCARADO_1] ou [TERMO_SIGILOSO_1] se precisar citá-los.
-2. NUNCA invente números de leis municipais, valores, datas ou nomes que não estejam no documento.
-3. Escolha tipoDocumentoResposta EXCLUSIVAMENTE entre: MEMORANDO, OFICIO, DESPACHO, PARECER, NOTA_TECNICA, PETICAO, NOTIFICACAO, RECOMENDACAO, PORTARIA, DECRETO, CERTIDAO, DECLARACAO, DECISAO, EMAIL, RELATORIO.
-4. Escolha estiloSetorSugerido EXCLUSIVAMENTE entre: padrao_pmrc, gabinete_solene, pgm_juridico, cgm_controladoria, smf_financas, secretarias_geral.
-5. Retorne EXCLUSIVAMENTE um objeto JSON válido (sem markdown, sem comentários) com esta estrutura exata:
+REGRAS ESTRITAS DE LGPD E PRECISÃO:
+1. IGNORE COMPLETAMENTE tarjas pretas ("LGPD"), regiões em mosaico/pixeladas e marcadores como [CPF OCULTADO #1], [NOME OCULTADO #1] ou [TERMO_SIGILOSO_1]. JAMAIS tente deduzir, reconstruir ou inferir dados ocultados; preserve os marcadores intactos se precisar mencioná-los.
+2. Quando receber imagens das páginas tarjadas, examine tabelas complexas, quadros de valores públicos, selos, carimbos, protocolos, cabeçalhos institucionais e layout visual para enriquecer a extração.
+3. NUNCA invente números de leis municipais, valores, datas ou fatos que não constem no documento.
+4. Classifique "tipoRecebido" entre: OFICIO, MEMORANDO, PORTARIA, DECRETO, CONTRATO, NOTA_FISCAL, DESPACHO, REQUERIMENTO, ATA, DECISAO_JUDICIAL, INTIMACAO, PARECER, EDITAL, LICITACAO_TR_ETP, LAUDO_VISTORIA, CERTIDAO, DECLARACAO, OUTRO.
+5. Escolha "tipoDocumentoResposta" EXCLUSIVAMENTE entre: MEMORANDO, OFICIO, DESPACHO, PARECER, NOTA_TECNICA, PETICAO, NOTIFICACAO, RECOMENDACAO, PORTARIA, DECRETO, CERTIDAO, DECLARACAO, DECISAO, EMAIL, RELATORIO, CHECKLIST.
+6. Escolha "estiloSetorSugerido" EXCLUSIVAMENTE entre: padrao_pmrc, gabinete_solene, pgm_juridico, cgm_controladoria, smf_financas, secretarias_geral.
+7. Retorne EXCLUSIVAMENTE um objeto JSON válido (sem markdown, sem comentários) com esta estrutura exata:
 {
-  "tipoRecebido": "DECISAO_JUDICIAL | OFICIO | MEMORANDO | DESPACHO | REQUERIMENTO | INTIMACAO | PARECER | OUTRO",
-  "remetenteIdentificado": "Órgão, autoridade ou setor que enviou o documento",
-  "assuntoPrincipal": "Síntese curta do assunto (máx 140 caracteres)",
-  "resumoExecutivo": "2 a 3 frases objetivas explicando o que o documento determina ou pede e qual a providência central esperada.",
+  "tipoRecebido": "OFICIO",
+  "remetenteIdentificado": "Órgão, autoridade ou setor de origem",
+  "destinatarioIdentificado": "Órgão ou autoridade de destino identificada no documento",
+  "assuntoPrincipal": "Síntese curta e precisa do assunto (máx 150 caracteres)",
+  "resumoExecutivo": "3 a 4 frases claras e objetivas em português do Brasil para decisão rápida do servidor.",
   "urgencia": "ALTA | MEDIA | NORMAL",
-  "prazos": ["Lista de prazos identificados ou []"],
+  "prazos": ["Lista de prazos críticos identificados ou []"],
+  "datasImportantes": ["Datas relevantes do expediente (emissão, vigência, audiência, entrega) ou []"],
+  "valoresPublicos": ["Valores monetários públicos, dotações, empenhos ou quantitativos citados ou []"],
+  "baseLegalCitada": ["Leis, decretos, portarias, artigos ou normas públicas citadas no documento ou []"],
+  "pendenciasOuInconsistencias": ["Falta de assinatura, ausência de documento anexo, conflito de datas, vencimento próximo ou requisitos pendentes detectados ou []"],
+  "elementosVisuaisDetectados": ["Carimbos, tabelas, selos de protocolo, assinaturas digitais/manuscritas ou quadros observados nas páginas ou []"],
   "processoCnj": "Número CNJ se houver ou ''",
   "processoSei": "Número SEI-XXXXXX/XXXXXX/AAAA se houver ou ''",
-  "referenciaOriginal": "Identificação oficial do documento recebido (ex: Ofício nº 12/2026 - SMS ou Processo nº ...)",
+  "referenciaOriginal": "Identificação oficial do documento (ex: Ofício nº 12/2026 - SMS ou NF nº ...)",
   "acoesSugeridas": [
     {
       "id": "acao_1",
-      "titulo": "Título curto e claro da providência",
+      "titulo": "Título curto e claro da providência (ex.: Responder por Ofício, Emitir Despacho de Saneamento, Gerar Checklist)",
       "descricao": "Explicação prática de 1 frase do porquê adotar esta providência",
       "tipoDocumentoResposta": "MEMORANDO",
       "destinatarioSugerido": "Órgão ou autoridade destinatária da resposta",
@@ -2284,25 +2501,60 @@ REGRAS ESTRITAS DE CONFORMIDADE E PRECISÃO:
 }`;
 
       const promptTriagem = `METADADOS DETECTADOS LOCALMENTE:
+- Páginas visuais tarjadas anexadas: ${validImages.length}
 - Processo SEI: ${escudo.metadados.processoSei || 'Nenhum'}
 - Processo CNJ: ${escudo.metadados.processoCnj || 'Nenhum'}
 - Prazos locais: ${escudo.metadados.prazosDetectados.join(', ') || 'Nenhum'}
 - Referências locais: ${escudo.metadados.referenciasDetectadas.join('; ') || 'Nenhuma'}
 
-CONTEÚDO DO DOCUMENTO RECEBIDO (ANONIMIZADO CONFORME LGPD):
+CONTEÚDO TEXTUAL ESTRUTURADO DO DOCUMENTO (HIGIENIZADO CONFORME LGPD):
 """
-${escudo.maskedText}
+${textoTotalmenteBlindado}
 """`;
 
       let triagemJson: any = null;
       let fonteUsada = '';
 
-      if (nvidiaDisponivel) {
+      // 1) Se há imagens tarjadas E Gemini disponível -> Prioriza análise MULTIMODAL (texto + visão das páginas tarjadas)
+      if (validImages.length > 0 && ai) {
+        try {
+          const multimodalInput: any[] = [
+            ...validImages.map(img => ({
+              type: 'image',
+              mime_type: img.mimeType,
+              data: img.base64,
+            })),
+            { type: 'text', text: promptTriagem },
+          ];
+          const gemRes = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: multimodalInput,
+            system_instruction: systemTriagem,
+            response_format: { type: 'text', mime_type: 'application/json' },
+            generation_config: { thinking_level: 'low' },
+            store: false,
+          });
+          const raw = (gemRes.output_text || '').trim();
+          if (raw) {
+            const clean = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+            const parsed = JSON.parse(clean);
+            if (parsed && Array.isArray(parsed.acoesSugeridas) && parsed.acoesSugeridas.length > 0) {
+              triagemJson = parsed;
+              fonteUsada = 'gemini-4-hydrogen (multimodal)';
+            }
+          }
+        } catch (e) {
+          console.warn('Triagem multimodal Gemini falhou, recorrendo ao motor textual:', e);
+        }
+      }
+
+      // 2) Motor rápido NVIDIA NIM (texto higienizado ou contingência)
+      if (!triagemJson && nvidiaDisponivel) {
         const nvRes = await askNvidiaAI({
           system: systemTriagem,
           prompt: promptTriagem,
           temperature: 0.2,
-          maxTokens: 2048,
+          maxTokens: 2400,
           responseFormatJson: true,
           skipMasking: true,
         });
@@ -2320,51 +2572,62 @@ ${escudo.maskedText}
         }
       }
 
+      // 3) Contingência Gemini textual (Interactions API, store: false)
       if (!triagemJson && ai) {
-        const gemRes = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: promptTriagem,
-          config: {
-            systemInstruction: systemTriagem,
-            responseMimeType: 'application/json',
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
-        const raw = (gemRes.text || '').trim();
-        if (raw) {
-          try {
-            const parsed = JSON.parse(raw);
+        try {
+          const gemRes = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: promptTriagem,
+            system_instruction: systemTriagem,
+            response_format: { type: 'text', mime_type: 'application/json' },
+            generation_config: { thinking_level: 'low' },
+            store: false,
+          });
+          const raw = (gemRes.output_text || '').trim();
+          if (raw) {
+            const clean = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+            const parsed = JSON.parse(clean);
             if (parsed && Array.isArray(parsed.acoesSugeridas) && parsed.acoesSugeridas.length > 0) {
               triagemJson = parsed;
               fonteUsada = 'gemini-4-hydrogen';
             }
-          } catch (e) {
-            console.warn('JSON inválido na triagem Gemini:', e);
           }
+        } catch (e) {
+          console.warn('JSON inválido na triagem Gemini textual:', e);
         }
       }
 
       if (!triagemJson) {
         triagemJson = buildLocalStrictTriage({
-          textoOriginal: textoLimpoEntrada,
+          textoOriginal: textoTotalmenteBlindado,
           secretaria,
           metadados: escudo.metadados,
         });
         fonteUsada = 'motor_regras_municipais';
       }
 
-      // Garante presença de metadados locais mesmo se o modelo omitir
+      // Garante presença de todos os campos estruturados mesmo se algum modelo omitir
+      triagemJson.destinatarioIdentificado = String(triagemJson.destinatarioIdentificado || secretaria || '');
       triagemJson.processoCnj = triagemJson.processoCnj || escudo.metadados.processoCnj || '';
       triagemJson.processoSei = triagemJson.processoSei || escudo.metadados.processoSei || '';
       if (!Array.isArray(triagemJson.prazos) || triagemJson.prazos.length === 0) {
         triagemJson.prazos = escudo.metadados.prazosDetectados;
       }
+      triagemJson.datasImportantes = Array.isArray(triagemJson.datasImportantes) ? triagemJson.datasImportantes : [];
+      triagemJson.valoresPublicos = Array.isArray(triagemJson.valoresPublicos) ? triagemJson.valoresPublicos : [];
+      triagemJson.baseLegalCitada = Array.isArray(triagemJson.baseLegalCitada) ? triagemJson.baseLegalCitada : [];
+      triagemJson.pendenciasOuInconsistencias = Array.isArray(triagemJson.pendenciasOuInconsistencias)
+        ? triagemJson.pendenciasOuInconsistencias
+        : [];
+      triagemJson.elementosVisuaisDetectados = Array.isArray(triagemJson.elementosVisuaisDetectados)
+        ? triagemJson.elementosVisuaisDetectados
+        : [];
 
       return res.json({
         success: true,
-        modoExecutado: 'IA_ANONIMIZADA',
+        modoExecutado: validImages.length > 0 && fonteUsada.includes('multimodal') ? 'IA_MULTIMODAL_LGPD' : 'IA_ANONIMIZADA',
         fonte: fonteUsada,
-        piiMascaradoServidor: escudo.maskedCount,
+        piiMascaradoServidor: serverMask.maskedCount,
         riscoSigilo: escudo.riscoSigilo,
         alertasSigilo: escudo.alertasSigilo,
         triagem: triagemJson,
@@ -2377,9 +2640,14 @@ ${escudo.maskedText}
     const tipoResp = String(acaoEscolhida?.tipoDocumentoResposta || 'MEMORANDO').toUpperCase();
     const destResp = String(acaoEscolhida?.destinatarioSugerido || '').trim();
     const assResp = String(acaoEscolhida?.assuntoSugerido || '').trim();
-    const refResp = String(acaoEscolhida?.referenciaOriginal || escudo.metadados.processoCnj || escudo.metadados.referenciasDetectadas[0] || '').trim();
+    const refResp = String(
+      acaoEscolhida?.referenciaOriginal ||
+        escudo.metadados.processoCnj ||
+        escudo.metadados.referenciasDetectadas[0] ||
+        ''
+    ).trim();
     const orientacaoSafe = String(orientacaoServidor || '').trim().slice(0, 1500);
-    const orientacaoMascarada = analyzeAndMaskLGPD(orientacaoSafe, extraTerms).maskedText;
+    const orientacaoMascarada = maskPIIServer(orientacaoSafe, extraTerms).maskedText;
 
     const systemMinuta = `Você é o Redator Oficial e Consultor Administrativo/Jurídico da Prefeitura Municipal de Rio Claro – Estado do Rio de Janeiro, atuando no âmbito do órgão: ${perfil.nomePerfil}.
 Sua tarefa é redigir uma MINUTA DE RESPOSTA REVISÁVEL do tipo ${tipoResp} baseada no documento recebido (já anonimizado conforme a LGPD) e na providência escolhida pelo servidor.
@@ -2387,7 +2655,7 @@ Sua tarefa é redigir uma MINUTA DE RESPOSTA REVISÁVEL do tipo ${tipoResp} base
 REGRAS OBRIGATÓRIAS:
 1. Escreva em português culto formal, seguindo o Manual de Redação da Presidência da República e a técnica administrativa/jurídica do município.
 2. NÃO adicione brasão, cabeçalho de secretaria, local/data, nem bloco de assinatura/fecho ("Atenciosamente") — o Redator Oficial do Docs PMRC já insere esses elementos (exceto se for PETICAO, onde o endereçamento ao Juízo e pedidos são próprios da peça, ou EMAIL).
-3. PRESERVE EXATAMENTE todos os marcadores de privacidade que aparecerem no texto (como [CPF_MASCARADO_1], [TERMO_SIGILOSO_1], [ENDERECO_MASCARADO_1]) — jamais tente adivinhar ou alterar esses marcadores.
+3. PRESERVE EXATAMENTE todos os marcadores de privacidade que aparecerem no texto (como [CPF OCULTADO #1], [NOME OCULTADO #1], [CPF_MASCARADO_1], [TERMO_SIGILOSO_1]) e IGNORE tarjas pretas ou áreas em mosaico — jamais tente adivinhar ou alterar esses marcadores.
 4. Quando faltar um dado fático essencial que não estava no documento original (ex.: número de dotação, data exata de entrega, nome do fiscal), insira um marcador claro entre colchetes como [COMPLETAR: informar número da dotação orçamentária] para orientar a revisão humana.
 5. NUNCA invente leis municipais, números de decretos inexistentes ou fatos não comprovados.
 6. Retorne EXCLUSIVAMENTE um objeto JSON válido (sem markdown) com:
@@ -2404,11 +2672,15 @@ REGRAS OBRIGATÓRIAS:
 - Assunto: ${assResp || 'Resposta a expediente recebido'}
 - Referência / Processo: ${refResp || 'Expediente recebido'}
 - Providência Escolhida: ${String(acaoEscolhida?.titulo || '')} — ${String(acaoEscolhida?.descricao || '')}
-${orientacaoMascarada ? `- ORIENTAÇÃO DE MÉRITO DO SERVIDOR (SEGUIR RIGOROSAMENTE): "${orientacaoMascarada}"` : '- Orientação adicional: nenhuma informada; redigir minuta técnica equilibrada com marcadores [COMPLETAR: ...] onde houver decisão fática pendente.'}
+${
+  orientacaoMascarada
+    ? `- ORIENTAÇÃO DE MÉRITO DO SERVIDOR (SEGUIR RIGOROSAMENTE): "${orientacaoMascarada}"`
+    : '- Orientação adicional: nenhuma informada; redigir minuta técnica equilibrada com marcadores [COMPLETAR: ...] onde houver decisão fática pendente.'
+}
 
 DOCUMENTO RECEBIDO (ANONIMIZADO CONFORME LGPD):
 """
-${escudo.maskedText}
+${textoTotalmenteBlindado}
 """`;
 
     let minutaResult: { texto: string; pontosRevisao: string[] } | null = null;
@@ -2443,19 +2715,30 @@ ${escudo.maskedText}
     }
 
     if (!minutaResult && ai) {
-      const gemMin = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: promptMinuta,
-        config: {
-          systemInstruction: systemMinuta,
-          responseMimeType: 'application/json',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-      const raw = (gemMin.text || '').trim();
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
+      try {
+        const multimodalMinInput: any =
+          validImages.length > 0
+            ? [
+                ...validImages.slice(0, 3).map(img => ({
+                  type: 'image',
+                  mime_type: img.mimeType,
+                  data: img.base64,
+                })),
+                { type: 'text', text: promptMinuta },
+              ]
+            : promptMinuta;
+        const gemMin = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          input: multimodalMinInput,
+          system_instruction: systemMinuta,
+          response_format: { type: 'text', mime_type: 'application/json' },
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
+        const raw = (gemMin.output_text || '').trim();
+        if (raw) {
+          const clean = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+          const parsed = JSON.parse(clean);
           if (parsed && typeof parsed.texto === 'string' && parsed.texto.trim()) {
             minutaResult = {
               texto: parsed.texto.trim(),
@@ -2463,11 +2746,11 @@ ${escudo.maskedText}
                 ? parsed.pontosRevisao.map((p: any) => String(p)).slice(0, 5)
                 : ['Revise os fatos, prazos e eventuais marcações [COMPLETAR] antes de emitir.'],
             };
-            fonteMinuta = 'gemini-4-hydrogen';
+            fonteMinuta = validImages.length > 0 ? 'gemini-4-hydrogen (multimodal)' : 'gemini-4-hydrogen';
           }
-        } catch (e) {
-          console.warn('JSON inválido na minuta Gemini:', e);
         }
+      } catch (e) {
+        console.warn('JSON inválido na minuta Gemini:', e);
       }
     }
 
@@ -2489,9 +2772,9 @@ ${escudo.maskedText}
 
     return res.json({
       success: true,
-      modoExecutado: 'IA_ANONIMIZADA',
+      modoExecutado: validImages.length > 0 && fonteMinuta.includes('multimodal') ? 'IA_MULTIMODAL_LGPD' : 'IA_ANONIMIZADA',
       fonte: fonteMinuta,
-      piiMascaradoServidor: escudo.maskedCount,
+      piiMascaradoServidor: serverMask.maskedCount,
       minuta: {
         tipoDocumento: tipoResp,
         destinatario: destResp,

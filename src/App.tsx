@@ -25043,6 +25043,44 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             userName={currentUser.nome || ''}
             userCargo={currentUser.funcaoGratificada || currentUser.cargo || ''}
             onAbrirRespostaNoRedator={handleAbrirRespostaDaTriagem}
+            driveDossiesConfigurado={driveDossiesConfigurado}
+            onArchiveRedactedPdfToDrive={async params => {
+              if (!useRealApi || !currentUser?.token) {
+                return {
+                  success: false,
+                  error: 'Requer conexão ativa com a nuvem Google Apps Script (v5.2).',
+                };
+              }
+              const res = await postGasWithRetry(
+                {
+                  action: 'ARQUIVAR_PDF_DOSSIE_DRIVE',
+                  token: currentUser.token,
+                  protocolo: params.protocolo || `LGPD-${Date.now()}`,
+                  sistemaOrigem: 'DOCS_PMRC_LGPD',
+                  serverName: params.serverName,
+                  serverMatricula: params.serverMatricula,
+                  pdfBase64: params.pdfBase64,
+                  fileName: params.fileName,
+                },
+                { timeoutMs: 35000, retries: 0 }
+              );
+              if (res.ok && res.json?.success) {
+                setDriveDossiesConfigurado(true);
+                return {
+                  success: true,
+                  fileUrl: res.json.fileUrl,
+                  folderUrl: res.json.folderUrl,
+                  zipFileName: res.json.zipFileName,
+                  savingsPercent: res.json.savingsPercent,
+                };
+              }
+              return {
+                success: false,
+                error:
+                  res.error ||
+                  String(res.json?.error || 'Falha ao compactar e arquivar o PDF tarjado no Google Drive.'),
+              };
+            }}
           />
         </Suspense>
       )}
