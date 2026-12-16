@@ -174,6 +174,102 @@ function gerarRedacaoFallback(data: any): string {
   return `Cumprimentando-o cordialmente, sirvo-me do presente para solicitar a Vossa Senhoria as informações e levantamentos administrativos pertinentes a ${assuntoLimpo}, em atendimento às diretrizes institucionais vigentes.${instrucoes ? `\n\nInformo especificamente que: ${instrucoes.trim()}.` : ''}\n\nAs providências visam a assegurar a máxima celeridade, conformidade legal e transparência aos atos da gestão de pessoal e atendimento desta municipalidade.`;
 }
 
+function extractTextFromInteraction(interaction: any): string {
+  if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  const list = Array.isArray(interaction?.outputs)
+    ? interaction.outputs
+    : Array.isArray(interaction?.steps)
+    ? interaction.steps
+    : [];
+  const parts: string[] = [];
+  for (const out of list) {
+    if (out && out.type === 'text' && typeof out.text === 'string' && out.text.trim()) {
+      parts.push(out.text.trim());
+    }
+  }
+  return parts.join('\n\n').trim();
+}
+
+function isTransientGeminiError(err: any): boolean {
+  const status = Number(err?.status || err?.code || 0);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) return true;
+  const msg = String(err?.message || err || '');
+  return /\b(429|500|502|503|504)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|try again|TIMEOUT/i.test(msg);
+}
+
+async function withPromiseTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`TIMEOUT_${label}_${ms}MS`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function generateTextWithGeminiInteractions(
+  ai: GoogleGenAI,
+  params: { input: string; systemInstruction: string; temperature?: number }
+): Promise<{ texto: string; model: string }> {
+  const candidates: Array<{ model: string; thinkingLevel?: 'low' | 'minimal'; timeoutMs: number; maxAttempts: number }> = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: 'low', timeoutMs: 11000, maxAttempts: 1 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 14000, maxAttempts: 2 },
+  ];
+
+  let lastError: any = null;
+
+  for (const candidate of candidates) {
+    for (let attempt = 1; attempt <= candidate.maxAttempts; attempt++) {
+      try {
+        const generationConfig: Record<string, any> = {};
+        if (typeof params.temperature === 'number') {
+          generationConfig.temperature = params.temperature;
+        }
+        if (candidate.thinkingLevel) {
+          generationConfig.thinking_level = candidate.thinkingLevel;
+        }
+
+        const interaction = await withPromiseTimeout(
+          (ai as any).interactions.create({
+            model: candidate.model,
+            input: params.input,
+            system_instruction: params.systemInstruction,
+            generation_config: generationConfig,
+            store: false,
+          }),
+          candidate.timeoutMs,
+          candidate.model
+        );
+
+        const texto = extractTextFromInteraction(interaction);
+        if (texto) {
+          return { texto, model: candidate.model };
+        }
+        lastError = new Error(`Resposta vazia retornada pelo modelo ${candidate.model}.`);
+      } catch (err: any) {
+        lastError = err;
+        const transient = isTransientGeminiError(err);
+        console.warn(
+          `[IA Redação] Falha em ${candidate.model} (tentativa ${attempt}/${candidate.maxAttempts}, transitório=${transient}):`,
+          err?.message || err
+        );
+        if (!transient) break;
+        if (attempt < candidate.maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 650 * attempt));
+        }
+      }
+    }
+  }
+
+  throw lastError || new Error('Serviço de IA temporariamente indisponível.');
+}
+
 // Endpoint de geração e aprimoramento de redação oficial com IA
 app.post('/api/ai/gerar-redacao', async (req, res) => {
   try {
@@ -193,11 +289,13 @@ app.post('/api/ai/gerar-redacao', async (req, res) => {
     const ai = createGeminiClient();
 
     if (!nvidiaDisponivel && !ai) {
-      console.warn('NVIDIA_API_KEY e GEMINI_API_KEY ausentes. Utilizando motor de redação oficial municipal fallback.');
-      const fallbackTexto = gerarRedacaoFallback(req.body);
-      return res.json({ success: true, texto: fallbackTexto, fonte: 'motor_regras_municipais' });
+      return res.status(503).json({
+        success: false,
+        error: 'Serviço de IA não configurado no servidor. Seu texto atual foi preservado.'
+      });
     }
 
+    const acaoUpper = String(acao || 'NOVO_TEXTO').trim().toUpperCase();
     const tipoDocUpper = String(tipoDocumento).toUpperCase();
     const isEmailDoc = tipoDocUpper === 'EMAIL';
     const isNormativo = ['DECRETO', 'PORTARIA', 'PROJETO_LEI', 'RESOLUCAO', 'EDITAL'].includes(tipoDocUpper);
@@ -210,7 +308,7 @@ app.post('/api/ai/gerar-redacao', async (req, res) => {
 Sua missão é redigir ou aprimorar E-MAILS INSTITUCIONAIS administrativos que serão enviados para servidores, secretarias, órgãos externos ou fornecedores.
 REGRAS OBRIGATÓRIAS PARA E-MAIL:
 1. Comece com vocativo formal adequado (ex: 'Prezado(a) [Destinatário]', 'Senhor(a) Secretário(a)', etc.).
-2. Escreva texto claro, direto, cortês e objetivo. Indique com precisão a referência ao processo/assunto e o prazo ou providência requerida.
+2. Escreva texto claro, direto, cortês e objetivo, obedecendo FIELMENTE à finalidade informada pelo servidor (ex.: encaminhamento, ciência, solicitação, resposta ou aviso — nunca invente pedidos que não foram feitos).
 3. Conclua com 'Atenciosamente' e a assinatura institucional com o nome, cargo, secretaria e 'Prefeitura Municipal de Rio Claro – RJ'.
 4. Retorne o texto completo do e-mail pronto para cópia ou envio.
 5. Caso o texto contenha marcadores de privacidade como [CPF_MASCARADO_1] ou [EMAIL_MASCARADO_1], preserve-os exatamente como estão.`;
@@ -247,17 +345,19 @@ DIRETRIZES FUNDAMENTAIS PARA ${tipoDocUpper}:
    - Retorne o texto articulado pronto para ser inserido no documento oficial timbrado.
    - Caso o texto contenha marcadores de privacidade como [CPF_MASCARADO_1] ou [EMAIL_MASCARADO_1], preserve-os exatamente como estão.`;
     } else {
-      systemInstruction = `Você é o Redator Oficial e Consultor em Comunicação Administrativa da Prefeitura Municipal de Rio Claro – Estado do Rio de Janeiro.
-Sua missão é redigir ou aprimorar o corpo de textos oficiais (${tipoDocUpper}) segundo o Manual de Redação da Presidência da República e as normas municipais.
+      systemInstruction = `Você é o Redator Oficial da Prefeitura Municipal de Rio Claro – Estado do Rio de Janeiro.
+Sua missão é redigir ou aprimorar o corpo de textos oficiais (${tipoDocUpper}) segundo o Manual de Redação da Presidência da República (3ª edição).
 REGRAS OBRIGATÓRIAS:
-1. Impessoalidade, concisão, polidez e padrão culto formal da língua portuguesa.
-2. NÃO adicione brasão, logotipo, cabeçalho de secretaria ou município (já existem no papel timbrado).
-3. NÃO adicione local e data (ex: 'Rio Claro-RJ, ...').
-4. NÃO adicione saudações como 'Prezado(a)', 'Senhor Secretário' ou 'À Secretaria...'.
-5. NÃO adicione fecho como 'Atenciosamente', 'Respeitosamente' ou assinaturas finais com linhas.
-6. Retorne EXCLUSIVAMENTE os parágrafos do corpo do texto oficial, prontos para inserção direta no editor.
-7. Se for Certidão, Declaração, Ata ou Relatório Técnico, use a estrutura própria do gênero (ex: "CERTIFICO...", "DECLARO...", pauta/deliberações ou I-Objeto/II-Análise/III-Conclusão).
-8. Caso o texto contenha marcadores de privacidade como [CPF_MASCARADO_1] ou [EMAIL_MASCARADO_1], preserve-os exatamente como estão.`;
+1. Fidelidade estrita ao pedido do servidor: respeite exatamente a ação solicitada (ex.: se o servidor pediu para ENCAMINHAR documento para ciência e envio a outro setor, redija um encaminhamento direto — NUNCA transforme em "solicitação de informações e levantamentos administrativos" nem acrescente clichês genéricos ou fatos inventados).
+2. Impessoalidade, concisão, clareza e padrão culto formal da língua portuguesa. Evite prolixidade e expressões vazias ("sirvo-me do presente", "máxima celeridade e transparência", "informo especificamente que").
+3. Mantenha integralmente números de portarias, leis, processos, meses, nomes de comissões, setores e prazos informados pelo servidor.
+4. NÃO adicione brasão, logotipo, cabeçalho de secretaria ou município (já existem no papel timbrado).
+5. NÃO adicione local e data (ex: 'Rio Claro-RJ, ...').
+6. NÃO adicione saudações/vocativos como 'Prezado(a)', 'Senhor Secretário' ou 'À Secretaria...' (já existem em campo próprio).
+7. NÃO adicione fecho como 'Atenciosamente', 'Respeitosamente' ou assinaturas finais (já existem em campo próprio).
+8. Retorne EXCLUSIVAMENTE os parágrafos do corpo do texto oficial (em geral 1 a 3 parágrafos bem articulados conforme a complexidade do pedido), prontos para inserção direta no editor, sem comentários meta nem aspas em volta.
+9. Se for Certidão, Declaração, Ata ou Relatório Técnico, use a estrutura própria do gênero (ex: "CERTIFICO...", "DECLARO...", pauta/deliberações ou I-Objeto/II-Análise/III-Conclusão).
+10. Caso o texto contenha marcadores de privacidade como [CPF_MASCARADO_1] ou [EMAIL_MASCARADO_1], preserve-os exatamente como estão.`;
     }
 
     const assuntoSafe = String(assunto || '').trim().slice(0, 500);
@@ -266,38 +366,54 @@ REGRAS OBRIGATÓRIAS:
     const signSafe = String(signatario || '').trim().slice(0, 200);
     const cargoSafe = String(cargo || '').trim().slice(0, 200);
     const instrucoesSafe = String(instrucoes || '').trim().slice(0, 4000);
-    const textoAtualSafe = String(textoAtual || '').trim().slice(0, 25000);
+    // Só envia textoAtual quando a ação é de transformação sobre o texto existente (evita contaminar NOVO_TEXTO com texto-modelo antigo do editor)
+    const usarTextoAtual = acaoUpper === 'APRIMORAR' || acaoUpper === 'RESUMIR' || acaoUpper === 'FORMALIZAR';
+    const textoAtualSafe = usarTextoAtual ? String(textoAtual || '').trim().slice(0, 25000) : '';
+
+    if (acaoUpper === 'NOVO_TEXTO' && !instrucoesSafe && !assuntoSafe) {
+      return res.status(400).json({
+        success: false,
+        error: 'Informe o assunto ou descreva o que deseja redigir antes de acionar a IA.'
+      });
+    }
+
+    if (usarTextoAtual && !textoAtualSafe) {
+      return res.status(400).json({
+        success: false,
+        error: 'Não há texto no editor para aprimorar, formalizar ou resumir.'
+      });
+    }
 
     let promptUser = `TIPO DE DOCUMENTO: ${tipoDocumento}
 SECRETARIA / ÓRGÃO EXPEDIDOR: ${secSafe || 'Secretaria Municipal de Administração (SMA)'}
-DESTINATÁRIO: ${destSafe || 'Secretaria Municipal'}
-ASSUNTO / EMENTA: ${assuntoSafe || 'Sem Assunto'}
+DESTINATÁRIO: ${destSafe || 'Não informado'}
+ASSUNTO / EMENTA: ${assuntoSafe || 'Conforme instruções abaixo'}
 SIGNATÁRIO: ${signSafe || 'Servidor Municipal'}${cargoSafe ? ` - ${cargoSafe}` : ''}
-AÇÃO SOLICITADA: ${acao}
+AÇÃO SOLICITADA: ${acaoUpper}
 `;
 
     if (instrucoesSafe) {
-      promptUser += `\nINSTRUÇÕES OU PONTOS PRINCIPAIS DO SERVIDOR:\n"${instrucoesSafe}"\n`;
+      promptUser += `\nINSTRUÇÕES OU PONTOS PRINCIPAIS DO SERVIDOR:\n"""\n${instrucoesSafe}\n"""\n`;
     }
 
     if (textoAtualSafe) {
       promptUser += `\nTEXTO ATUAL PARA APRIMORAR / MODIFICAR:\n"""\n${textoAtualSafe}\n"""\n`;
     }
 
-    if (acao === 'APRIMORAR') {
-      promptUser += `\nObjetivo: Reescreva o texto atual tornando-o mais formal, direto, coeso e estritamente adequado ao Manual de Redação Oficial da Prefeitura de Rio Claro RJ.`;
-    } else if (acao === 'RESUMIR') {
-      promptUser += `\nObjetivo: Sintetize o texto em 1 ou 2 parágrafos concisos mantendo os elementos essenciais.`;
-    } else if (acao === 'FORMALIZAR') {
-      promptUser += `\nObjetivo: Ajuste termos informais ou coloquiais para o estrito vocabulário administrativo municipal.`;
+    if (acaoUpper === 'APRIMORAR') {
+      promptUser += `\nObjetivo: Reescreva o texto atual tornando-o mais formal, claro, direto e coeso segundo o Manual de Redação Oficial, preservando integralmente o sentido original e todos os dados citados.`;
+    } else if (acaoUpper === 'RESUMIR') {
+      promptUser += `\nObjetivo: Sintetize o texto atual em 1 ou 2 parágrafos objetivos mantendo todos os elementos essenciais, números e encaminhamentos.`;
+    } else if (acaoUpper === 'FORMALIZAR') {
+      promptUser += `\nObjetivo: Ajuste termos informais ou coloquiais do texto atual para o padrão culto administrativo municipal, preservando exatamente o propósito do texto.`;
     } else {
-      promptUser += `\nObjetivo: Redija o corpo completo do ${tipoDocumento} com base nas instruções e no assunto informado.`;
+      promptUser += `\nObjetivo: Redija do zero o corpo oficial do ${tipoDocumento} atendendo com fidelidade estrita às instruções do servidor acima, de forma clara, polida, natural e objetiva.`;
     }
 
     // Higienização proativa LGPD (PII Masking) antes de enviar a qualquer provedor externo
     const piiGuard = maskPIIReversible(promptUser);
 
-    // 1. Motor Primário Híbrido: NVIDIA NIM (Nemotron 3.5 Bolt — baixa latência)
+    // 1. Motor Primário Híbrido: NVIDIA NIM (quando configurado)
     if (nvidiaDisponivel) {
       const nvResult = await askNvidiaAI({
         system: systemInstruction,
@@ -316,39 +432,39 @@ AÇÃO SOLICITADA: ${acao}
           piiProtegido: piiGuard.maskedCount > 0,
         });
       }
-      console.warn('Gateway NVIDIA NIM indisponível ou retornou erro, acionando fallback:', nvResult.error);
+      console.warn('Gateway NVIDIA NIM indisponível ou retornou erro, acionando Gemini:', nvResult.error);
     }
 
-    // 2. Motor Secundário Híbrido: Gemini
+    // 2. Motor Gemini (Interactions API com retry e fallback automático para modelo rápido)
     if (ai) {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: piiGuard.masked,
-        config: {
-          systemInstruction,
-        }
+      const geminiResult = await generateTextWithGeminiInteractions(ai, {
+        input: piiGuard.masked,
+        systemInstruction,
+        temperature: 0.35,
       });
 
-      const textoGerado = response.text?.trim() || '';
-
-      if (textoGerado) {
-        const textoFinal = piiGuard.restore(textoGerado);
-        return res.json({
-          success: true,
-          texto: textoFinal,
-          fonte: 'gemini-4-hydrogen',
-          piiProtegido: piiGuard.maskedCount > 0,
-        });
-      }
+      const textoFinal = piiGuard.restore(geminiResult.texto);
+      return res.json({
+        success: true,
+        texto: textoFinal,
+        fonte: geminiResult.model,
+        piiProtegido: piiGuard.maskedCount > 0,
+      });
     }
 
-    // 3. Contingência Local Offline (Custo Zero)
-    const fallbackTexto = gerarRedacaoFallback(req.body);
-    return res.json({ success: true, texto: fallbackTexto, fonte: 'fallback_vazio' });
+    return res.status(503).json({
+      success: false,
+      error: 'Serviço de IA indisponível no momento. Seu texto atual foi preservado — tente novamente em alguns segundos.'
+    });
   } catch (error: any) {
-    console.error('Erro na chamada do Motor de IA Híbrido:', error);
-    const fallbackTexto = gerarRedacaoFallback(req.body);
-    res.json({ success: true, texto: fallbackTexto, fonte: 'fallback_erro', error: error.message });
+    console.error('Erro na chamada do Motor de IA:', error);
+    const transient = isTransientGeminiError(error);
+    return res.status(transient ? 503 : 502).json({
+      success: false,
+      error: transient
+        ? 'O serviço de IA está momentaneamente sobrecarregado. Seu texto atual foi preservado — aguarde alguns segundos e tente novamente.'
+        : 'Não foi possível gerar o texto pela IA no momento. Seu texto atual foi preservado — tente novamente em instantes.',
+    });
   }
 });
 

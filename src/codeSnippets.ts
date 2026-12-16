@@ -2326,10 +2326,12 @@ function doPost(e) {
       const numAlvoCmp = normalizarNumeroComparacaoGas(numeroOriginal);
       const reqSiglaCat = extrairSiglaSecretariaEstrita(reqSecretaria);
 
+      const dataHoraOriginalAlvo = String(req.dataHoraOriginal || '').trim().slice(0, 19);
+      let fallbackRowIdx = -1;
       for (let r = allData.length - 1; r >= 1; r--) {
         const rowNumCmp = normalizarNumeroComparacaoGas(textoNumero(allData[r][colNum]));
-        if (numAlvoCmp.sufixo && rowNumCmp.sufixo && numAlvoCmp.sufixo !== rowNumCmp.sufixo) continue;
-        const numOk = rowNumCmp.full === numAlvoCmp.full || (rowNumCmp.seqAno === numAlvoCmp.seqAno && (!numAlvoCmp.sufixo || !rowNumCmp.sufixo));
+        if (rowNumCmp.sufixo !== numAlvoCmp.sufixo) continue;
+        const numOk = rowNumCmp.full === numAlvoCmp.full;
         if (!numOk) continue;
 
         const rowTipo = normTipo(allData[r][colTipo] || '');
@@ -2338,11 +2340,18 @@ function doPost(e) {
         const rowSec = String(allData[r][colSec] || '').trim();
         const rowSigla = extrairSiglaSecretariaEstrita(rowSec);
         const sameSec = Boolean((rowSigla && reqSiglaCat && rowSigla === reqSiglaCat) || (!rowSigla && !reqSiglaCat));
-        if (sameSec) {
+        if (!sameSec) continue;
+
+        const rowDt = String(allData[r][idxDataHora !== -1 ? idxDataHora : 0] || '').trim().slice(0, 19);
+        if (dataHoraOriginalAlvo && rowDt && rowDt === dataHoraOriginalAlvo) {
           existingRowIdx = r;
           break;
         }
+        if (fallbackRowIdx === -1) {
+          fallbackRowIdx = r;
+        }
       }
+      if (existingRowIdx === -1) existingRowIdx = fallbackRowIdx;
 
       if (existingRowIdx !== -1) {
         const conteudoExistente = idxConteudo !== -1 ? String(allData[existingRowIdx][idxConteudo] || '').trim() : '';
@@ -2846,11 +2855,14 @@ function doPost(e) {
       const alvoNumCmp = normalizarNumeroComparacaoGas(alvoNum);
       const alvoSecEstrita = extrairSiglaSecretariaEstrita(req.secretaria || '');
 
+      const colDataHoraEd = colsEd.idxDataHora !== -1 ? colsEd.idxDataHora : 0;
+      const dataHoraOriginalAlvoEd = String(req.dataHoraOriginal || '').trim().slice(0, 19);
       let targetRowIdx = -1;
+      let fallbackTargetRowIdx = -1;
       for (let r = data.length - 1; r >= 1; r--) {
         const rowNumCmp = normalizarNumeroComparacaoGas(textoNumero(data[r][colNum]));
-        if (alvoNumCmp.sufixo && rowNumCmp.sufixo && alvoNumCmp.sufixo !== rowNumCmp.sufixo) continue;
-        const numMatch = rowNumCmp.full === alvoNumCmp.full || (rowNumCmp.seqAno === alvoNumCmp.seqAno && (!alvoNumCmp.sufixo || !rowNumCmp.sufixo));
+        if (rowNumCmp.sufixo !== alvoNumCmp.sufixo) continue;
+        const numMatch = rowNumCmp.full === alvoNumCmp.full;
         if (!numMatch) continue;
 
         const rowTipo = normTipo(data[r][colTipo] || '');
@@ -2858,9 +2870,17 @@ function doPost(e) {
 
         const rowSecEstrita = extrairSiglaSecretariaEstrita(data[r][colSec] || '');
         if (alvoSecEstrita && rowSecEstrita && rowSecEstrita !== alvoSecEstrita) continue;
-        targetRowIdx = r;
-        break;
+
+        const rowDt = String(data[r][colDataHoraEd] || '').trim().slice(0, 19);
+        if (dataHoraOriginalAlvoEd && rowDt && rowDt === dataHoraOriginalAlvoEd) {
+          targetRowIdx = r;
+          break;
+        }
+        if (fallbackTargetRowIdx === -1) {
+          fallbackTargetRowIdx = r;
+        }
       }
+      if (targetRowIdx === -1) targetRowIdx = fallbackTargetRowIdx;
 
       if (targetRowIdx === -1) {
         throw new Error('Registro não encontrado na aba Numeração para edição.');

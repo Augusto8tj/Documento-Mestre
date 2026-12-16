@@ -270,26 +270,40 @@ export function isSnapshotCompatibleWithDoc(
   cloudDoc: Partial<
     Pick<
       RegistroNumeracao,
-      'tipoDocumento' | 'numero' | 'secretaria' | 'assunto' | 'servidor' | 'usuario' | 'elaboradoPorMatricula' | 'assinadoPorMatricula' | 'totalEdicoes'
+      'tipoDocumento' | 'numero' | 'secretaria' | 'assunto' | 'servidor' | 'usuario' | 'elaboradoPorMatricula' | 'assinadoPorMatricula' | 'totalEdicoes' | 'dataHora'
     >
   >,
   snap: Partial<RegistroNumeracao> & { _ownerMatricula?: string }
 ): boolean {
   if (!snap) return false;
 
-  // 1. Se o número salvo no snapshot tiver sufixo de secretaria diferente (ex: "- SMA" vs "- SMS"), rejeita imediatamente
-  const cNum = String(cloudDoc.numero || '').trim().toUpperCase();
-  const sNum = String(snap.numero || '').trim().toUpperCase();
+  // 1. Comparação estrita do número (incluindo sufixo de secretaria):
+  // Nunca cruza "001/2026 - SMA" com "001/2026 - SMS" nem um número com sufixo contra outro sem sufixo.
+  const cNum = String(cloudDoc.numero || '').trim().toUpperCase().replace(/[–—]/g, '-').replace(/\s+/g, ' ');
+  const sNum = String(snap.numero || '').trim().toUpperCase().replace(/[–—]/g, '-').replace(/\s+/g, ' ');
   if (cNum && sNum) {
     const cSuffix = cNum.includes('-') ? cNum.split('-').slice(1).join('-').trim() : '';
     const sSuffix = sNum.includes('-') ? sNum.split('-').slice(1).join('-').trim() : '';
-    if (cSuffix && sSuffix && cSuffix !== sSuffix) {
+    if (cSuffix !== sSuffix) {
       return false;
     }
   }
 
-  // 2. Validação cruzada de autor/matrícula:
-  // Se ambos possuem matrícula do elaborador e são diferentes (e o snapshot não foi uma edição do signatário), bloqueia mistura!
+  // 2. Validação temporal: se ambos possuem dataHora válida com diferença superior a 24 horas,
+  // trata-se de documentos distintos (ex.: numeração reiniciada / colisão em planilha antiga).
+  if (cloudDoc.dataHora && snap.dataHora) {
+    const cTime = Date.parse(String(cloudDoc.dataHora));
+    const sTime = Date.parse(String(snap.dataHora));
+    if (Number.isFinite(cTime) && Number.isFinite(sTime)) {
+      const diffHours = Math.abs(cTime - sTime) / (1000 * 60 * 60);
+      if (diffHours > 24) {
+        return false;
+      }
+    }
+  }
+
+  // 3. Validação estrita de autor/matrícula:
+  // Impede categoricamente que o cache local de um servidor contamine documento criado por outro servidor.
   const cloudMat =
     extractMatriculaDigits(cloudDoc.elaboradoPorMatricula) ||
     extractMatriculaDigits(cloudDoc.servidor) ||
@@ -302,34 +316,34 @@ export function isSnapshotCompatibleWithDoc(
   const cloudSigMat = extractMatriculaDigits(cloudDoc.assinadoPorMatricula);
 
   if (cloudMat && snapMat && cloudMat !== snapMat && snapMat !== cloudSigMat) {
-    // Permite apenas se o assunto for substancialmente idêntico (ex.: Admin editou o mesmo documento)
-    const cTokens = normalizeTextTokens(cloudDoc.assunto);
-    const sTokens = normalizeTextTokens(snap.assunto);
-    let overlap = 0;
-    cTokens.forEach(t => {
-      if (sTokens.has(t)) overlap++;
-    });
-    const minTokens = Math.min(cTokens.size, sTokens.size);
-    if (minTokens > 0 && overlap / minTokens < 0.5) {
-      return false;
-    }
+    return false;
   }
 
-  // 3. Se ambos têm assuntos reais e não houve edição registrada no snapshot, exige alguma compatibilidade mínima
+  // 4. Validação de assunto (SEMPRE ativa, independentemente de totalEdicoes):
+  // Se ambos têm assuntos reais distintos e baixa sobreposição vocabular, rejeita imediatamente.
   const cAss = String(cloudDoc.assunto || '').trim().toLowerCase();
   const sAss = String(snap.assunto || '').trim().toLowerCase();
   const genericAssunto = (a: string) =>
     !a || a.startsWith('sem assunto') || a.startsWith('documento salvo') || a.startsWith('documento catalogado');
-  if (!genericAssunto(cAss) && !genericAssunto(sAss) && cAss !== sAss && Number(snap.totalEdicoes || 0) === 0) {
+  if (!genericAssunto(cAss) && !genericAssunto(sAss) && cAss !== sAss) {
     const cTokens = normalizeTextTokens(cAss);
     const sTokens = normalizeTextTokens(sAss);
     let overlap = 0;
     cTokens.forEach(t => {
       if (sTokens.has(t)) overlap++;
     });
-    if (cTokens.size >= 2 && sTokens.size >= 2 && overlap === 0) {
+    const minTokens = Math.min(cTokens.size, sTokens.size);
+    if (minTokens >= 2 && overlap / minTokens < 0.4) {
       return false;
     }
+    if (minTokens === 1 && overlap === 0) {
+      return false;
+    }
+  }
+
+  // Se um lado não possui matrícula identificável e o assunto é genérico, não arrisca mesclar cache cego
+  if ((!cloudMat || !snapMat) && (genericAssunto(cAss) || genericAssunto(sAss))) {
+    return false;
   }
 
   return true;

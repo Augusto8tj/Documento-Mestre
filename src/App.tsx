@@ -559,7 +559,12 @@ export default function App() {
     return INITIAL_MODELOS;
   });
   
-  const DOCS_CONTEUDO_STORAGE_KEY = 'bm_docs_salvos_conteudo_v1';
+  const DOCS_CONTEUDO_LEGACY_KEY = 'bm_docs_salvos_conteudo_v1';
+
+  const getDocsConteudoStorageKey = (matriculaOverride?: string) => {
+    const digits = extractMatriculaDigits(matriculaOverride ?? currentUser?.matricula);
+    return digits ? `bm_docs_salvos_conteudo_v2_${digits}` : 'bm_docs_salvos_conteudo_v2_anon';
+  };
 
   const getDocSnapshotKey = (doc: Pick<RegistroNumeracao, 'tipoDocumento' | 'numero' | 'secretaria' | 'minutaId'>) => {
     if (doc.minutaId) return `MINUTA|${String(doc.minutaId).trim().toUpperCase()}`;
@@ -605,9 +610,10 @@ export default function App() {
     _savedAtIso?: string;
   };
 
-  const loadDocSnapshotsMap = (): Record<string, StoredDocSnapshot> => {
+  const loadDocSnapshotsMap = (matriculaOverride?: string): Record<string, StoredDocSnapshot> => {
     try {
-      const raw = localStorage.getItem(DOCS_CONTEUDO_STORAGE_KEY);
+      const scopedKey = getDocsConteudoStorageKey(matriculaOverride);
+      const raw = localStorage.getItem(scopedKey);
       if (!raw) return {};
       const parsed = JSON.parse(raw);
       return parsed && typeof parsed === 'object' ? parsed : {};
@@ -633,7 +639,7 @@ export default function App() {
 
   const findDocSnapshot = (
     doc: Pick<RegistroNumeracao, 'tipoDocumento' | 'numero' | 'secretaria' | 'minutaId'> &
-      Partial<Pick<RegistroNumeracao, 'assunto' | 'servidor' | 'usuario' | 'elaboradoPorMatricula' | 'assinadoPorMatricula' | 'totalEdicoes'>>,
+      Partial<Pick<RegistroNumeracao, 'assunto' | 'servidor' | 'usuario' | 'elaboradoPorMatricula' | 'assinadoPorMatricula' | 'totalEdicoes' | 'dataHora'>>,
     snapsMap?: Record<string, StoredDocSnapshot>
   ): StoredDocSnapshot | undefined => {
     const snaps = snapsMap || loadDocSnapshotsMap();
@@ -656,16 +662,9 @@ export default function App() {
       const [kTipoRaw = '', kNumRaw = '', kSecRaw = ''] = key.split('|');
       const kNumCmp = normalizeNumeroComparacao(kNumRaw);
 
-      // Nunca cruza documentos cujos sufixos de secretaria no número divergem (ex: "001/2026 - SMA" vs "001/2026 - SMS")
-      if (numCmp.sufixo && kNumCmp.sufixo && numCmp.sufixo !== kNumCmp.sufixo) continue;
-
-      const numMatchExact = kNumCmp.full === numCmp.full;
-      const numMatchSeqAno = Boolean(
-        numCmp.seqAno &&
-        kNumCmp.seqAno === numCmp.seqAno &&
-        (!numCmp.sufixo || !kNumCmp.sufixo || numCmp.sufixo === kNumCmp.sufixo)
-      );
-      if (!numMatchExact && !numMatchSeqAno) continue;
+      // Comparação estrita: exige mesmo número completo e mesmo sufixo (nunca mistura "001/2026" com "001/2026 - SMA")
+      if (numCmp.sufixo !== kNumCmp.sufixo) continue;
+      if (kNumCmp.full !== numCmp.full) continue;
 
       const kTipoNorm = normalizeDocumentTypeCode(kTipoRaw || 'MEMORANDO');
       if (kTipoNorm !== tipoNorm) continue;
@@ -681,7 +680,7 @@ export default function App() {
       );
       const bothEmptySec = !secNorm && !kSecNorm;
 
-      if ((sameSec || bothEmptySec || (numMatchExact && Boolean(numCmp.sufixo))) && isSnapshotCompatibleWithDoc(doc, val)) {
+      if ((sameSec || bothEmptySec || Boolean(numCmp.sufixo)) && isSnapshotCompatibleWithDoc(doc, val)) {
         return val;
       }
     }
@@ -753,12 +752,13 @@ export default function App() {
       if (legacyKey !== key && map[legacyKey]) {
         delete map[legacyKey];
       }
-      // Mantém os últimos 300 documentos com fallback de redução gradual caso a cota do navegador esteja cheia
+      // Mantém os últimos 300 documentos por servidor com fallback de redução gradual caso a cota do navegador esteja cheia
+      const scopedStorageKey = getDocsConteudoStorageKey();
       const entries = Object.entries(map);
       for (const maxKeep of [300, 150, 60, 25]) {
         try {
           const trimmed = entries.length > maxKeep ? Object.fromEntries(entries.slice(entries.length - maxKeep)) : map;
-          localStorage.setItem(DOCS_CONTEUDO_STORAGE_KEY, JSON.stringify(trimmed));
+          localStorage.setItem(scopedStorageKey, JSON.stringify(trimmed));
           break;
         } catch {
           // Cota cheia: tenta reduzir o tamanho do cache e gravar novamente
@@ -788,7 +788,7 @@ export default function App() {
       }
     }
 
-    // Preserva conteúdo já existente em memória apenas quando compatível com o documento (impede vazamento entre servidores)
+    // Preserva conteúdo já existente em memória apenas quando estritamente compatível com o documento
     if (Array.isArray(prevLista) && prevLista.length > 0) {
       prevLista.forEach(prevItem => {
         if (!prevItem.conteudo || !prevItem.conteudo.trim()) return;
@@ -805,21 +805,24 @@ export default function App() {
       if (!snap || !isSnapshotCompatibleWithDoc(item, snap)) return item;
       const snapEdicoes = Number(snap.totalEdicoes || 0);
       const itemEdicoes = Number(item.totalEdicoes || 0);
-      const preferSnap = snapEdicoes > itemEdicoes;
+      // REGRA DE OURO (Nuvem como Fonte da Verdade):
+      // Se a planilha Google já retornou conteúdo salvo (item.conteudo), o cache local NUNCA sobrescreve
+      // texto, assunto ou destinatário vindos da nuvem — evitando que cache antigo/compartilhado troque redações.
+      const cloudHasContent = Boolean(String(item.conteudo || '').trim());
       return {
         ...item,
-        assunto: preferSnap && snap.assunto ? snap.assunto : item.assunto,
-        destinatario: preferSnap && snap.destinatario ? snap.destinatario : item.destinatario,
-        departamento: preferSnap && snap.departamento ? snap.departamento : item.departamento,
+        assunto: item.assunto || snap.assunto || '',
+        destinatario: item.destinatario || snap.destinatario || '',
+        departamento: item.departamento || snap.departamento || '',
         processoSei: item.processoSei || snap.processoSei,
-        conteudo: preferSnap ? (snap.conteudo || item.conteudo) : (item.conteudo || snap.conteudo),
+        conteudo: cloudHasContent ? item.conteudo : (snap.conteudo || item.conteudo),
         referenciaDoc: item.referenciaDoc || snap.referenciaDoc,
-        vocativo: preferSnap && snap.vocativo !== undefined ? snap.vocativo : (item.vocativo !== undefined ? item.vocativo : snap.vocativo),
+        vocativo: item.vocativo !== undefined ? item.vocativo : snap.vocativo,
         fecho: item.fecho || snap.fecho,
         estiloId: item.estiloId || snap.estiloId,
-        ultimaEdicaoEm: preferSnap ? (snap.ultimaEdicaoEm || item.ultimaEdicaoEm) : (item.ultimaEdicaoEm || snap.ultimaEdicaoEm),
-        ultimaEdicaoPor: preferSnap ? (snap.ultimaEdicaoPor || item.ultimaEdicaoPor) : (item.ultimaEdicaoPor || snap.ultimaEdicaoPor),
-        totalEdicoes: Math.max(itemEdicoes, snapEdicoes) || undefined,
+        ultimaEdicaoEm: item.ultimaEdicaoEm || snap.ultimaEdicaoEm,
+        ultimaEdicaoPor: item.ultimaEdicaoPor || snap.ultimaEdicaoPor,
+        totalEdicoes: Math.max(itemEdicoes, cloudHasContent ? itemEdicoes : snapEdicoes) || undefined,
         elaboradoPor: item.elaboradoPor || snap.elaboradoPor,
         elaboradoPorMatricula: item.elaboradoPorMatricula || snap.elaboradoPorMatricula,
         assinadoPor: item.assinadoPor || snap.assinadoPor,
@@ -5399,7 +5402,7 @@ export default function App() {
 
   // Auto-save silencioso ágil (500ms) + gravação imediata ao recarregar/atualizar a aba (beforeunload/pagehide)
   const persistRedatorDraftNow = () => {
-    if (!isRedatorModalOpen || !currentUser || redatorNumero || pendingRedatorDraft) return;
+    if (!isRedatorModalOpen || !currentUser || redatorNumero || pendingRedatorDraft || editingSavedDoc || timbradoSemCorpoOriginal) return;
     if (!redatorTexto.trim() && !redatorAssunto.trim() && !redatorDestinatario.trim()) return;
     try {
       const agora = new Date();
@@ -5435,7 +5438,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!isRedatorModalOpen || !currentUser || redatorNumero || pendingRedatorDraft) return;
+    if (!isRedatorModalOpen || !currentUser || redatorNumero || pendingRedatorDraft || editingSavedDoc || timbradoSemCorpoOriginal) return;
     if (!redatorTexto.trim() && !redatorAssunto.trim() && !redatorDestinatario.trim()) return;
 
     const timer = window.setTimeout(persistRedatorDraftNow, 500);
@@ -5611,9 +5614,15 @@ export default function App() {
       setRedatorSetorOrigem(doc.departamento);
     }
 
-    setRedatorTexto(
-      `Cumprimentando-o cordialmente, sirvo-me do presente para tratar de assunto relativo a ${doc.assunto || 'demanda administrativa desta unidade'}, em continuidade às rotinas institucionais da Prefeitura Municipal de Rio Claro – RJ.\n\nSolicitamos a gentileza de analisar as informações apresentadas e adotar as providências cabíveis no âmbito de sua competência.\n\nPermanecemos à disposição para prestar quaisquer esclarecimentos complementares.`
-    );
+    setEditingSavedDoc(null);
+    setTimbradoSemCorpoOriginal(false);
+    if (doc.conteudo && doc.conteudo.trim()) {
+      setRedatorTexto(doc.conteudo);
+    } else {
+      setRedatorTexto(
+        `Cumprimentando-o cordialmente, sirvo-me do presente para tratar de assunto relativo a ${doc.assunto || 'demanda administrativa desta unidade'}, em continuidade às rotinas institucionais da Prefeitura Municipal de Rio Claro – RJ.`
+      );
+    }
     setIsSheetsDrawerOpen(false);
     setIsRedatorModalOpen(true);
     showToast(`Documento ${doc.numero} carregado como base (novo número será gerado ao emitir).`);
@@ -6096,6 +6105,13 @@ export default function App() {
       ultimaEdicaoPor: servidorIdentificado,
     });
 
+    const textoAtualVivo =
+      redatorRichEditorRef.current?.flushAndGetMarkup() ?? redatorTextoRef.current ?? redatorTexto;
+    if (textoAtualVivo !== redatorTexto) {
+      redatorTextoRef.current = textoAtualVivo;
+      setRedatorTexto(textoAtualVivo);
+    }
+
     setIsSavingDocEdit(true);
     let sincronizadoSheets = false;
     let avisoConteudoNaoConfirmado = false;
@@ -6106,7 +6122,8 @@ export default function App() {
         action: 'EDITAR_DOCUMENTO',
         clientRequestId: editClientReqId,
         expectedTotalEdicoes: Number(editingSavedDoc.totalEdicoes || 0),
-        conteudoHash: computeFastTextHash(redatorTexto),
+        dataHoraOriginal: editingSavedDoc.dataHora || '',
+        conteudoHash: computeFastTextHash(textoAtualVivo),
         numero: editingSavedDoc.numero,
         tipoDocumento: editingSavedDoc.tipoDocumento,
         secretaria: editingSavedDoc.secretaria || redatorSecretaria,
@@ -6114,7 +6131,7 @@ export default function App() {
         assunto: assuntoFinal,
         destinatario: destinatarioFinal,
         processoSei: processoSeiLimpo,
-        conteudo: redatorTexto,
+        conteudo: textoAtualVivo,
         metadadosJson: metadadosAtualizadosJson,
         motivo: motivoLimpo,
         resumoAlteracoes,
@@ -6126,7 +6143,7 @@ export default function App() {
       if (gasRes.ok) {
         sincronizadoSheets = true;
         const gasVerFloat = gasBackendVersion ? parseFloat(gasBackendVersion) : 5.0;
-        if (redatorTexto.trim().length > 0 && (gasRes.json?.conteudoGravado === false || (Number.isFinite(gasVerFloat) && gasVerFloat < 4.6))) {
+        if (textoAtualVivo.trim().length > 0 && (gasRes.json?.conteudoGravado === false || (Number.isFinite(gasVerFloat) && gasVerFloat < 4.6))) {
           avisoConteudoNaoConfirmado = true;
         }
       } else if (gasRes.json?.conflitoVersao || (gasRes.error && /conflito de edição|sessão inválida|acesso negado|anulados/i.test(gasRes.error))) {
@@ -6154,7 +6171,7 @@ export default function App() {
       destinatario: destinatarioFinal,
       departamento: deptoFinal || editingSavedDoc.departamento,
       processoSei: processoSeiLimpo || undefined,
-      conteudo: redatorTexto,
+      conteudo: textoAtualVivo,
       referenciaDoc: redatorReferenciaDoc.trim() || undefined,
       vocativo: redatorVocativo.trim(),
       fecho: redatorFecho,
@@ -6180,8 +6197,13 @@ export default function App() {
     };
 
     const targetKey = getDocSnapshotKey(editingSavedDoc);
+    const targetDataHora = String(editingSavedDoc.dataHora || '').trim();
     setNumeracoes(prev =>
-      prev.map(item => (getDocSnapshotKey(item) === targetKey ? updatedDoc : item))
+      prev.map(item => {
+        if (getDocSnapshotKey(item) !== targetKey) return item;
+        if (targetDataHora && item.dataHora && String(item.dataHora).trim() !== targetDataHora) return item;
+        return updatedDoc;
+      })
     );
     saveDocSnapshot(updatedDoc);
     setEditingSavedDoc(updatedDoc);
@@ -6324,9 +6346,26 @@ export default function App() {
   const handleAbrirRedatorComTipo = (tipoInicial?: RedatorTipoDocumento, iniciarParaChefia: boolean = false) => {
     setActiveDossieDraftContext(null);
     setEditingSavedDoc(null);
+    setTimbradoSemCorpoOriginal(false);
     setIsRedatorDevolucaoOpen(false);
     setRedatorDevolucaoMotivo('');
     setRedatorNotaAssessoria('');
+    // Limpa completamente resíduos de visualizações anteriores de documentos salvos (de outros colegas ou próprios)
+    // para que nunca contaminem a redação de um novo expediente
+    const tipoAlvo = tipoInicial || 'MEMORANDO';
+    const defAlvo = DOCUMENT_TYPE_MAP[tipoAlvo] || DOCUMENT_TYPE_MAP.MEMORANDO;
+    redatorTextoRef.current = defAlvo.defaultTexto || '';
+    setRedatorTexto(defAlvo.defaultTexto || '');
+    setRedatorAssunto('');
+    setRedatorReferenciaDoc('');
+    setRedatorProcessoSei('');
+    setRedatorDestinatario('');
+    setRedatorDestinatariosExtras([]);
+    setRedatorModoMultiDestinatario('CONJUNTO');
+    setRedatorEmailCc('');
+    setRedatorLoteEmitido([]);
+    setRedatorModeloVinculado(null);
+    resetRedatorUndoRedoHistory();
 
     if (currentUser) {
       syncUserScopeState(currentUser, false);
@@ -6362,9 +6401,7 @@ export default function App() {
         setRedatorAutoridadeDelegadaId('PROPRIO');
       }
     }
-    if (tipoInicial) {
-      handleSelecionarTipoRedator(tipoInicial);
-    }
+    handleSelecionarTipoRedator(tipoAlvo);
     setRedatorNumero('');
     setIsRedatorModalOpen(true);
   };
@@ -6832,7 +6869,8 @@ export default function App() {
           ),
           delegacoesAutoridades: parseDelegacoesAutoridades(result.usuario.delegacoesAutoridades)
         };
-        // Isolamento rigoroso em computadores compartilhados: limpa memória/estado de sessão anterior antes de carregar dados do novo servidor
+        // Isolamento rigoroso em computadores compartilhados: limpa memória/estado de sessão anterior e cache legado não-isolado
+        try { localStorage.removeItem(DOCS_CONTEUDO_LEGACY_KEY); } catch {}
         const prevLoggedMat = String(currentUser?.matricula || '').trim().toLowerCase();
         if (prevLoggedMat && prevLoggedMat !== String(authUser.matricula || '').trim().toLowerCase()) {
           try { localStorage.removeItem('bm_numeracoes'); } catch {}
@@ -6840,8 +6878,11 @@ export default function App() {
           setCloudNumeracaoSnapshot(null);
           setCloudMinutasSnapshot([]);
           setEditingSavedDoc(null);
+          setTimbradoSemCorpoOriginal(false);
+          redatorTextoRef.current = '';
           setRedatorTexto('');
           setRedatorAssunto('');
+          setRedatorDestinatario('');
           setRedatorNumero('');
           setRedatorSnapshots([]);
           setPendingRedatorDraft(null);
@@ -6952,13 +6993,19 @@ export default function App() {
     localStorage.removeItem('sgep_user_session');
     localStorage.removeItem('bm_active_secretaria');
     // Isolamento em PCs compartilhados: impede que documentos/texto em memória do servidor anterior se misturem com o próximo login
-    try { localStorage.removeItem('bm_numeracoes'); } catch {}
+    try {
+      localStorage.removeItem('bm_numeracoes');
+      localStorage.removeItem(DOCS_CONTEUDO_LEGACY_KEY);
+    } catch {}
     setNumeracoes([]);
     setCloudNumeracaoSnapshot(null);
     setCloudMinutasSnapshot([]);
     setEditingSavedDoc(null);
+    setTimbradoSemCorpoOriginal(false);
+    redatorTextoRef.current = '';
     setRedatorTexto('');
     setRedatorAssunto('');
+    setRedatorDestinatario('');
     setRedatorNumero('');
     setRedatorSnapshots([]);
     setProvisionalVersions([]);
@@ -7914,13 +7961,13 @@ export default function App() {
       // Só considera snapshots que realmente tenham texto ou metadados úteis
       if (!String(snapVal.conteudo || '').trim() && !hasRichMetadadosDoc(snapVal)) return;
 
-      // Proteção anti-mistura em PCs compartilhados: não atribui cache de outro servidor ao usuário logado
+      // Proteção anti-mistura em PCs compartilhados: exige identificação estrita do proprietário do snapshot local
       const snapOwnerMat =
         extractMatriculaDigits(snapVal._ownerMatricula) ||
         extractMatriculaDigits(snapVal.elaboradoPorMatricula) ||
         extractMatriculaDigits(snapVal.servidor) ||
         extractMatriculaDigits(snapVal.usuario);
-      if (!isAdminUser && currentMatDigits && snapOwnerMat && snapOwnerMat !== currentMatDigits) {
+      if (!isAdminUser && (!snapOwnerMat || !currentMatDigits || snapOwnerMat !== currentMatDigits)) {
         return;
       }
 
@@ -8588,6 +8635,13 @@ export default function App() {
       ...dossieVinculoMeta,
     });
 
+    const textoParaSalvar =
+      redatorRichEditorRef.current?.flushAndGetMarkup() ?? redatorTextoRef.current ?? redatorTexto;
+    if (textoParaSalvar !== redatorTexto) {
+      redatorTextoRef.current = textoParaSalvar;
+      setRedatorTexto(textoParaSalvar);
+    }
+
     // FLUXO EM LOTE INDIVIDUALIZADO: 1 número oficial sequencial por destinatário
     if (isLoteIndividual) {
       let listaBaseNumeracoes = [...numeracoes];
@@ -8607,7 +8661,7 @@ export default function App() {
           const gasRes = await postGasWithRetry({
             action: 'GERAR_NUMERO',
             clientRequestId: batchClientReqId,
-            conteudoHash: computeFastTextHash(redatorTexto),
+            conteudoHash: computeFastTextHash(textoParaSalvar),
             tipoDocumento: tipoDoc,
             assunto: assuntoFinal,
             destinatario: destIndividual,
@@ -8621,7 +8675,7 @@ export default function App() {
             incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
             sequenciaGlobal: isTipoGlobal,
             processoSei: processoSeiLimpo,
-            conteudo: redatorTexto,
+            conteudo: textoParaSalvar,
             metadadosJson: metadadosDocJson,
             usuarioLogado: servidorIdentificado,
             token: currentUser?.token || ''
@@ -8653,7 +8707,7 @@ export default function App() {
           departamento: deptoResp,
           incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
           ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
-          conteudo: redatorTexto,
+          conteudo: textoParaSalvar,
           referenciaDoc: redatorReferenciaDoc.trim() || undefined,
           vocativo: redatorVocativo.trim(),
           fecho: redatorFecho,
@@ -8749,7 +8803,7 @@ export default function App() {
       const gasRes = await postGasWithRetry({
         action: 'GERAR_NUMERO',
         clientRequestId: singleClientReqId,
-        conteudoHash: computeFastTextHash(redatorTexto),
+        conteudoHash: computeFastTextHash(textoParaSalvar),
         tipoDocumento: tipoDoc,
         assunto: assuntoFinal,
         destinatario: destinatarioFinal,
@@ -8763,7 +8817,7 @@ export default function App() {
         incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
         sequenciaGlobal: isTipoGlobal,
         processoSei: processoSeiLimpo,
-        conteudo: redatorTexto,
+        conteudo: textoParaSalvar,
         metadadosJson: metadadosDocJson,
         usuarioLogado: servidorIdentificado,
         token: currentUser?.token || ''
@@ -8772,7 +8826,7 @@ export default function App() {
         const json = gasRes.json;
         const gasVerFloat = gasBackendVersion ? parseFloat(gasBackendVersion) : 5.0;
         const conteudoNaoConfirmadoNuvem =
-          redatorTexto.trim().length > 0 &&
+          textoParaSalvar.trim().length > 0 &&
           (json.conteudoGravado === false || (Number.isFinite(gasVerFloat) && gasVerFloat < 4.6));
         setRedatorNumero(json.numeroGerado);
         if (conteudoNaoConfirmadoNuvem) {
@@ -8800,7 +8854,7 @@ export default function App() {
           departamento: json.departamento || deptoAlvo,
           incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
           ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
-          conteudo: redatorTexto,
+          conteudo: textoParaSalvar,
           referenciaDoc: redatorReferenciaDoc.trim() || undefined,
           vocativo: redatorVocativo.trim(),
           fecho: redatorFecho,
@@ -8870,7 +8924,7 @@ export default function App() {
       departamento: deptoAlvo,
       incluirSigla: incluirSiglaNoNumero && !isTipoGlobal,
       ...(processoSeiLimpo ? { processoSei: processoSeiLimpo } : {}),
-      conteudo: redatorTexto,
+      conteudo: textoParaSalvar,
       referenciaDoc: redatorReferenciaDoc.trim() || undefined,
       vocativo: redatorVocativo.trim(),
       fecho: redatorFecho,
@@ -9418,12 +9472,24 @@ export default function App() {
 
   // Geração e Aprimoramento de Texto com IA (Gemini)
   const handleGerarTextoComIA = async (acaoTipo: 'NOVO_TEXTO' | 'APRIMORAR' | 'FORMALIZAR' | 'RESUMIR' = 'NOVO_TEXTO', instrucoesCustom?: string) => {
-    setIsGeneratingAiText(true);
+    const textoAtualEditor =
+      redatorRichEditorRef.current?.flushAndGetMarkup() ?? redatorTextoRef.current ?? redatorTexto;
     const instrucaoFinal = instrucoesCustom !== undefined ? instrucoesCustom : aiPromptInput;
 
+    if (acaoTipo === 'NOVO_TEXTO' && !instrucaoFinal.trim() && !redatorAssunto.trim()) {
+      showToast('Descreva o que deseja redigir ou preencha o Assunto antes de acionar a IA.', 'Instrução Necessária', true);
+      return;
+    }
+    if (acaoTipo !== 'NOVO_TEXTO' && !textoAtualEditor.trim()) {
+      showToast('Digite ou carregue um texto no editor antes de aprimorar, formalizar ou resumir.', 'Editor Vazio', true);
+      return;
+    }
+
+    setIsGeneratingAiText(true);
+
     // Salva cópia do texto atual para permitir desfazer
-    if (redatorTexto) {
-      setTextoAnteriorRedator(redatorTexto);
+    if (textoAtualEditor) {
+      setTextoAnteriorRedator(textoAtualEditor);
     }
 
     try {
@@ -9438,14 +9504,21 @@ export default function App() {
           signatario: redatorSignatario,
           cargo: redatorCargo,
           instrucoes: instrucaoFinal,
-          textoAtual: redatorTexto,
+          // Nunca envia texto-modelo anterior do editor quando o pedido é NOVO_TEXTO
+          textoAtual: acaoTipo === 'NOVO_TEXTO' ? '' : textoAtualEditor,
           acao: acaoTipo
         })
-      }, 18000);
+      }, 35000);
 
-      const data = await response.json();
-      if (data.success && data.texto) {
-        setRedatorTexto(data.texto);
+      let data: any = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+
+      if (response.ok && data?.success && data?.texto) {
+        salvarHistorico(data.texto, { forceCheckpoint: true });
         if (acaoTipo === 'APRIMORAR') {
           showToast('Texto aprimorado segundo o Manual de Redação Oficial!');
         } else if (acaoTipo === 'FORMALIZAR') {
@@ -9453,52 +9526,24 @@ export default function App() {
         } else if (acaoTipo === 'RESUMIR') {
           showToast('Documento sintetizado com sucesso pela IA!');
         } else {
-          showToast('Redação oficial gerada com IA (Gemini) com sucesso!');
+          showToast('Redação oficial gerada com IA com sucesso!');
         }
         setIsAiHelperOpen(false);
         setAiPromptInput('');
       } else {
-        throw new Error(data.error || 'Falha ao processar texto pela IA');
+        throw new Error(
+          data?.error ||
+          'O serviço de IA não conseguiu responder agora. Seu texto atual foi preservado — tente novamente em alguns segundos.'
+        );
       }
     } catch (err: any) {
-      console.warn('Utilizando motor de redação municipal local:', err);
-      // Fallback local robusto para não deixar o usuário desassistido
-      let fallbackText = '';
-      const dest = redatorDestinatario || 'este setor';
-      const ass = redatorAssunto || 'assunto de interesse público municipal';
-
-      if (redatorTipo === 'DECRETO') {
-        fallbackText = `O PREFEITO MUNICIPAL DE RIO CLARO, Estado do Rio de Janeiro, no uso de suas atribuições legais que lhe confere a Lei Orgânica do Município de Rio Claro, e\n\nCONSIDERANDO a conveniência administrativa e o interesse público na disciplina das matérias relativas a ${ass};\n${instrucaoFinal ? `CONSIDERANDO que ${instrucaoFinal.trim()};\n` : ''}\nDECRETA:\n\nArt. 1º Fica disciplinado, no âmbito da Administração Pública Municipal Direta e Indireta, o procedimento concernente a ${ass}.\n\nArt. 2º Caberá aos órgãos e secretarias municipais competentes a adoção de todas as providências operacionais necessárias à plena execução deste Decreto.\n\nArt. 3º Este Decreto entra em vigor na data de sua publicação, revogadas as disposições em contrário.`;
-      } else if (redatorTipo === 'PORTARIA') {
-        fallbackText = `O SECRETÁRIO MUNICIPAL DE ADMINISTRAÇÃO DE RIO CLARO, Estado do Rio de Janeiro, no uso de suas atribuições legais e em conformidade com a legislação municipal em vigor,\n\nRESOLVE:\n\nArt. 1º ${instrucaoFinal ? instrucaoFinal.trim() : `Disciplinar as medidas administrativas e operacionais no âmbito desta pasta relativas a ${ass}.`}\n\nArt. 2º Caberá aos setores competentes o cumprimento das diretrizes estabelecidas no presente ato normativo.\n\nArt. 3º Esta Portaria entra em vigor na data de sua publicação, revogadas as disposições em contrário.`;
-      } else if (redatorTipo === 'EMAIL') {
-        if (acaoTipo === 'APRIMORAR') {
-          fallbackText = `Prezado(a) ${dest},\n\nEm atenção ao expediente relativo ao assunto "${ass}", sirvo-me do presente para formalizar as ponderações necessárias no âmbito da ${redatorSecretaria}.\n\n${redatorTexto}\n\nSolicitamos a gentileza de analisar as informações e acusar o recebimento desta mensagem, adotando as medidas cabíveis no prazo regulamentar.\n\nPermanecemos à disposição para eventuais esclarecimentos complementares.\n\nAtenciosamente,\n\n${redatorSignatario}\n${redatorCargo}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`;
-        } else if (acaoTipo === 'RESUMIR') {
-          fallbackText = `Prezado(a) ${dest},\n\nEm síntese, comunicamos que, quanto ao assunto "${ass}", solicitam-se as providências administrativas cabíveis no âmbito de vossa competência.\n\nAtenciosamente,\n\n${redatorSignatario}\n${redatorCargo}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`;
-        } else {
-          fallbackText = `Prezado(a) ${dest},\n\nEscrevo em nome da ${redatorSecretaria} da Prefeitura Municipal de Rio Claro – RJ, referente ao assunto "${ass}".\n\n${instrucaoFinal ? `Informamos especificamente que: ${instrucaoFinal.trim()}.\n\n` : ''}Solicitamos a gentileza de analisar as informações e acusar o recebimento desta mensagem, bem como adotar as providências administrativas cabíveis no prazo regulamentar.\n\nPermanecemos à disposição para prestar quaisquer esclarecimentos complementares.\n\nAtenciosamente,\n\n${redatorSignatario}\n${redatorCargo}\n${redatorSecretaria}\nPrefeitura Municipal de Rio Claro – RJ`;
-        }
-      } else if (acaoTipo === 'APRIMORAR') {
-        fallbackText = `Cumprimentando-o cordialmente, sirvo-me do presente para formalizar as ponderações relativas a ${ass}.\n\n${redatorTexto}\n\nReiteramos que a presente comunicação visa a assegurar a máxima celeridade, eficiência e transparência no âmbito da Prefeitura Municipal de Rio Claro – RJ.`;
-      } else if (acaoTipo === 'FORMALIZAR') {
-        fallbackText = `Cumprimentando-o cordialmente, sirvo-me do presente para formalizar a Vossa Senhoria as manifestações institucionais concernentes a ${ass}.\n\nSolicitamos a adoção das medidas administrativas cabíveis no âmbito de vossa competência, visando ao regular andamento dos serviços desta municipalidade.`;
-      } else if (acaoTipo === 'RESUMIR') {
-        fallbackText = `Em síntese, sirvo-me do presente para comunicar que, referente a ${ass}, solicitam-se as providências administrativas pertinentes à luz das diretrizes municipais vigentes.`;
-      } else {
-        fallbackText = `Cumprimentando-o cordialmente, sirvo-me do presente para solicitar a Vossa Senhoria as informações e levantamentos administrativos pertinentes a ${ass}, em atendimento às diretrizes institucionais vigentes.${instrucaoFinal ? `\n\nInformo especificamente que: ${instrucaoFinal.trim()}.` : ''}\n\nAs providências visam a assegurar a máxima conformidade legal, celeridade e transparência aos atos da administração de Rio Claro – RJ.`;
-      }
-      setRedatorTexto(fallbackText);
-      showToast(
-        redatorTipo === 'DECRETO'
-          ? 'Decreto Municipal redigido no padrão da LC 95/98!'
-          : redatorTipo === 'PORTARIA'
-          ? 'Portaria Municipal redigida com rigor formal!'
-          : redatorTipo === 'EMAIL'
-          ? 'E-mail institucional elaborado no padrão administrativo!'
-          : 'Redação oficial elaborada no padrão administrativo!'
-      );
-      setIsAiHelperOpen(false);
+      console.error('Erro ao gerar texto com IA:', err);
+      // Nunca substitui silenciosamente o texto do servidor por um modelo genérico falso!
+      const msgErro =
+        err?.name === 'AbortError'
+          ? 'A IA demorou mais que o esperado para responder. Seu texto atual foi mantido intacto — tente novamente.'
+          : (err?.message || 'Não foi possível gerar o texto com a IA no momento. Seu texto atual foi preservado — tente novamente em instantes.');
+      showToast(msgErro, 'IA Temporariamente Indisponível', true);
     } finally {
       setIsGeneratingAiText(false);
     }

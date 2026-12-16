@@ -79,6 +79,7 @@ export interface RedatorRichEditorHandle {
   deleteActiveTable: () => boolean;
   transformCase: (caseMode: TextCaseMode) => boolean;
   selectNextPlaceholder: () => boolean;
+  flushAndGetMarkup: () => string;
 }
 
 interface ActiveTableInfo {
@@ -1717,6 +1718,20 @@ export const RedatorRichEditor = forwardRef<RedatorRichEditorHandle, RedatorRich
     useImperativeHandle(
       ref,
       () => ({
+        flushAndGetMarkup: () => {
+          if (mode === 'visual' && editorRef.current) {
+            const markup = domToRedatorMarkup(editorRef.current);
+            if (markup !== lastSyncedMarkupRef.current) {
+              lastSyncedMarkupRef.current = markup;
+              onChange(markup);
+            }
+            return markup;
+          }
+          if (textareaFallbackRef?.current) {
+            return textareaFallbackRef.current.value;
+          }
+          return value;
+        },
         focus: () => {
           if (mode === 'visual') {
             editorRef.current?.focus();
