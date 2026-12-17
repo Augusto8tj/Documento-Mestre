@@ -188,6 +188,7 @@ import {
   AlertTriangle,
   FileCheck2,
   Server,
+  Cpu,
   Layers,
   Key,
   Printer,
@@ -287,6 +288,7 @@ import {
   preencherModeloComVariaveisDossie,
 } from './utils/dossiesProcessos';
 import { IntegracaoSistemasModal } from './components/IntegracaoSistemasModal';
+import { AiRouterTechnicalPanel } from './components/AiRouterTechnicalPanel';
 import {
   HistoricoVersoesModal,
   DocumentoVersaoHistorico,
@@ -411,7 +413,7 @@ function formatDataHoraExibicao(val?: string | Date | null, incluirHora = true):
 }
 
 interface PersistedUiNavState {
-  activeTab: 'app' | 'codigo-html' | 'codigo-gas' | 'planilha' | 'guia';
+  activeTab: 'app' | 'codigo-html' | 'codigo-gas' | 'planilha' | 'guia' | 'roteador-ia';
   activeAppView: 'inicio' | 'modelos';
   showDevHub: boolean;
   selectedType: string;
@@ -461,7 +463,7 @@ export default function App() {
   const initialUiNav = initialRestoredSession.nav;
 
   // Navigation tabs between the Live Interactive System and the Architecture & Source Code Hub
-  const [activeTab, setActiveTab] = useState<'app' | 'codigo-html' | 'codigo-gas' | 'planilha' | 'guia'>(
+  const [activeTab, setActiveTab] = useState<'app' | 'codigo-html' | 'codigo-gas' | 'planilha' | 'guia' | 'roteador-ia'>(
     () => initialUiNav?.activeTab || 'app'
   );
   const [showDevHub, setShowDevHub] = useState<boolean>(
@@ -9508,7 +9510,7 @@ export default function App() {
           textoAtual: acaoTipo === 'NOVO_TEXTO' ? '' : textoAtualEditor,
           acao: acaoTipo
         })
-      }, 35000);
+      }, 60000);
 
       let data: any = null;
       try {
@@ -14049,6 +14051,18 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>Guia & XSS</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('roteador-ia')}
+            className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg font-semibold transition-all ${
+              activeTab === 'roteador-ia'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5" />
+            <span>Roteador IA & Ranking</span>
+          </button>
         </div>
 
         {/* Global Tools: PWA Install, Theme & Sheets Inspector */}
@@ -14481,7 +14495,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                           ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
                           : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
                       }`}
-                      title="Alternar Central Técnica (Visualizar código GAS, HTML e Planilha)"
+                      title="Alternar Central Técnica (Roteador IA & Ranking, código GAS, HTML e Planilha)"
                     >
                       <Code2 className="w-3.5 h-3.5 shrink-0" />
                       <span className="hidden sm:inline">Central Técnica</span>
@@ -15128,6 +15142,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             ))}
           </div>
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 6: ROTEADOR DE IA CUSTO ZERO, RANKING NA ABERTURA E FAILOVER          */}
+      {/* ========================================================================= */}
+      {activeTab === 'roteador-ia' && (
+        <AiRouterTechnicalPanel onShowToast={showToast} />
       )}
 
       {/* ========================================================================= */}

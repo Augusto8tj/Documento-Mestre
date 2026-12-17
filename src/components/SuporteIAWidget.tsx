@@ -188,8 +188,8 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [modeloAtivo, setModeloAtivo] = useState<string | null>(null);
 
-  // Controles de Visão Contextual da Tela com Escudo LGPD
-  const [lerContextoTela, setLerContextoTela] = useState(true);
+  // Controles de Visão Contextual da Tela com Escudo LGPD — PAUSADO por padrão (100% sob demanda para economia)
+  const [lerContextoTela, setLerContextoTela] = useState(false);
   const [incluirTextoRedatorAnonimizado, setIncluirTextoRedatorAnonimizado] = useState(false);
 
   // Posição flutuante arrastável do bloco de chat "Suporte IA • Docs PMRC"
@@ -410,26 +410,15 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     } catch {}
   };
 
-  useEffect(() => {
-    if (!isOpen || modeloAtivo) return;
-    let cancelled = false;
-    fetch('/api/ai/modelo-ativo')
-      .then(res => (res.ok ? res.json() : null))
-      .then(data => {
-        if (!cancelled && data?.modelo) setModeloAtivo(String(data.modelo));
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, modeloAtivo]);
+  // Sem chamada automática a /api/ai/modelo-ativo na abertura (modo econômico: exibe o modelo retornado pela própria resposta)
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [historico, isLoading]);
 
-  // Análise LGPD local em tempo real sobre o conteúdo do Redator (nunca envia bruto!)
+  // Análise LGPD local sob demanda — só executa quando o pop-up está ABERTO e o servidor ativou a leitura da tela
   const escudoRedator = useMemo(() => {
+    if (!isOpen || !lerContextoTela) return null;
     const r = contextoTela.redator;
     if (!r) return null;
     const textoLimpo = (r.textoBruto || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -448,7 +437,7 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
       altoSigilo,
       alertasSigilo,
     };
-  }, [contextoTela.redator]);
+  }, [isOpen, lerContextoTela, contextoTela.redator]);
 
   // Resumo curto e transparente do que o pop-up "vê" na tela atual
   const resumoVisaoTela = useMemo(() => {
@@ -554,16 +543,23 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     ];
   }, [contextoTela, escudoRedator, telaAtual, userRole]);
 
-  // Constrói payload sanitizado da tela atual (respeitando rigorosamente o Escudo LGPD)
-  const buildSanitizedScreenPayload = () => {
-    if (!lerContextoTela) return null;
+  // Constrói payload sanitizado da tela atual APENAS quando solicitado sob demanda (respeitando o Escudo LGPD)
+  const buildSanitizedScreenPayload = (forcarLeituraPontual = false) => {
+    if (!lerContextoTela && !forcarLeituraPontual) return null;
     const payload: Record<string, any> = {
       telaAtual,
     };
 
-    if (contextoTela.redator && escudoRedator) {
+    if (contextoTela.redator) {
       const r = contextoTela.redator;
-      const podeEnviarTrecho = incluirTextoRedatorAnonimizado && !escudoRedator.altoSigilo && escudoRedator.textoCaracteres > 0;
+      const textoLimpo = (r.textoBruto || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const pendingBrackets = escudoRedator ? escudoRedator.pendingBrackets : extractPendingBrackets(textoLimpo);
+      const escudoTexto = escudoRedator ? escudoRedator.escudoTexto : analyzeAndMaskLGPD(textoLimpo.slice(0, 1200));
+      const escudoAssunto = escudoRedator ? escudoRedator.escudoAssunto : analyzeAndMaskLGPD((r.assuntoBruto || '').slice(0, 220));
+      const altoSigilo = escudoRedator
+        ? escudoRedator.altoSigilo
+        : escudoTexto.riscoSigilo === 'ALTO' || escudoAssunto.riscoSigilo === 'ALTO';
+      const podeEnviarTrecho = incluirTextoRedatorAnonimizado && !altoSigilo && textoLimpo.length > 0;
       payload.redator = {
         tipoDocumento: r.tipoDocumento,
         modoAvancado: r.modoAvancado,
@@ -580,11 +576,11 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
         temDestinatario: r.temDestinatario,
         temAssunto: r.temAssunto,
         temReferencia: r.temReferencia,
-        textoCaracteres: escudoRedator.textoCaracteres,
-        camposPendentesColchetes: escudoRedator.pendingBrackets.length,
-        exemplosColchetes: escudoRedator.pendingBrackets.slice(0, 6),
-        assuntoAnonimizado: !escudoRedator.altoSigilo ? escudoRedator.escudoAssunto.maskedText : '',
-        trechoTextoAnonimizado: podeEnviarTrecho ? escudoRedator.escudoTexto.maskedText : '',
+        textoCaracteres: textoLimpo.length,
+        camposPendentesColchetes: pendingBrackets.length,
+        exemplosColchetes: pendingBrackets.slice(0, 6),
+        assuntoAnonimizado: !altoSigilo ? escudoAssunto.maskedText : '',
+        trechoTextoAnonimizado: podeEnviarTrecho ? escudoTexto.maskedText : '',
       };
     }
 
@@ -624,7 +620,7 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     return payload;
   };
 
-  const enviarMensagem = async (texto?: string) => {
+  const enviarMensagem = async (texto?: string, opts?: { incluirContextoTelaPontual?: boolean }) => {
     const q = (texto !== undefined ? texto : pergunta).trim();
     if (!q || isLoading) return;
 
@@ -632,7 +628,7 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     setErro(null);
     setPergunta('');
 
-    const screenPayload = buildSanitizedScreenPayload();
+    const screenPayload = buildSanitizedScreenPayload(Boolean(opts?.incluirContextoTelaPontual));
 
     try {
       const resp = await fetch('/api/ai/ajuda-sistema', {
@@ -708,15 +704,18 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
   const handleDiagnosticarTela = () => {
     if (contextoTela.dossie) {
       enviarMensagem(
-        `Analise o dossiê aberto (${contextoTela.dossie.tipoLabel}) na minha tela agora: avalie prazo, fase atual, peças já concluídas e alertas, e me diga qual é a próxima peça exata que devo gerar e como evitar nulidade.`
+        `Analise o dossiê aberto (${contextoTela.dossie.tipoLabel}) na minha tela agora: avalie prazo, fase atual, peças já concluídas e alertas, e me diga qual é a próxima peça exata que devo gerar e como evitar nulidade.`,
+        { incluirContextoTelaPontual: true }
       );
     } else if (contextoTela.redator) {
       enviarMensagem(
-        'Analise os dados da minha tela do Redator Oficial agora: diga o que já está ok, o que falta preencher ou corrigir (campos, colchetes [...], SEI-RJ ou assinatura) e qual o próximo passo recomendado.'
+        'Analise os dados da minha tela do Redator Oficial agora: diga o que já está ok, o que falta preencher ou corrigir (campos, colchetes [...], SEI-RJ ou assinatura) e qual o próximo passo recomendado.',
+        { incluirContextoTelaPontual: true }
       );
     } else {
       enviarMensagem(
-        `Analise minha tela atual (${telaAtual}) e me oriente sobre as ações mais úteis disponíveis aqui agora.`
+        `Analise minha tela atual (${telaAtual}) e me oriente sobre as ações mais úteis disponíveis aqui agora.`,
+        { incluirContextoTelaPontual: true }
       );
     }
   };
@@ -858,18 +857,18 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
                   className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
                     lerContextoTela
                       ? 'bg-sky-600 text-white border-sky-700'
-                      : 'bg-white dark:bg-slate-800 text-slate-500 border-slate-300 dark:border-slate-700'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
                   }`}
-                  title="Ativar ou pausar a leitura dos metadados da tela atual"
+                  title="Modo econômico: a leitura da tela fica pausada por padrão e só envia dados quando você ativar ou clicar em Diagnosticar"
                 >
-                  {lerContextoTela ? 'Lendo tela' : 'Pausado'}
+                  {lerContextoTela ? 'Lendo tela' : 'Sob demanda'}
                 </button>
                 <button
                   type="button"
-                  disabled={isLoading || !lerContextoTela}
+                  disabled={isLoading}
                   onClick={handleDiagnosticarTela}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-bold cursor-pointer transition-colors"
-                  title="Analisar o estado atual desta tela e sugerir o próximo passo"
+                  title="Ler a tela pontualmente neste clique e sugerir o próximo passo"
                 >
                   <ScanSearch className="w-3 h-3" />
                   <span>Diagnosticar</span>
@@ -974,7 +973,7 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
               <div className="flex items-start gap-2">
                 <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
                 <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                  Olá, <b>{(userName || 'Servidor').split(/\s+/)[0]}</b>! Agora acompanho o estado da tela <b>{telaAtual}</b> com <b>Escudo LGPD</b> (sem enviar dados pessoais ou sigilosos). Clique em <b>Diagnosticar</b> ou pergunte abaixo:
+                  Olá, <b>{(userName || 'Servidor').split(/\s+/)[0]}</b>! O suporte opera em <b>modo econômico sob demanda</b> (nenhuma requisição é feita em segundo plano). Clique em <b>Diagnosticar</b> para ler esta tela pontualmente ou envie sua dúvida abaixo:
                 </p>
               </div>
               <div className="space-y-1.5 pt-1">

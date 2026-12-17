@@ -215,22 +215,7 @@ export const AjudaAssistenteIA: React.FC<AjudaAssistenteIAProps> = ({
     }
   }, [initialQuestion]);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch('/api/ai/modelo-ativo')
-      .then(res => (res.ok ? res.json() : null))
-      .then(data => {
-        if (!cancelled && data?.modelo) {
-          setModeloAtivo(String(data.modelo));
-        }
-      })
-      .catch(() => {
-        // Silencioso: ao responder, a etiqueta usa exatamente data.fonte
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // Modo econômico: não faz chamadas automáticas ao montar; exibe o modelo apenas após clique/pergunta do servidor.
 
   const enviarPergunta = async (textoPergunta?: string) => {
     const q = (textoPergunta !== undefined ? textoPergunta : pergunta).trim();

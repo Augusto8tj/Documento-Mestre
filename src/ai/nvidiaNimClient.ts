@@ -13,6 +13,7 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 export interface NvidiaGenerateOptions {
   prompt: string;
   system?: string;
+  model?: string;
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
@@ -41,7 +42,7 @@ function stripReasoningTags(raw: string): string {
 }
 
 /**
- * Executa chamada resiliente ao gateway NVIDIA NIM (Nemotron 3.5 Bolt) com timeout de 60s
+ * Executa chamada resiliente ao gateway NVIDIA NIM com timeout configurável
  * e higienização proativa de PII (LGPD).
  */
 export async function askNvidiaAI(
@@ -60,7 +61,7 @@ export async function askNvidiaAI(
     typeof input === 'string' ? { prompt: input } : input;
 
   const baseUrl = (process.env.NVIDIA_BASE_URL || DEFAULT_NVIDIA_BASE_URL).replace(/\/+$/, '');
-  const model = (process.env.NVIDIA_MODEL || DEFAULT_NVIDIA_MODEL).trim();
+  const model = (opts.model || process.env.NVIDIA_MODEL || DEFAULT_NVIDIA_MODEL).trim();
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   const cleanPrompt = opts.skipMasking ? opts.prompt : maskPII(opts.prompt);

@@ -7,6 +7,26 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { analyzeAndMaskLGPD, maskPIIReversible } from './src/lib/piiMasking.ts';
 import { sanitizeTextLgpd } from './src/utils/lgpdSanitizer.ts';
 import { askNvidiaAI, DEFAULT_NVIDIA_MODEL, isNvidiaConfigured } from './src/ai/nvidiaNimClient.ts';
+import {
+  benchmarkOllamaModelsSequential,
+  benchmarkSingleModel,
+  fetchOllamaVramStatus,
+  getAiRouterSnapshot,
+  isGeminiConfigured,
+  isOllamaConfigured,
+  isOpenRouterConfigured,
+  isSupportAiEnabled,
+  recordSupportCacheHit,
+  refreshOllamaLocalModels,
+  registerCustomModelInCatalog,
+  routeTextCompletion,
+  runFullModelsRanking,
+  setOllamaModelsSelection,
+  triggerStartupRankingOnce,
+  unloadOllamaModelFromVram,
+  updateAiRouterConfig,
+  updateModelEntrySettings,
+} from './src/ai/aiModelRouter.ts';
 import { integracaoRouter } from './src/server/integracaoRouter.ts';
 
 dotenv.config();
@@ -285,10 +305,10 @@ app.post('/api/ai/gerar-redacao', async (req, res) => {
       acao = 'NOVO_TEXTO'
     } = req.body;
 
-    const nvidiaDisponivel = isNvidiaConfigured();
-    const ai = createGeminiClient();
+    const temAlgumProvedor =
+      isOllamaConfigured() || isNvidiaConfigured() || isOpenRouterConfigured() || isGeminiConfigured();
 
-    if (!nvidiaDisponivel && !ai) {
+    if (!temAlgumProvedor) {
       return res.status(503).json({
         success: false,
         error: 'Serviço de IA não configurado no servidor. Seu texto atual foi preservado.'
@@ -413,48 +433,35 @@ AÇÃO SOLICITADA: ${acaoUpper}
     // Higienização proativa LGPD (PII Masking) antes de enviar a qualquer provedor externo
     const piiGuard = maskPIIReversible(promptUser);
 
-    // 1. Motor Primário Híbrido: NVIDIA NIM (quando configurado)
-    if (nvidiaDisponivel) {
-      const nvResult = await askNvidiaAI({
-        system: systemInstruction,
-        prompt: piiGuard.masked,
-        temperature: 0.3,
-        maxTokens: 2048,
-        skipMasking: true,
-      });
+    // Roteador Multi-Provedor Custo Zero (Ollama Local -> NVIDIA NIM -> OpenRouter Free -> Gemini Fallback)
+    const routed = await routeTextCompletion({
+      task: `redacao:${tipoDocUpper}:${acaoUpper}`,
+      prompt: piiGuard.masked,
+      systemInstruction,
+      temperature: 0.35,
+      maxTokens: 2048,
+    });
 
-      if (nvResult.success && nvResult.text) {
-        const textoFinal = piiGuard.restore(nvResult.text.trim());
-        return res.json({
-          success: true,
-          texto: textoFinal,
-          fonte: nvResult.model || 'nvidia/nemotron-3.5-bolt-e4b',
-          piiProtegido: piiGuard.maskedCount > 0,
-        });
-      }
-      console.warn('Gateway NVIDIA NIM indisponível ou retornou erro, acionando Gemini:', nvResult.error);
-    }
-
-    // 2. Motor Gemini (Interactions API com retry e fallback automático para modelo rápido)
-    if (ai) {
-      const geminiResult = await generateTextWithGeminiInteractions(ai, {
-        input: piiGuard.masked,
-        systemInstruction,
-        temperature: 0.35,
-      });
-
-      const textoFinal = piiGuard.restore(geminiResult.texto);
+    if (routed.success && routed.text) {
+      const textoFinal = piiGuard.restore(routed.text.trim());
       return res.json({
         success: true,
         texto: textoFinal,
-        fonte: geminiResult.model,
+        fonte: routed.modelId || 'ia-roteada',
+        provedor: routed.provider,
+        modeloNome: routed.displayName,
+        custoZero: routed.custoZero,
+        latenciaMs: routed.latencyMs,
+        failoverUsed: routed.failoverUsed,
         piiProtegido: piiGuard.maskedCount > 0,
       });
     }
 
-    return res.status(503).json({
+    return res.status(routed.statusCode || 503).json({
       success: false,
-      error: 'Serviço de IA indisponível no momento. Seu texto atual foi preservado — tente novamente em alguns segundos.'
+      error:
+        routed.error ||
+        'Serviço de IA temporariamente indisponível. Seu texto atual foi preservado — tente novamente em alguns segundos.',
     });
   } catch (error: any) {
     console.error('Erro na chamada do Motor de IA:', error);
@@ -1285,21 +1292,278 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido (sem markdown, sem comentários) c
   }
 });
 
-// Retorna o motor de IA primário configurado no servidor (sem expor chaves)
+// Retorna o motor de IA campeão atual do Roteador (sem expor chaves)
 app.get('/api/ai/modelo-ativo', (_req, res) => {
-  if (isNvidiaConfigured()) {
-    const modelo = (process.env.NVIDIA_MODEL || DEFAULT_NVIDIA_MODEL).trim();
-    return res.json({ success: true, provedor: 'NVIDIA NIM', modelo });
+  const snap = getAiRouterSnapshot();
+  const champion = snap.models.find((m) => m.id === snap.championModelId) || null;
+  if (champion) {
+    const providerLabelMap: Record<string, string> = {
+      ollama: 'Ollama Local',
+      nvidia: 'NVIDIA NIM (Grátis)',
+      openrouter: 'OpenRouter (Grátis)',
+      gemini: 'Google Gemini',
+    };
+    return res.json({
+      success: true,
+      provedor: providerLabelMap[champion.provider] || champion.provider,
+      modelo: champion.resolvedModelId,
+      modeloNome: champion.displayName,
+      custoZero: champion.custoZero,
+      latenciaMs: champion.latencyMs,
+      politica: snap.config.policy,
+      rankingPronto: snap.bootRankingDone,
+    });
   }
-  if (process.env.GEMINI_API_KEY) {
-    return res.json({ success: true, provedor: 'Google Gemini', modelo: 'gemini-4-hydrogen' });
-  }
-  return res.json({ success: false, provedor: null, modelo: null });
+  return res.json({ success: false, provedor: null, modelo: null, custoZero: false });
 });
 
-// Endpoint de Ajuda Inteligente do Sistema (Tira-dúvidas dos servidores com base oficial do Banco Mestre)
+// =============================================================================
+// CENTRAL TÉCNICA: ROTEADOR DE IA CUSTO ZERO, RANKING E FAILOVER AUTOMÁTICO
+// (Chaves e URLs residem estritamente em process.env no servidor — zero SSRF/secrets na UI)
+// =============================================================================
+
+app.get('/api/ai/roteador/status', (_req, res) => {
+  return res.json({ success: true, router: getAiRouterSnapshot() });
+});
+
+app.post('/api/ai/roteador/ranking', async (req, res) => {
+  try {
+    const includeGoogle =
+      typeof req.body?.includeGoogle === 'boolean' ? req.body.includeGoogle : undefined;
+    const rawOllamaMode = String(req.body?.ollamaMode || '').trim();
+    const ollamaMode =
+      rawOllamaMode === 'smart' || rawOllamaMode === 'all' || rawOllamaMode === 'none'
+        ? rawOllamaMode
+        : 'smart';
+    const router = await runFullModelsRanking({ includeGoogle, ollamaMode });
+    return res.json({ success: true, router });
+  } catch (err: any) {
+    console.error('[Roteador IA] Erro ao executar ranking:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Não foi possível concluir o ranking dos modelos agora.',
+    });
+  }
+});
+
+app.post('/api/ai/roteador/config', (req, res) => {
+  try {
+    const body = req.body || {};
+    updateAiRouterConfig({
+      policy: typeof body.policy === 'string' ? (body.policy as any) : undefined,
+      allowGoogleFallback:
+        typeof body.allowGoogleFallback === 'boolean' ? body.allowGoogleFallback : undefined,
+      autoSortByRanking:
+        typeof body.autoSortByRanking === 'boolean' ? body.autoSortByRanking : undefined,
+      cooldownSeconds:
+        typeof body.cooldownSeconds === 'number' ? body.cooldownSeconds : undefined,
+      requestTimeoutMs:
+        typeof body.requestTimeoutMs === 'number' ? body.requestTimeoutMs : undefined,
+      preferredModelKey:
+        body.preferredModelKey === null || typeof body.preferredModelKey === 'string'
+          ? body.preferredModelKey
+          : undefined,
+      supportAiEnabled:
+        typeof body.supportAiEnabled === 'boolean' ? body.supportAiEnabled : undefined,
+    });
+    return res.json({ success: true, router: getAiRouterSnapshot() });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Parâmetros de configuração inválidos.',
+    });
+  }
+});
+
+app.post('/api/ai/roteador/modelo', (req, res) => {
+  const modelKey = String(req.body?.modelKey || '').trim().slice(0, 140);
+  if (!modelKey) {
+    return res.status(400).json({ success: false, error: 'Informe modelKey.' });
+  }
+  const updated = updateModelEntrySettings(modelKey, {
+    enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+    priority: typeof req.body?.priority === 'number' ? req.body.priority : undefined,
+    resetCooldown: Boolean(req.body?.resetCooldown),
+  });
+  if (!updated) {
+    return res.status(404).json({ success: false, error: 'Modelo não encontrado no catálogo.' });
+  }
+  return res.json({ success: true, model: updated, router: getAiRouterSnapshot() });
+});
+
+app.post('/api/ai/roteador/adicionar-modelo', (req, res) => {
+  try {
+    const provider = String(req.body?.provider || '').trim().toLowerCase();
+    if (provider !== 'ollama' && provider !== 'nvidia' && provider !== 'openrouter') {
+      return res.status(400).json({
+        success: false,
+        error: 'Provedor inválido. Selecione ollama, nvidia ou openrouter.',
+      });
+    }
+    const created = registerCustomModelInCatalog({
+      provider,
+      modelId: String(req.body?.modelId || ''),
+      displayName: req.body?.displayName ? String(req.body.displayName) : undefined,
+      bestUse: req.body?.bestUse ? String(req.body.bestUse) : undefined,
+      inputs: Array.isArray(req.body?.inputs) ? req.body.inputs : undefined,
+    });
+    return res.json({ success: true, model: created, router: getAiRouterSnapshot() });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Não foi possível adicionar o modelo.',
+    });
+  }
+});
+
+app.post('/api/ai/roteador/testar', async (req, res) => {
+  try {
+    const modelKey = req.body?.modelKey ? String(req.body.modelKey).trim().slice(0, 140) : undefined;
+    const customPrompt = req.body?.prompt ? String(req.body.prompt).trim().slice(0, 1500) : '';
+
+    if (modelKey && !customPrompt) {
+      const tested = await benchmarkSingleModel(modelKey);
+      if (!tested) {
+        return res.status(404).json({ success: false, error: 'Modelo não encontrado no catálogo.' });
+      }
+      return res.json({ success: true, model: tested, router: getAiRouterSnapshot() });
+    }
+
+    const promptToRun =
+      customPrompt ||
+      'Redija em 2 linhas formais um encaminhamento de lista de presença ao Departamento Pessoal.';
+    const piiGuard = maskPIIReversible(promptToRun);
+    const result = await routeTextCompletion({
+      task: modelKey ? 'central_tecnica:teste_modelo' : 'central_tecnica:teste_roteamento',
+      prompt: piiGuard.masked,
+      systemInstruction:
+        'Você é o redator oficial da Prefeitura Municipal de Rio Claro – RJ. Responda de forma breve, clara e formal em português do Brasil.',
+      temperature: 0.3,
+      maxTokens: 320,
+      forceModelKey: modelKey,
+      bypassPolicyForTest: Boolean(modelKey),
+    });
+
+    return res.status(result.success ? 200 : result.statusCode || 503).json({
+      success: result.success,
+      texto: result.text ? piiGuard.restore(result.text) : '',
+      provider: result.provider,
+      modelId: result.modelId,
+      displayName: result.displayName,
+      custoZero: result.custoZero,
+      latencyMs: result.latencyMs,
+      tokensPerSec: result.tokensPerSec,
+      failoverUsed: result.failoverUsed,
+      attempts: result.attempts,
+      error: result.error,
+      router: getAiRouterSnapshot(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Erro ao testar modelo no roteador.',
+    });
+  }
+});
+
+app.get('/api/ai/roteador/vram', async (_req, res) => {
+  const vram = await fetchOllamaVramStatus();
+  return res.json({ success: true, ...vram });
+});
+
+app.get('/api/ai/roteador/ollama/modelos', async (_req, res) => {
+  try {
+    const data = await refreshOllamaLocalModels();
+    return res.json({ success: true, ...data });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Não foi possível listar os modelos do servidor Ollama local.',
+    });
+  }
+});
+
+app.post('/api/ai/roteador/ollama/selecionar', (req, res) => {
+  try {
+    const enabledModelKeys = Array.isArray(req.body?.enabledModelKeys)
+      ? req.body.enabledModelKeys.map((k: any) => String(k || '').trim().slice(0, 140)).filter(Boolean)
+      : undefined;
+    const preferredModelKey =
+      req.body?.preferredModelKey === null || typeof req.body?.preferredModelKey === 'string'
+        ? req.body.preferredModelKey
+        : undefined;
+    const router = setOllamaModelsSelection({ enabledModelKeys, preferredModelKey });
+    return res.json({ success: true, router });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: err?.message || 'Parâmetros de seleção Ollama inválidos.',
+    });
+  }
+});
+
+app.post('/api/ai/roteador/ollama/testar-selecionados', async (req, res) => {
+  try {
+    const modelKeys = Array.isArray(req.body?.modelKeys)
+      ? req.body.modelKeys.map((k: any) => String(k || '').trim().slice(0, 140)).filter(Boolean)
+      : undefined;
+    const router = await benchmarkOllamaModelsSequential(modelKeys);
+    const vram = await fetchOllamaVramStatus();
+    return res.json({ success: true, router, vram });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Não foi possível testar os modelos Ollama selecionados.',
+    });
+  }
+});
+
+app.post('/api/ai/roteador/ollama/descarregar', async (req, res) => {
+  const modelName = String(req.body?.modelName || '').trim().slice(0, 140);
+  if (!modelName) {
+    return res.status(400).json({ success: false, error: 'Informe o nome do modelo Ollama.' });
+  }
+  const result = await unloadOllamaModelFromVram(modelName);
+  const vram = await fetchOllamaVramStatus();
+  return res.status(result.success ? 200 : 502).json({ ...result, vram });
+});
+
+// Cache compartilhado econômico para /api/ai/ajuda-sistema (TTL 6h, até 250 perguntas frequentes)
+// Evita que centenas de servidores disparem chamadas repetidas à IA para a mesma dúvida do sistema!
+const SUPPORT_AI_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const SUPPORT_AI_CACHE_MAX = 250;
+const supportAiCache = new Map<
+  string,
+  {
+    resposta: string;
+    passosGuiados: Array<{ alvo: string; titulo: string; texto: string }>;
+    fonteOriginal: string;
+    expiresAt: number;
+  }
+>();
+
+function normalizeSupportCacheKey(pergunta: string, perfil: string, telaKey: string): string {
+  const norm = pergunta
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${perfil.toUpperCase()}|${telaKey}|${norm}`;
+}
+
+// Endpoint de Ajuda Inteligente do Sistema (Tira-dúvidas dos servidores — estritamente sob demanda + cache compartilhado)
 app.post('/api/ai/ajuda-sistema', async (req, res) => {
   try {
+    if (!isSupportAiEnabled()) {
+      return res.status(503).json({
+        success: false,
+        error:
+          'A IA de Suporte está pausada temporariamente pela Administração (Modo Econômico). Utilize o Guia de Orientações (botão Guia A4) ou contate o DRH/SMA (Ramal 407).',
+      });
+    }
+
     const {
       pergunta = '',
       historico = [],
@@ -1315,19 +1579,50 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
       });
     }
 
-    const nvidiaDisponivel = isNvidiaConfigured();
-    const ai = createGeminiClient();
+    const perfil = String(contextoUsuario?.perfil || 'EDITOR');
+    const secretaria = String(contextoUsuario?.secretaria || 'Não informada');
+    const origem = String(contextoUsuario?.origem || 'Sistema');
 
-    if (!nvidiaDisponivel && !ai) {
+    // Verifica se a pergunta pode usar o Cache Econômico Compartilhado (sem histórico e sem dados específicos de rascunho/dossiê)
+    const temDadosEspecificosTela = Boolean(
+      contextoTela &&
+        (contextoTela.dossie ||
+          contextoTela.redator?.trechoTextoAnonimizado ||
+          contextoTela.redator?.assuntoAnonimizado ||
+          Number(contextoTela.redator?.textoCaracteres || 0) > 0)
+    );
+    const podeUsarCache = (!Array.isArray(historico) || historico.length === 0) && !temDadosEspecificosTela;
+    const cacheKey = podeUsarCache
+      ? normalizeSupportCacheKey(perguntaLimpa, perfil, contextoTela?.telaAtual ? String(contextoTela.telaAtual).slice(0, 40) : 'geral')
+      : '';
+
+    if (podeUsarCache && cacheKey) {
+      const cached = supportAiCache.get(cacheKey);
+      if (cached && Date.now() < cached.expiresAt) {
+        recordSupportCacheHit();
+        return res.json({
+          success: true,
+          resposta: cached.resposta,
+          passosGuiados: cached.passosGuiados,
+          fonte: `${cached.fonteOriginal} (Cache Econômico)`,
+          provedor: 'cache',
+          custoZero: true,
+          doCache: true,
+          piiProtegido: false,
+        });
+      }
+      if (cached) supportAiCache.delete(cacheKey);
+    }
+
+    const temProvedorAjuda =
+      isOllamaConfigured() || isNvidiaConfigured() || isOpenRouterConfigured() || isGeminiConfigured();
+
+    if (!temProvedorAjuda) {
       return res.status(503).json({
         success: false,
         error: 'O assistente de IA não está configurado no servidor no momento. Consulte as abas do Guia de Orientações ou contate o DRH/SMA (Ramal 407).',
       });
     }
-
-    const perfil = String(contextoUsuario?.perfil || 'EDITOR');
-    const secretaria = String(contextoUsuario?.secretaria || 'Não informada');
-    const origem = String(contextoUsuario?.origem || 'Sistema');
 
     // Monta leitura estruturada e anonimizada da tela atual (Defesa em profundidade LGPD)
     let blocoContextoTela = '';
@@ -1664,53 +1959,45 @@ GUIA VISUAL INTERATIVO NA TELA (BALÕES PISCANDO NO PASSO A PASSO):
 
     const piiGuard = maskPIIReversible(promptComposto);
 
-    // 1. Motor Primário: NVIDIA NIM (Nemotron 3.5 Bolt)
-    if (nvidiaDisponivel) {
-      const nvResult = await askNvidiaAI({
-        system: systemInstruction,
-        prompt: piiGuard.masked,
-        temperature: 0.25,
-        maxTokens: 1280,
-        skipMasking: true,
-      });
+    // Roteador Multi-Provedor Custo Zero (Ollama Local -> NVIDIA NIM -> OpenRouter Free -> Gemini Fallback)
+    const routedHelp = await routeTextCompletion({
+      task: 'ajuda_sistema',
+      prompt: piiGuard.masked,
+      systemInstruction,
+      temperature: 0.25,
+      maxTokens: 1280,
+    });
 
-      if (nvResult.success && nvResult.text) {
-        const restored = piiGuard.restore(nvResult.text.trim());
-        const parsedGuide = extractGuidedSteps(restored);
-        return res.json({
-          success: true,
-          resposta: parsedGuide.cleanText || restored,
+    if (routedHelp.success && routedHelp.text) {
+      const restored = piiGuard.restore(routedHelp.text.trim());
+      const parsedGuide = extractGuidedSteps(restored);
+      const cleanResposta = parsedGuide.cleanText || restored;
+      const fonteUsada = routedHelp.modelId || 'ia-roteada';
+
+      // Armazena no cache econômico compartilhado se for dúvida reutilizável (0 PII)
+      if (podeUsarCache && cacheKey && piiGuard.maskedCount === 0) {
+        if (supportAiCache.size >= SUPPORT_AI_CACHE_MAX) {
+          const firstKey = supportAiCache.keys().next().value;
+          if (firstKey) supportAiCache.delete(firstKey);
+        }
+        supportAiCache.set(cacheKey, {
+          resposta: cleanResposta,
           passosGuiados: parsedGuide.passosGuiados,
-          fonte: nvResult.model || 'nvidia/nemotron-3.5-bolt-e4b',
-          piiProtegido: piiGuard.maskedCount > 0,
+          fonteOriginal: fonteUsada,
+          expiresAt: Date.now() + SUPPORT_AI_CACHE_TTL_MS,
         });
       }
-      console.warn('Gateway NVIDIA NIM indisponível em /api/ai/ajuda-sistema, acionando Gemini:', nvResult.error);
-    }
 
-    // 2. Motor Secundário: Gemini 4 Hydrogen (@google/genai)
-    if (ai) {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: piiGuard.masked,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
+      return res.json({
+        success: true,
+        resposta: cleanResposta,
+        passosGuiados: parsedGuide.passosGuiados,
+        fonte: fonteUsada,
+        provedor: routedHelp.provider,
+        custoZero: routedHelp.custoZero,
+        doCache: false,
+        piiProtegido: piiGuard.maskedCount > 0,
       });
-
-      const respostaGerada = response.text?.trim() || '';
-      if (respostaGerada) {
-        const restored = piiGuard.restore(respostaGerada);
-        const parsedGuide = extractGuidedSteps(restored);
-        return res.json({
-          success: true,
-          resposta: parsedGuide.cleanText || restored,
-          passosGuiados: parsedGuide.passosGuiados,
-          fonte: 'gemini-4-hydrogen',
-          piiProtegido: piiGuard.maskedCount > 0,
-        });
-      }
     }
 
     return res.status(502).json({
@@ -2950,4 +3237,5 @@ if (process.env.NODE_ENV === 'production') {
 
 httpServer.listen(port, () => {
   console.log(`[Banco Mestre API] Servidor Express + Vite escutando na porta ${port}`);
+  triggerStartupRankingOnce();
 });
