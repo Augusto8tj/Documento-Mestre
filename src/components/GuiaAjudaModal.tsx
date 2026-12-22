@@ -202,7 +202,19 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
     },
     {
       q: 'Para que serve o botão flutuante "Ajuda IA"? Posso movimentar o botão e o chat pela tela?',
-      a: 'É o suporte em tempo real do servidor: funciona em qualquer tela do sistema, possui alta visibilidade inclusive em computadores antigos e tanto o próprio botão "Ajuda IA" quanto a janela "Suporte IA • Docs PMRC" podem ser arrastados livremente (com mouse ou toque) para qualquer ponto da tela, memorizando sua posição (clique no botão de restaurar ou dê duplo clique no cabeçalho do chat para voltar ao canto padrão). Ela conta com "Visão Contextual da Tela" (botões Lendo tela/Pausado e Diagnosticar) protegida por Escudo LGPD — que analisa o estado atual da tela para sugerir o próximo passo sem enviar dados pessoais ou sigilosos — além de atalhos diretos para o "Ler & Responder (LGPD)" e o Manual Completo A4.'
+      a: 'É o guia passo a passo e suporte em tempo real do servidor: funciona em qualquer tela, acende balões piscando sobre os botões certos da interface e tanto o botão "Ajuda IA" quanto a janela "Suporte IA • Docs PMRC" podem ser arrastados livremente (mouse ou toque). Para economizar requisições com centenas de servidores simultâneos, opera em Modo Econômico Sob Demanda (leitura da tela pausada por padrão — ativada apenas ao clicar em "Diagnosticar" ou ligar "Lendo tela", sempre com Escudo LGPD) e traz atalhos diretos para "Triagem Autos", "Ler & Responder", "Modo SEI-RJ" e o Manual A4.'
+    },
+    {
+      q: 'Como funciona a Triagem Inteligente de Autos (PDF/OCR 100% Local) em Sindicâncias, PADs, Compras e RH?',
+      a: 'Abra "Triagem de Autos & RH" na Central de Início ou clique em "Triagem PDF/OCR" dentro de qualquer Dossiê em Processos/PAD. Suba vários PDFs multipáginas (até 30 páginas/PDF) ou fotos escaneadas (clique, arraste ou Ctrl+V): o navegador lê cada folha 100% localmente (pdfjs-dist + OCR tesseract.js apenas nas páginas escaneadas). Em seguida, o sistema classifica as peças por folha, mapeia etapas do rito legal, detecta portarias de prorrogação, certidões fiscais vencidas (CND/FGTS/CNDT), documentos faltantes e riscos de nulidade, permitindo "Aplicar ao Dossiê", "Gerar Próxima Peça" / "Abrir Minuta no Redator", exportar "Relatório HTML" e "Arquivar Drive" (PDF compactado).'
+    },
+    {
+      q: 'Como funciona o Editor Visual de Revisão LGPD para PDFs e imagens (com destruição irreversível de pixels)?',
+      a: 'Ao subir PDFs ou imagens (PNG/JPG/WebP, inclusive via Ctrl+V) no módulo "Ler & Responder", o OCR 100% local detecta automaticamente dados pessoais sensíveis (CPF, CNPJ, RG, CNS, PIS, e-mail, telefone, CEP, matrícula, dados bancários, senhas e blocos à direita de rótulos como "Interessado:", "Paciente:", "Assinado por"), preservando leis e decretos públicos (ex.: 13.709/2018, 12.527/2011). Antes de enviar à IA, abre-se o Editor Visual LGPD com Pincel (P/M/G), Retângulo, Ajustar/Mover/Redimensionar, margem fina, Ctrl+Z e modo Tarja Preta ("LGPD") ou Mosaico — destruindo irreversivelmente os pixels reais no canvas (sem EXIF) após sua confirmação obrigatória.'
+    },
+    {
+      q: 'Como configurar modelos gratuitos NVIDIA NIM e o servidor Ollama local no Roteador de IA (Central Técnica)?',
+      a: 'Administradores clicam em "Central Técnica" no topo da tela para abrir o "Roteador de IA Custo Zero & Modo Econômico Sob Demanda". O painel lista automaticamente todos os modelos instalados no seu servidor Ollama local (com tamanho, quantização e status "Na VRAM") ao lado de modelos gratuitos NVIDIA NIM (como nemotron-3.5-super-vl-120b-a12b, qwen4-35b-a3b e deepseek-v4.1-flash) e OpenRouter Free. Ao clicar em "Rodar Ranking Agora", o sistema mede e desconta o tempo de carregamento/aquecimento na VRAM (load_duration) para classificar os modelos pela velocidade real de resposta aquecida e garantir fallback automático sem custos.'
     },
     {
       q: 'Como desativo ou mostro novamente os balões de dicas flutuantes?',

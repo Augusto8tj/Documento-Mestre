@@ -46,6 +46,10 @@ export interface AiModelEntry {
   // Métricas ao vivo de saúde e velocidade
   status: AiModelStatus;
   latencyMs: number | null;
+  /** Tempo de carga do modelo do disco para VRAM no Ollama (descontado do ranking aquecido) */
+  loadDurationMs?: number | null;
+  /** Latência real de inferência (já aquecido na VRAM) */
+  warmLatencyMs?: number | null;
   ttftMs: number | null;
   tokensPerSec: number | null;
   lastCheckedAt: string | null;
@@ -126,6 +130,10 @@ export interface RouteCompletionOptions {
   timeoutMs?: number;
   /** Permite ignorar o bloqueio do Google apenas se explicitamente solicitado no teste unitário */
   bypassPolicyForTest?: boolean;
+  /** Para processos sigilosos (PAD/Sindicância), prioriza modelos do Ollama Local na fila */
+  preferLocalOllama?: boolean;
+  /** Se true, permite apenas modelos locais (Ollama) e bloqueia envio a provedores em nuvem */
+  localOnly?: boolean;
 }
 
 export interface RouteCompletionResult {
@@ -421,6 +429,8 @@ const providerMeta: Record<AiProviderId, { lastDiscoveryAt: string | null; disco
 let rankingInProgress = false;
 let lastFullRankingAt: string | null = null;
 let bootRankingDone = false;
+let discoveryInFlight: Promise<void> | null = null;
+let lastDiscoveryCompletedMs = 0;
 const recentHistory: AiRouteHistoryItem[] = [];
 const routerStats = {
   totalRouted: 0,
@@ -464,6 +474,68 @@ function getOllamaHeaders(isJson = false): Record<string, string> {
 // =============================================================================
 
 export async function discoverProviderModels(): Promise<void> {
+  if (discoveryInFlight) {
+    return discoveryInFlight;
+  }
+  discoveryInFlight = runDiscoverProviderModelsInternal().finally(() => {
+    lastDiscoveryCompletedMs = Date.now();
+    discoveryInFlight = null;
+  });
+  return discoveryInFlight;
+}
+
+export async function ensureProvidersDiscoveredIfNeeded(forceRetryOnMissingOllama = false): Promise<void> {
+  const hasOllamaModels = modelsRegistry.some((m) => m.provider === 'ollama');
+  const needsInitial = lastDiscoveryCompletedMs === 0;
+  const retryAgeOk = Date.now() - lastDiscoveryCompletedMs > 20_000;
+  const needsOllamaRetry =
+    isOllamaConfigured() &&
+    !hasOllamaModels &&
+    (forceRetryOnMissingOllama || retryAgeOk);
+
+  if (needsInitial || needsOllamaRetry) {
+    await discoverProviderModels().catch(() => {});
+  }
+}
+
+export async function ensureModelInRegistry(modelKey: string): Promise<AiModelEntry | null> {
+  const cleanKey = String(modelKey || '').trim();
+  if (!cleanKey) return null;
+
+  let existing = modelsRegistry.find((m) => m.id === cleanKey);
+  if (existing) return existing;
+
+  // Em instâncias recém-iniciadas (cold start / Cloud Run), tenta descobrir antes de falhar
+  await ensureProvidersDiscoveredIfNeeded(true);
+  existing = modelsRegistry.find((m) => m.id === cleanKey);
+  if (existing) return existing;
+
+  // Se o modelo ainda não constar na instância local mas tem prefixo válido (ex: ollama:phi4-mini:latest),
+  // registra automaticamente para não quebrar Testar / Usar como Principal entre instâncias
+  const match = /^(ollama|nvidia|openrouter):(.+)$/.exec(cleanKey);
+  if (match) {
+    const provider = match[1] as 'ollama' | 'nvidia' | 'openrouter';
+    const rawModelId = match[2].trim();
+    if (rawModelId.length >= 2) {
+      try {
+        return registerCustomModelInCatalog({
+          provider,
+          modelId: rawModelId,
+          displayName: provider === 'ollama' ? `${rawModelId} (Local)` : rawModelId,
+          bestUse:
+            provider === 'ollama'
+              ? 'Modelo local do servidor Ollama (sincronizado sob demanda)'
+              : 'Modelo sincronizado sob demanda pela Central Técnica',
+        });
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+async function runDiscoverProviderModelsInternal(): Promise<void> {
   const nowIso = new Date().toISOString();
 
   // 1. Ollama Local (modelos instalados no servidor do usuário via /api/tags ou /v1/models)
@@ -827,80 +899,166 @@ async function invokeSingleModel(
     timeoutMs: number;
     disableThinking?: boolean;
   }
-): Promise<{ text: string; latencyMs: number; ttftMs: number; tokensPerSec: number | null }> {
+): Promise<{
+  text: string;
+  latencyMs: number;
+  ttftMs: number;
+  tokensPerSec: number | null;
+  loadDurationMs?: number | null;
+  warmLatencyMs?: number | null;
+}> {
   const t0 = Date.now();
 
   if (entry.provider === 'ollama') {
     const base = getOllamaBaseUrl();
     if (!base) throw new Error('OLLAMA_BASE_URL não configurada no servidor.');
-    const useOpenAi = providerMeta.ollama.ollamaApiMode === 'openai';
+    const preferOpenAi = providerMeta.ollama.ollamaApiMode === 'openai';
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+    const runOllamaCall = async (mode: 'ollama' | 'openai', includeThinkFlag: boolean) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+      try {
+        const endpoint = mode === 'openai' ? `${base}/v1/chat/completions` : `${base}/api/chat`;
+        const payload =
+          mode === 'openai'
+            ? {
+                model: entry.resolvedModelId,
+                messages: [
+                  { role: 'system', content: opts.systemInstruction },
+                  { role: 'user', content: opts.prompt },
+                ],
+                stream: false,
+                temperature: opts.temperature,
+                max_tokens: opts.maxTokens,
+                ...(opts.responseFormatJson ? { response_format: { type: 'json_object' } } : {}),
+              }
+            : {
+                model: entry.resolvedModelId,
+                messages: [
+                  { role: 'system', content: opts.systemInstruction },
+                  { role: 'user', content: opts.prompt },
+                ],
+                stream: false,
+                keep_alive: '5m',
+                ...(includeThinkFlag && opts.disableThinking ? { think: false } : {}),
+                ...(opts.responseFormatJson ? { format: 'json' } : {}),
+                options: {
+                  temperature: opts.temperature,
+                  num_predict: opts.maxTokens,
+                },
+              };
+
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: getOllamaHeaders(true),
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        if (!resp.ok) {
+          const body = await resp.text().catch(() => '');
+          const err: any = new Error(`Ollama HTTP ${resp.status}: ${body.slice(0, 150) || resp.statusText}`);
+          err.httpStatus = resp.status;
+          err.body = body;
+          throw err;
+        }
+
+        const data: any = await resp.json();
+        const rawPrimary =
+          mode === 'openai'
+            ? String(data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text || '')
+            : String(data?.message?.content || data?.response || '');
+        const rawFallback =
+          mode === 'openai'
+            ? String(data?.choices?.[0]?.message?.reasoning_content || '')
+            : String(data?.message?.thinking || '');
+        const text = stripReasoningTags(rawPrimary) || stripReasoningTags(rawFallback);
+
+        return { data, text };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const primaryMode: 'ollama' | 'openai' = preferOpenAi ? 'openai' : 'ollama';
+    let callResult: { data: any; text: string };
     try {
-      const endpoint = useOpenAi ? `${base}/v1/chat/completions` : `${base}/api/chat`;
-      const payload = useOpenAi
-        ? {
-            model: entry.resolvedModelId,
-            messages: [
-              { role: 'system', content: opts.systemInstruction },
-              { role: 'user', content: opts.prompt },
-            ],
-            stream: false,
-            temperature: opts.temperature,
-            max_tokens: opts.maxTokens,
-            ...(opts.responseFormatJson ? { response_format: { type: 'json_object' } } : {}),
-          }
-        : {
-            model: entry.resolvedModelId,
-            messages: [
-              { role: 'system', content: opts.systemInstruction },
-              { role: 'user', content: opts.prompt },
-            ],
-            stream: false,
-            keep_alive: '5m',
-            ...(opts.disableThinking ? { think: false } : {}),
-            ...(opts.responseFormatJson ? { format: 'json' } : {}),
-            options: {
-              temperature: opts.temperature,
-              num_predict: opts.maxTokens,
-            },
-          };
-
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: getOllamaHeaders(true),
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      if (!resp.ok) {
-        const body = await resp.text().catch(() => '');
-        throw new Error(`HTTP ${resp.status} ${body.slice(0, 140)}`);
-      }
-
-      const data: any = await resp.json();
-      const rawText = useOpenAi
-        ? String(data?.choices?.[0]?.message?.content || '')
-        : String(data?.message?.content || '');
-      const text = stripReasoningTags(rawText);
-      if (!text) throw new Error('Resposta vazia do servidor Ollama.');
-
-      const latencyMs = Math.max(1, Date.now() - t0);
-      let tps: number | null = null;
-      if (data?.eval_count && data?.eval_duration) {
-        tps = Number((data.eval_count / (data.eval_duration / 1e9)).toFixed(1));
-      } else if (data?.usage?.completion_tokens) {
-        tps = Number((data.usage.completion_tokens / (latencyMs / 1000)).toFixed(1));
+      callResult = await runOllamaCall(primaryMode, Boolean(opts.disableThinking));
+    } catch (err: any) {
+      // Alguns modelos/versões do Ollama rejeitam "think: false" com HTTP 400 — tenta novamente sem o campo
+      const isThinkRejected =
+        primaryMode === 'ollama' &&
+        Boolean(opts.disableThinking) &&
+        err?.httpStatus === 400 &&
+        /think/i.test(String(err?.body || err?.message || ''));
+      if (isThinkRejected) {
+        callResult = await runOllamaCall('ollama', false);
       } else {
-        const estTokens = Math.max(1, Math.round(text.length / 4));
-        tps = Number((estTokens / (latencyMs / 1000)).toFixed(1));
+        throw err;
       }
-
-      return { text, latencyMs, ttftMs: latencyMs, tokensPerSec: tps };
-    } finally {
-      clearTimeout(timer);
     }
+
+    // Se /api/chat retornou vazio (ex.: modelo de visão ou raciocínio com think:false), tenta fallback sem think / OpenAI
+    if (!callResult.text && primaryMode === 'ollama') {
+      try {
+        callResult = await runOllamaCall('ollama', false);
+      } catch {
+        // segue para fallback OpenAI
+      }
+      if (!callResult.text) {
+        try {
+          callResult = await runOllamaCall('openai', false);
+        } catch {
+          // mantém erro de resposta vazia abaixo
+        }
+      }
+    }
+
+    const { data, text } = callResult;
+    if (!text) {
+      throw new Error(`Resposta vazia do Ollama para "${entry.resolvedModelId}".`);
+    }
+
+    const totalWallMs = Math.max(1, Date.now() - t0);
+    const loadDurationMs =
+      typeof data?.load_duration === 'number' && data.load_duration > 0
+        ? Math.round(data.load_duration / 1e6)
+        : null;
+    const promptEvalMs =
+      typeof data?.prompt_eval_duration === 'number' && data.prompt_eval_duration > 0
+        ? Math.round(data.prompt_eval_duration / 1e6)
+        : 0;
+    const evalMs =
+      typeof data?.eval_duration === 'number' && data.eval_duration > 0
+        ? Math.round(data.eval_duration / 1e6)
+        : 0;
+
+    // Latência aquecida: desconta o carregamento frio do disco para a VRAM para um ranking justo entre Local e Nuvem
+    const warmLatencyMs =
+      promptEvalMs + evalMs > 0
+        ? Math.max(1, promptEvalMs + evalMs)
+        : loadDurationMs !== null && totalWallMs > loadDurationMs + 50
+        ? Math.max(1, totalWallMs - loadDurationMs)
+        : totalWallMs;
+
+    let tps: number | null = null;
+    if (data?.eval_count && data?.eval_duration) {
+      tps = Number((data.eval_count / (data.eval_duration / 1e9)).toFixed(1));
+    } else if (data?.usage?.completion_tokens) {
+      tps = Number((data.usage.completion_tokens / (warmLatencyMs / 1000)).toFixed(1));
+    } else {
+      const estTokens = Math.max(1, Math.round(text.length / 4));
+      tps = Number((estTokens / (warmLatencyMs / 1000)).toFixed(1));
+    }
+
+    return {
+      text,
+      latencyMs: warmLatencyMs,
+      ttftMs: promptEvalMs > 0 ? promptEvalMs : warmLatencyMs,
+      tokensPerSec: tps,
+      loadDurationMs,
+      warmLatencyMs,
+    };
   }
 
   if (entry.provider === 'nvidia' || entry.provider === 'openrouter') {
@@ -1086,7 +1244,11 @@ export function getRankedModels(): AiModelEntry[] {
   return list;
 }
 
-function getActiveCandidatesForRequest(forceModelKey?: string, bypassPolicy?: boolean): AiModelEntry[] {
+function getActiveCandidatesForRequest(
+  forceModelKey?: string,
+  bypassPolicy?: boolean,
+  routingHints?: { preferLocalOllama?: boolean; localOnly?: boolean }
+): AiModelEntry[] {
   refreshExpiredCooldowns();
 
   if (forceModelKey) {
@@ -1099,9 +1261,10 @@ function getActiveCandidatesForRequest(forceModelKey?: string, bypassPolicy?: bo
     bypassPolicy ||
     (routerConfig.policy !== 'APENAS_GRATIS' && routerConfig.allowGoogleFallback);
 
-  const filtered = ranked.filter((m) => {
+  let filtered = ranked.filter((m) => {
     if (!m.enabled) return false;
     if (!isProviderConfigured(m.provider)) return false;
+    if (routingHints?.localOnly && m.provider !== 'ollama') return false;
     if (m.provider === 'gemini' && !allowGoogle) return false;
     // Pula modelos em cooldown ativo (a não ser que não sobre nenhum outro)
     if (m.status === 'cooldown' && m.cooldownUntil && Date.now() < m.cooldownUntil) {
@@ -1110,10 +1273,16 @@ function getActiveCandidatesForRequest(forceModelKey?: string, bypassPolicy?: bo
     return true;
   });
 
+  if (routingHints?.preferLocalOllama && !routingHints?.localOnly) {
+    const locals = filtered.filter((m) => m.provider === 'ollama');
+    const others = filtered.filter((m) => m.provider !== 'ollama');
+    filtered = [...locals, ...others];
+  }
+
   // Se o modelo principal escolhido manualmente está habilitado e não está em cooldown, garante ele como 1ª tentativa (com failover para o resto)
   if (routerConfig.preferredModelKey) {
     const prefIdx = filtered.findIndex((m) => m.id === routerConfig.preferredModelKey);
-    if (prefIdx > 0) {
+    if (prefIdx > 0 && (!routingHints?.preferLocalOllama || filtered[prefIdx].provider === 'ollama')) {
       const [pref] = filtered.splice(prefIdx, 1);
       filtered.unshift(pref);
     }
@@ -1130,7 +1299,7 @@ const HEALTH_PROMPT = 'Responda em uma única frase formal: "Serviço de redaç�
 const HEALTH_SYSTEM = 'Responda de forma extremamente breve, direta e em português do Brasil.';
 
 export async function benchmarkSingleModel(modelKey: string): Promise<AiModelEntry | null> {
-  const entry = modelsRegistry.find((m) => m.id === modelKey);
+  const entry = await ensureModelInRegistry(modelKey);
   if (!entry) return null;
 
   if (!isProviderConfigured(entry.provider)) {
@@ -1142,17 +1311,20 @@ export async function benchmarkSingleModel(modelKey: string): Promise<AiModelEnt
 
   entry.status = 'testing';
   const checkedAt = new Date().toISOString();
+  const timeoutMs = entry.provider === 'ollama' ? 75000 : 14000;
   try {
     const result = await invokeSingleModel(entry, {
       prompt: HEALTH_PROMPT,
       systemInstruction: HEALTH_SYSTEM,
       temperature: 0.1,
       maxTokens: 160,
-      timeoutMs: entry.provider === 'ollama' ? 45000 : 14000,
+      timeoutMs,
       disableThinking: true,
     });
     entry.status = 'online';
     entry.latencyMs = result.latencyMs;
+    entry.loadDurationMs = result.loadDurationMs ?? null;
+    entry.warmLatencyMs = result.warmLatencyMs ?? result.latencyMs;
     entry.ttftMs = result.ttftMs;
     entry.tokensPerSec = result.tokensPerSec;
     entry.lastCheckedAt = checkedAt;
@@ -1164,7 +1336,7 @@ export async function benchmarkSingleModel(modelKey: string): Promise<AiModelEnt
     const rawMsg = String(err?.message || err || 'Erro desconhecido');
     const msg = /abort/i.test(rawMsg)
       ? entry.provider === 'ollama'
-        ? 'Tempo limite (45s) carregando modelo na VRAM local.'
+        ? `Tempo limite (${Math.round(timeoutMs / 1000)}s) carregando modelo na VRAM local.`
         : 'Tempo limite excedido no provedor.'
       : rawMsg.slice(0, 180);
     entry.status = /429|503|timeout|tempo limite|overloaded|high demand/i.test(msg) ? 'cooldown' : 'offline';
@@ -1268,12 +1440,17 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
   const startedAt = Date.now();
   const attempts: RouteCompletionResult['attempts'] = [];
 
-  // Garante que modelos recém-configurados no .env estejam descobertos pelo menos uma vez
-  if (!bootRankingDone && !rankingInProgress && isOllamaConfigured() && !providerMeta.ollama.lastDiscoveryAt) {
-    await discoverProviderModels().catch(() => {});
+  // Garante descoberta inicial (e re-descoberta caso o túnel Ollama tenha voltado)
+  await ensureProvidersDiscoveredIfNeeded(Boolean(opts.forceModelKey?.startsWith('ollama:')));
+
+  if (opts.forceModelKey) {
+    await ensureModelInRegistry(opts.forceModelKey);
   }
 
-  let candidates = getActiveCandidatesForRequest(opts.forceModelKey, opts.bypassPolicyForTest);
+  let candidates = getActiveCandidatesForRequest(opts.forceModelKey, opts.bypassPolicyForTest, {
+    preferLocalOllama: opts.preferLocalOllama,
+    localOnly: opts.localOnly,
+  });
 
   // Se todos os candidatos ativos estavam em cooldown, tenta mesmo assim os habilitados como última chance
   if (candidates.length === 0 && !opts.forceModelKey) {
@@ -1281,7 +1458,11 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
       opts.bypassPolicyForTest ||
       (routerConfig.policy !== 'APENAS_GRATIS' && routerConfig.allowGoogleFallback);
     candidates = getRankedModels().filter(
-      (m) => m.enabled && isProviderConfigured(m.provider) && (m.provider !== 'gemini' || allowGoogle)
+      (m) =>
+        m.enabled &&
+        isProviderConfigured(m.provider) &&
+        (!opts.localOnly || m.provider === 'ollama') &&
+        (m.provider !== 'gemini' || allowGoogle)
     );
   }
 
@@ -1294,7 +1475,9 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
       failoverUsed: false,
       attempts,
       statusCode: 503,
-      error: bloqueouGoogle
+      error: opts.forceModelKey
+        ? `O modelo "${opts.forceModelKey}" não está configurado ou acessível neste servidor.`
+        : bloqueouGoogle
         ? 'Nenhum modelo gratuito (Ollama Local, NVIDIA NIM ou OpenRouter Free) está configurado ou online no momento. Configure OLLAMA_BASE_URL ou NVIDIA_API_KEY nos Secrets do servidor, ou habilite o fallback Google na Central Técnica.'
         : 'Nenhum provedor de IA configurado no servidor. Configure OLLAMA_BASE_URL, NVIDIA_API_KEY ou GEMINI_API_KEY.',
     };
@@ -1315,7 +1498,7 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
         timeoutMs:
           opts.timeoutMs ??
           (candidate.provider === 'ollama'
-            ? Math.max(routerConfig.requestTimeoutMs, 45000)
+            ? Math.max(routerConfig.requestTimeoutMs, 65000)
             : candidate.provider === 'gemini' && candidate.modelId === 'gemini-4-hydrogen'
             ? 11000
             : routerConfig.requestTimeoutMs),
@@ -1327,6 +1510,10 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
         candidate.latencyMs === null
           ? result.latencyMs
           : Math.round(candidate.latencyMs * 0.6 + result.latencyMs * 0.4);
+      if (result.loadDurationMs !== undefined) {
+        candidate.loadDurationMs = result.loadDurationMs;
+      }
+      candidate.warmLatencyMs = result.warmLatencyMs ?? result.latencyMs;
       candidate.ttftMs = result.ttftMs;
       candidate.tokensPerSec = result.tokensPerSec;
       candidate.lastCheckedAt = nowIso;
@@ -1405,7 +1592,9 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
     failoverUsed: candidates.length > 1,
     attempts,
     statusCode: 503,
-    error: 'Os modelos de IA disponíveis estão temporariamente indisponíveis ou sobrecarregados. Seu texto foi preservado — tente novamente em alguns segundos.',
+    error: opts.forceModelKey
+      ? `Falha ao chamar "${opts.forceModelKey}": ${lastError}`
+      : 'Os modelos de IA disponíveis estão temporariamente indisponíveis ou sobrecarregados. Seu texto foi preservado — tente novamente em alguns segundos.',
   };
 }
 
@@ -1491,11 +1680,12 @@ export async function refreshOllamaLocalModels(): Promise<{
   };
 }
 
-export function setOllamaModelsSelection(input: {
+export async function setOllamaModelsSelection(input: {
   enabledModelKeys?: string[];
   preferredModelKey?: string | null;
-}): AiRouterSnapshot {
+}): Promise<AiRouterSnapshot> {
   if (Array.isArray(input.enabledModelKeys)) {
+    await ensureProvidersDiscoveredIfNeeded(true);
     const enabledSet = new Set(input.enabledModelKeys.map((k) => String(k).trim()));
     modelsRegistry.forEach((m) => {
       if (m.provider === 'ollama') {
@@ -1507,17 +1697,21 @@ export function setOllamaModelsSelection(input: {
     if (input.preferredModelKey === null || input.preferredModelKey === '' || input.preferredModelKey === 'AUTO') {
       routerConfig.preferredModelKey = null;
     } else {
-      const target = modelsRegistry.find((m) => m.id === input.preferredModelKey);
-      if (target) {
-        target.enabled = true;
-        // Limpa eventual cooldown antigo se o admin acabou de escolher este modelo como principal
-        if (target.status === 'cooldown' || target.status === 'offline') {
-          target.cooldownUntil = null;
-          target.status = isProviderConfigured(target.provider) ? 'untested' : 'unconfigured';
-          target.lastError = null;
-        }
-        routerConfig.preferredModelKey = target.id;
+      const target = await ensureModelInRegistry(input.preferredModelKey);
+      if (!target) {
+        throw new Error(`Modelo "${input.preferredModelKey}" não foi encontrado no catálogo do roteador.`);
       }
+      if (!isProviderConfigured(target.provider)) {
+        throw new Error(`O provedor "${target.provider}" não está configurado nos Secrets do servidor.`);
+      }
+      target.enabled = true;
+      // Limpa eventual cooldown/offline antigo se o admin acabou de escolher este modelo como principal
+      if (target.status === 'cooldown' || target.status === 'offline') {
+        target.cooldownUntil = null;
+        target.status = 'untested';
+        target.lastError = null;
+      }
+      routerConfig.preferredModelKey = target.id;
     }
   }
   return getAiRouterSnapshot();
@@ -1542,7 +1736,7 @@ export async function benchmarkOllamaModelsSequential(modelKeys?: string[]): Pro
 // Mutações seguras de configuração (sem URLs arbitrárias nem segredos)
 // =============================================================================
 
-export function updateAiRouterConfig(patch: {
+export async function updateAiRouterConfig(patch: {
   policy?: AiRoutingPolicy;
   allowGoogleFallback?: boolean;
   autoSortByRanking?: boolean;
@@ -1550,7 +1744,7 @@ export function updateAiRouterConfig(patch: {
   requestTimeoutMs?: number;
   preferredModelKey?: string | null;
   supportAiEnabled?: boolean;
-}): AiRouterConfigState {
+}): Promise<AiRouterConfigState> {
   const validPolicies: AiRoutingPolicy[] = [
     'CUSTO_ZERO_AUTO',
     'LOCAL_PRIMEIRO',
@@ -1585,9 +1779,14 @@ export function updateAiRouterConfig(patch: {
     if (patch.preferredModelKey === null || patch.preferredModelKey === '' || patch.preferredModelKey === 'AUTO') {
       routerConfig.preferredModelKey = null;
     } else {
-      const target = modelsRegistry.find((m) => m.id === patch.preferredModelKey);
+      const target = await ensureModelInRegistry(patch.preferredModelKey);
       if (target) {
         target.enabled = true;
+        if (target.status === 'cooldown' || target.status === 'offline') {
+          target.cooldownUntil = null;
+          target.status = isProviderConfigured(target.provider) ? 'untested' : 'unconfigured';
+          target.lastError = null;
+        }
         routerConfig.preferredModelKey = target.id;
       }
     }
@@ -1595,11 +1794,11 @@ export function updateAiRouterConfig(patch: {
   return { ...routerConfig };
 }
 
-export function updateModelEntrySettings(
+export async function updateModelEntrySettings(
   modelKey: string,
   patch: { enabled?: boolean; priority?: number; resetCooldown?: boolean }
-): AiModelEntry | null {
-  const entry = modelsRegistry.find((m) => m.id === modelKey);
+): Promise<AiModelEntry | null> {
+  const entry = await ensureModelInRegistry(modelKey);
   if (!entry) return null;
   if (typeof patch.enabled === 'boolean') {
     entry.enabled = patch.enabled;

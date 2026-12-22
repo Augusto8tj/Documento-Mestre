@@ -359,6 +359,7 @@ export async function processVisualDocumentLocally(
   options: {
     signal?: AbortSignal;
     skipAutoOcr?: boolean;
+    maxPages?: number;
     extraSensitiveTerms?: string[];
     maskSeiProcessos?: boolean;
     onProgress?: (p: LocalProcessingProgress) => void;
@@ -391,7 +392,8 @@ export async function processVisualDocumentLocally(
     const pdfDoc = await loadingTask.promise;
 
     try {
-      const totalPages = Math.min(pdfDoc.numPages, MAX_PDF_PAGES_LOCAL);
+      const pageCap = Math.max(1, Math.min(35, options.maxPages ?? MAX_PDF_PAGES_LOCAL));
+      const totalPages = Math.min(pdfDoc.numPages, pageCap);
 
       for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
         options.onProgress?.({

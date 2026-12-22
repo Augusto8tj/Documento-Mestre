@@ -22,9 +22,11 @@ import {
   UserCheck,
   Gavel,
   ArrowLeftRight,
+  ScanEye,
 } from 'lucide-react';
 import { RegistroNumeracao, UsuarioSistema, isUsuarioCriadorDocumento } from '../mockData';
 import type { RedatorTipoDocumento } from '../documentTypes';
+import type { ModoTriagemAutos } from '../utils/dossiesProcessos';
 import type { PastaChefiaTab } from './PastaChefiaModal';
 import { AjudaAssistenteIA } from './AjudaAssistenteIA';
 
@@ -73,6 +75,7 @@ interface CentralInicioViewProps {
   totalDossiesAtivos?: number;
   totalDossiesAlertaPrazo?: number;
   onAbrirDossies?: () => void;
+  onAbrirTriagemAutos?: (modo?: ModoTriagemAutos) => void;
   totalIntegracaoRecebidos?: number;
   onAbrirIntegracoes?: () => void;
   formatDataHoraExibicao: (val: string, withTime?: boolean) => string;
@@ -143,6 +146,7 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
   totalDossiesAtivos = 0,
   totalDossiesAlertaPrazo = 0,
   onAbrirDossies,
+  onAbrirTriagemAutos,
   totalIntegracaoRecebidos = 0,
   onAbrirIntegracoes,
   formatDataHoraExibicao,
@@ -419,11 +423,26 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onAbrirTriagemAutos && (
+                <button
+                  id="btn-triagem-autos-inicio"
+                  data-tip="triagemautos"
+                  type="button"
+                  onClick={() => onAbrirTriagemAutos('PROCESSO_ADM')}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                  title="Subir vários PDFs ou folhas digitalizadas (Autos, Processos Administrativos, Requerimentos RH ou Ofícios) para triagem OCR + prazos e pendências"
+                >
+                  <ScanEye className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span>Triagem de Autos &amp; RH</span>
+                </button>
+              )}
               <button
+                id="btn-ler-responder-inicio"
+                data-tip="lerresponder"
                 type="button"
                 onClick={onAbrirLerResponder}
-                className="w-full lg:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Ler &amp; Responder agora</span>

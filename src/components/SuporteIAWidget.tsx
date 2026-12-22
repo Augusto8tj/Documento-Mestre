@@ -22,6 +22,7 @@ import {
   GripVertical,
   RotateCcw,
   Navigation,
+  ScanEye,
 } from 'lucide-react';
 import { analyzeAndMaskLGPD } from '../lib/piiMasking';
 import {
@@ -87,6 +88,7 @@ interface SuporteIAWidgetProps {
   contextoTela: TelaContextoSnapshot;
   onAbrirGuiaCompleto: () => void;
   onAbrirLerResponder: () => void;
+  onAbrirTriagemAutos?: () => void;
   onAbrirBuscaGlobal?: () => void;
   onToggleModoSeiRedator?: (ativar: boolean) => void;
   onCopiarParaSeiRedator?: () => void;
@@ -96,9 +98,14 @@ function formatModelLabel(fonte?: string | null): string | null {
   if (!fonte) return null;
   const f = fonte.trim();
   if (!f) return null;
-  if (f.toLowerCase().includes('nemotron-3.5-bolt')) return 'NVIDIA Nemotron 3.5 Bolt';
-  if (f.toLowerCase().startsWith('nvidia/')) return `NVIDIA ${f.slice(7)}`;
-  if (f.toLowerCase() === 'gemini-4-hydrogen') return 'Gemini 4 Hydrogen';
+  const lower = f.toLowerCase();
+  if (lower.startsWith('ollama:')) return `Ollama Local • ${f.slice(7)}`;
+  if (lower.includes('nemotron-3.5-super-vl')) return 'NVIDIA Nemotron 3.5 Super VL';
+  if (lower.includes('nemotron-3.5-bolt')) return 'NVIDIA Nemotron 3.5 Bolt';
+  if (lower.includes('qwen4-35b')) return 'NVIDIA Qwen 4 35B';
+  if (lower.includes('deepseek-v4.1-flash')) return 'NVIDIA DeepSeek V4.1 Flash';
+  if (lower.startsWith('nvidia/')) return `NVIDIA ${f.slice(7)}`;
+  if (lower === 'gemini-4-hydrogen') return 'Gemini 4 Hydrogen';
   return f;
 }
 
@@ -176,6 +183,7 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
   contextoTela,
   onAbrirGuiaCompleto,
   onAbrirLerResponder,
+  onAbrirTriagemAutos,
   onAbrirBuscaGlobal,
   onToggleModoSeiRedator,
   onCopiarParaSeiRedator,
@@ -485,14 +493,29 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     return telaAtual;
   }, [lerContextoTela, contextoTela, escudoRedator, userRole, telaAtual]);
 
-  // Sugestões inteligentes adaptadas ao que realmente está na tela agora
+  // Sugestões inteligentes adaptadas ao que realmente está na tela agora (foco em passo a passo guiado)
   const sugestoesContextuais = useMemo(() => {
+    const telaLower = telaAtual.toLowerCase();
+    if (telaLower.includes('triagem inteligente')) {
+      return [
+        'Passo a passo: como subir vários PDFs/folhas, revisar pendências e aplicar a triagem ao Dossiê ou Redator?',
+        'Como escolher entre Mascarar LGPD, Priorizar Ollama Local e Modo Somente Local?',
+        'Como exportar o relatório HTML ou arquivar o PDF compactado no Google Drive?',
+      ];
+    }
+    if (telaLower.includes('central técnica')) {
+      return [
+        'Passo a passo: como listar meus modelos do Ollama local e rodar o ranking justo descontando o aquecimento na VRAM?',
+        'Como configurar prioridade 100% gratuita (Ollama → NVIDIA NIM → OpenRouter) com fallback automático?',
+        'Como funciona o Modo Econômico Sob Demanda para centenas de servidores?',
+      ];
+    }
     if (contextoTela.dossie) {
       const d = contextoTela.dossie;
       return [
+        'Passo a passo: como usar a Triagem PDF/OCR neste dossiê para ler portarias, detectar prorrogações e preencher prazos?',
         `Estou na ${d.faseAtualTitulo} (${d.tipoLabel}). Qual a próxima peça obrigatória agora?`,
         'Revise meu checklist do processo: existe algum risco de nulidade ou prazo crítico?',
-        'Como exportar este dossiê completo para abrir no Word, PDF ou em outro computador/celular?',
       ];
     }
     if (contextoTela.redator && escudoRedator) {
@@ -506,41 +529,47 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
       if (r.processoSeiStatus === 'FORMATO_INVALIDO') {
         sugs.push('Por que o Nº Processo SEI-RJ está marcando formato inválido?');
       } else if (!r.modoSeiAtivo) {
-        sugs.push('Quando devo ativar o Modo SEI-RJ neste documento?');
+        sugs.push('Passo a passo: quando e como ativar o Modo SEI-RJ neste documento?');
       } else {
-        sugs.push('Como colar esta minuta no Editor Interno do SEI-RJ sem quebrar a formatação?');
+        sugs.push('Passo a passo: como colar esta minuta no Editor Interno do SEI-RJ sem quebrar a formatação?');
       }
       if (['DECRETO', 'PROJETO_LEI', 'PORTARIA'].includes(r.tipoDocumento) && r.modoAssinatura === 'INDIVIDUAL') {
-        sugs.push(`Devo usar Assinatura Dupla / Referendo neste ${r.tipoDocumento}?`);
+        sugs.push(`Passo a passo: devo usar Assinatura Dupla / Referendo neste ${r.tipoDocumento}?`);
       } else if (!r.modoAvancado) {
-        sugs.push('Quais recursos ganho ao ativar o Modo Avançado (parágrafos, ¶, Aa Itens, tabelas)?');
+        sugs.push('Passo a passo: quais recursos ganho ao ativar o Modo Avançado (¶, Aa Itens, tabelas, régua)?');
       } else {
-        sugs.push('Como enviar esta minuta para a Pasta da Chefia sem queimar número oficial?');
+        sugs.push('Passo a passo: como enviar esta minuta para a Pasta da Chefia sem queimar número oficial?');
       }
       return sugs;
     }
 
     if (contextoTela.livro) {
       return [
-        'Como editar um documento já salvo mantendo o mesmo número oficial?',
+        'Passo a passo: como editar um documento já salvo mantendo o mesmo número oficial?',
         'Como filtrar documentos da Pasta da Chefia ou pesquisar pelo Nº SEI-RJ?',
         'Qual a diferença entre Higienizar (Excluir) e Anular um número?',
       ];
     }
 
-    if (telaAtual.toLowerCase().includes('gestão') || (userRole === 'ADMIN' && (contextoTela.geral?.pendenciasAdmin || 0) > 0)) {
+    if (telaLower.includes('gestão') || (userRole === 'ADMIN' && (contextoTela.geral?.pendenciasAdmin || 0) > 0)) {
       return [
-        'Como vincular autoridades (Vínculo de Assessoria) no cadastro de um servidor?',
-        'Como aprovar ou recusar os cadastros pendentes de servidores?',
-        'Como configurar o Marco Zero ou editar o Quadro de Cargos e Funções?',
+        'Passo a passo: como configurar o Roteador de IA Custo Zero (Ollama Local + NVIDIA NIM) na Central Técnica?',
+        'Passo a passo: como vincular autoridades (Vínculo de Assessoria) no cadastro de um servidor?',
+        'Como aprovar cadastros pendentes, configurar Marco Zero ou editar o Quadro de Cargos?',
       ];
     }
 
-    return [
-      'Analise minha tela atual e sugira o melhor próximo passo.',
-      'Como funciona a Pasta da Chefia para secretárias e assessores?',
-      'Como usar Ler & Responder com Escudo LGPD para despachos e decisões?',
+    const baseSugs = [
+      'Passo a passo: como fazer a Triagem de Autos & RH (PDF/OCR local) para ver prazos, certidões vencidas e pendências?',
+      'Passo a passo: como ocultar dados sensíveis no Editor Visual LGPD (PDF ou print Ctrl+V) antes de responder com IA?',
+      'Passo a passo: como montar uma Sindicância ou PAD completa nos Dossiês sem risco de nulidade?',
     ];
+    if (userRole === 'ADMIN') {
+      baseSugs.push('Passo a passo: como configurar modelos gratuitos NVIDIA NIM e Ollama local na Central Técnica?');
+    } else {
+      baseSugs.push('Passo a passo: como enviar uma minuta para a Pasta da Chefia sem queimar número oficial?');
+    }
+    return baseSugs;
   }, [contextoTela, escudoRedator, telaAtual, userRole]);
 
   // Constrói payload sanitizado da tela atual APENAS quando solicitado sob demanda (respeitando o Escudo LGPD)
@@ -629,6 +658,14 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     setPergunta('');
 
     const screenPayload = buildSanitizedScreenPayload(Boolean(opts?.incluirContextoTelaPontual));
+    // Mesmo em modo econômico (sem ler conteúdo/rascunho da tela), informa apenas os IDs dos botões visíveis (0 PII)
+    // para que a Ajuda IA possa acender os balões guiados passo a passo sobre os botões reais da tela.
+    const elementosVisiveisGuia = !screenPayload ? scanVisibleUiTargets() : [];
+    const contextoTelaFinal =
+      screenPayload ||
+      (elementosVisiveisGuia.length > 0
+        ? { telaAtual, elementosVisiveis: elementosVisiveisGuia }
+        : null);
 
     try {
       const resp = await fetch('/api/ai/ajuda-sistema', {
@@ -646,7 +683,7 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
             nome: userName,
             origem: `Pop-up Suporte em Tempo Real (${telaAtual})`,
           },
-          contextoTela: screenPayload,
+          contextoTela: contextoTelaFinal,
         }),
       });
 
@@ -929,6 +966,20 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
                 <span>Copiar p/ SEI-RJ</span>
               </button>
             )}
+            {onAbrirTriagemAutos && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  onAbrirTriagemAutos();
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/70 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-semibold whitespace-nowrap cursor-pointer"
+                title="Abrir Triagem Inteligente de Autos & RH (PDF/OCR local + LGPD)"
+              >
+                <ScanEye className="w-3 h-3" />
+                <span>Triagem Autos</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -973,7 +1024,7 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
               <div className="flex items-start gap-2">
                 <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
                 <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                  Olá, <b>{(userName || 'Servidor').split(/\s+/)[0]}</b>! O suporte opera em <b>modo econômico sob demanda</b> (nenhuma requisição é feita em segundo plano). Clique em <b>Diagnosticar</b> para ler esta tela pontualmente ou envie sua dúvida abaixo:
+                  Olá, <b>{(userName || 'Servidor').split(/\s+/)[0]}</b>! Posso te guiar <b>passo a passo com balões na tela</b> sobre qualquer módulo (Triagem de Autos PDF/OCR, Editor Visual LGPD, Sindicância/PAD, Redator, Chefia ou Ollama/IA). O modo econômico fica pausado em segundo plano — clique em <b>Diagnosticar</b> ou escolha um roteiro abaixo:
                 </p>
               </div>
               <div className="space-y-1.5 pt-1">

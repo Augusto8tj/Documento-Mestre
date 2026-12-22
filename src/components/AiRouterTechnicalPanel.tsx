@@ -47,6 +47,8 @@ interface AiModelEntry {
   modifiedAt?: string | null;
   status: AiModelStatus;
   latencyMs: number | null;
+  loadDurationMs?: number | null;
+  warmLatencyMs?: number | null;
   ttftMs: number | null;
   tokensPerSec: number | null;
   lastCheckedAt: string | null;
@@ -263,12 +265,12 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
     loadVram();
   }, [loadStatus, loadVram]);
 
-  // Se o ranking de abertura ainda estiver rodando, atualiza automaticamente a cada 2,5s até finalizar
+  // Se o ranking de abertura ainda estiver rodando, atualiza automaticamente a cada 4s até finalizar
   useEffect(() => {
     if (!snapshot?.rankingInProgress) return;
     const timer = window.setInterval(() => {
       loadStatus(true);
-    }, 2500);
+    }, 4000);
     return () => window.clearInterval(timer);
   }, [snapshot?.rankingInProgress, loadStatus]);
 
@@ -307,13 +309,15 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       });
-      const data = await resp.json();
-      if (data?.success && data?.router) {
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.success && data?.router) {
         setSnapshot(data.router);
         onShowToast?.('Política do Roteador de IA atualizada em tempo real.');
+      } else {
+        throw new Error(data?.error || `Erro HTTP ${resp.status} ao salvar configuração.`);
       }
-    } catch {
-      onShowToast?.('Não foi possível salvar a configuração do roteador.', 'Erro', true);
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Não foi possível salvar a configuração do roteador.', 'Erro', true);
     } finally {
       setUpdatingConfig(false);
     }
@@ -323,30 +327,33 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
     setRefreshingOllama(true);
     try {
       const resp = await fetch('/api/ai/roteador/ollama/modelos');
-      const data = await resp.json();
-      if (data?.success && data?.router) {
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.success && data?.router) {
         setSnapshot(data.router);
         if (data.vram) {
           setVramAvailable(Boolean(data.vram.available));
           setVramModels(Array.isArray(data.vram.models) ? data.vram.models : []);
         }
         const totalOllama = Array.isArray(data.models) ? data.models.length : 0;
-        if (data.configured) {
+        const ollamaErr = data.router.providers?.find((p: AiProviderHealthSummary) => p.provider === 'ollama')?.discoveryError;
+        if (!data.configured) {
+          onShowToast?.(
+            'Configure OLLAMA_BASE_URL nos Secrets do servidor para listar os modelos locais.',
+            'Ollama Não Configurado',
+            true
+          );
+        } else if (ollamaErr) {
+          onShowToast?.(ollamaErr, 'Ollama Local Inacessível', true);
+        } else {
           onShowToast?.(
             totalOllama > 0
               ? `${totalOllama} modelo(s) listado(s) do seu servidor Ollama local.`
               : 'Servidor Ollama consultado, mas nenhum modelo de texto/visão foi encontrado.',
             'Ollama Local Sincronizado'
           );
-        } else {
-          onShowToast?.(
-            'Configure OLLAMA_BASE_URL nos Secrets do servidor para listar os modelos locais.',
-            'Ollama Não Configurado',
-            true
-          );
         }
       } else {
-        throw new Error(data?.error || 'Falha ao consultar Ollama local.');
+        throw new Error(data?.error || `Falha HTTP ${resp.status} ao consultar Ollama local.`);
       }
     } catch (err: any) {
       onShowToast?.(err?.message || 'Não foi possível listar os modelos do Ollama local.', 'Erro Ollama', true);
@@ -363,19 +370,24 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ preferredModelKey: preferredModelKey || 'AUTO' }),
       });
-      const data = await resp.json();
-      if (data?.success && data?.router) {
-        setSnapshot(data.router);
-        const chosen = data.router.models.find((m: AiModelEntry) => m.id === preferredModelKey);
-        onShowToast?.(
-          chosen
-            ? `Modelo principal fixado em "${chosen.modelId}". Se ficar offline, o failover automático entra em ação.`
-            : 'Modo automático restaurado (campeão do ranking por velocidade e custo zero).',
-          'Modelo Principal Atualizado'
-        );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success || !data?.router) {
+        throw new Error(data?.error || `Erro HTTP ${resp.status} ao definir o modelo principal.`);
       }
-    } catch {
-      onShowToast?.('Não foi possível definir o modelo principal.', 'Erro', true);
+      setSnapshot(data.router);
+      const activeKey = data.router.config?.preferredModelKey || null;
+      setTestTargetModel(activeKey || 'AUTO');
+      const chosen = activeKey
+        ? data.router.models.find((m: AiModelEntry) => m.id === activeKey)
+        : null;
+      onShowToast?.(
+        chosen
+          ? `Modelo principal fixado em "${chosen.modelId}" (#1 na fila). Se ficar offline, o failover automático entra em ação.`
+          : 'Modo automático restaurado (campeão do ranking por velocidade e custo zero).',
+        'Modelo Principal Atualizado'
+      );
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Não foi possível definir o modelo principal.', 'Erro ao Fixar Principal', true);
     } finally {
       setUpdatingConfig(false);
     }
@@ -391,17 +403,19 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabledModelKeys }),
       });
-      const data = await resp.json();
-      if (data?.success && data?.router) {
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.success && data?.router) {
         setSnapshot(data.router);
         onShowToast?.(
           enableAll
             ? `Todos os ${ollamaModels.length} modelos do Ollama local foram ativados no roteador.`
             : 'Modelos do Ollama local pausados na fila automática.'
         );
+      } else {
+        throw new Error(data?.error || `Erro HTTP ${resp.status} ao atualizar modelos Ollama.`);
       }
-    } catch {
-      onShowToast?.('Falha ao atualizar seleção dos modelos Ollama.', 'Erro', true);
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Falha ao atualizar seleção dos modelos Ollama.', 'Erro', true);
     }
   };
 
@@ -421,8 +435,8 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelKeys: enabledOllamaKeys }),
       });
-      const data = await resp.json();
-      if (data?.success && data?.router) {
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.success && data?.router) {
         setSnapshot(data.router);
         if (data.vram) {
           setVramAvailable(Boolean(data.vram.available));
@@ -436,7 +450,7 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
           'Benchmark Ollama Concluído'
         );
       } else {
-        throw new Error(data?.error || 'Falha no teste sequencial do Ollama.');
+        throw new Error(data?.error || `Falha HTTP ${resp.status} no teste sequencial do Ollama.`);
       }
     } catch (err: any) {
       onShowToast?.(err?.message || 'Erro ao testar modelos Ollama.', 'Erro', true);
@@ -453,15 +467,15 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelName }),
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
       if (data?.vram) {
         setVramAvailable(Boolean(data.vram.available));
         setVramModels(Array.isArray(data.vram.models) ? data.vram.models : []);
       }
-      if (data?.success) {
+      if (resp.ok && data?.success) {
         onShowToast?.(`Modelo "${modelName}" descarregado da VRAM local com sucesso.`);
       } else {
-        throw new Error(data?.error || 'Não foi possível descarregar da VRAM.');
+        throw new Error(data?.error || `Não foi possível descarregar da VRAM (HTTP ${resp.status}).`);
       }
     } catch (err: any) {
       onShowToast?.(err?.message || 'Erro ao descarregar modelo da VRAM.', 'Erro VRAM', true);
@@ -480,12 +494,14 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelKey, ...patch }),
       });
-      const data = await resp.json();
-      if (data?.success && data?.router) {
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.success && data?.router) {
         setSnapshot(data.router);
+      } else {
+        throw new Error(data?.error || `Falha HTTP ${resp.status} ao atualizar modelo.`);
       }
-    } catch {
-      onShowToast?.('Falha ao atualizar modelo.', 'Erro', true);
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Falha ao atualizar modelo.', 'Erro', true);
     }
   };
 
@@ -497,8 +513,20 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelKey }),
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
       if (data?.router) setSnapshot(data.router);
+      if (data?.vram) {
+        setVramAvailable(Boolean(data.vram.available));
+        setVramModels(Array.isArray(data.vram.models) ? data.vram.models : []);
+      }
+      if (!resp.ok) {
+        onShowToast?.(
+          data?.error || data?.model?.lastError || `Erro HTTP ${resp.status} ao testar o modelo.`,
+          'Falha no Teste',
+          true
+        );
+        return;
+      }
       if (data?.model?.status === 'online') {
         onShowToast?.(
           `${data.model.displayName} respondeu em ${data.model.latencyMs} ms (${data.model.tokensPerSec ?? '—'} tok/s).`,
@@ -506,13 +534,13 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         );
       } else {
         onShowToast?.(
-          data?.model?.lastError || 'Modelo indisponível no momento.',
+          data?.model?.lastError || data?.error || 'O modelo não respondeu ao teste de saúde.',
           'Falha no Teste',
           true
         );
       }
-    } catch {
-      onShowToast?.('Erro de rede ao testar o modelo.', 'Erro', true);
+    } catch (err: any) {
+      onShowToast?.(err?.message || 'Erro de rede ao testar o modelo.', 'Erro', true);
     } finally {
       setTestingModelKey(null);
     }
@@ -533,8 +561,8 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
           bestUse: newBestUse.trim() || undefined,
         }),
       });
-      const data = await resp.json();
-      if (data?.success && data?.router) {
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.success && data?.router) {
         setSnapshot(data.router);
         setNewModelId('');
         setNewDisplayName('');
@@ -564,10 +592,14 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
           modelKey: testTargetModel === 'AUTO' ? undefined : testTargetModel,
         }),
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
       if (data?.router) setSnapshot(data.router);
+      if (data?.vram) {
+        setVramAvailable(Boolean(data.vram.available));
+        setVramModels(Array.isArray(data.vram.models) ? data.vram.models : []);
+      }
       setPromptTestResult({
-        success: Boolean(data?.success),
+        success: Boolean(resp.ok && data?.success),
         texto: data?.texto,
         displayName: data?.displayName,
         modelId: data?.modelId,
@@ -577,7 +609,7 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         tokensPerSec: data?.tokensPerSec,
         failoverUsed: data?.failoverUsed,
         attempts: data?.attempts,
-        error: data?.error,
+        error: data?.error || (!resp.ok ? `Erro HTTP ${resp.status} ao executar teste.` : undefined),
       });
     } catch (err: any) {
       setPromptTestResult({
@@ -1044,6 +1076,16 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
               )}
             </div>
 
+            {ollamaProvider?.discoveryError && ollamaModels.length > 0 && (
+              <div className="flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 rounded-xl p-3">
+                <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <div>
+                  <span className="font-bold">Aviso de conexão com o Ollama local: </span>
+                  <span>{ollamaProvider.discoveryError}</span>
+                </div>
+              </div>
+            )}
+
             {!ollamaProvider?.configured ? (
               <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-4">
                 Servidor Ollama local ainda não conectado nos Secrets do servidor (<code className="font-mono">OLLAMA_BASE_URL</code> e opcional <code className="font-mono">OLLAMA_API_KEY</code>). Assim que configurar, clique em <strong>Listar Modelos do Ollama</strong> para exibir e escolher seus modelos aqui.
@@ -1129,9 +1171,12 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
 
                         <div className="text-[11px] flex items-center gap-2">
                           {m.status === 'online' ? (
-                            <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                            <span className="text-emerald-600 dark:text-emerald-400 font-bold tabular-nums">
                               Online · {m.latencyMs} ms
                               {m.tokensPerSec ? ` · ${m.tokensPerSec.toFixed(1)} tok/s` : ''}
+                              {m.loadDurationMs && m.loadDurationMs >= 1000
+                                ? ` · VRAM ${(m.loadDurationMs / 1000).toFixed(1)}s`
+                                : ''}
                             </span>
                           ) : m.status === 'testing' || isTestingThis ? (
                             <span className="text-blue-600 dark:text-blue-400 font-semibold">
@@ -1355,11 +1400,18 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
                             {m.bestUse}
                           </div>
                         </td>
-                        <td className="py-3 px-3 font-mono whitespace-nowrap">
+                        <td className="py-3 px-3 font-mono whitespace-nowrap tabular-nums">
                           {m.latencyMs !== null ? (
-                            <span className="font-bold text-slate-800 dark:text-slate-100">
-                              {m.latencyMs} ms
-                            </span>
+                            <div>
+                              <span className="font-bold text-slate-800 dark:text-slate-100">
+                                {m.latencyMs} ms
+                              </span>
+                              {m.loadDurationMs && m.loadDurationMs >= 1000 && (
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  VRAM: {(m.loadDurationMs / 1000).toFixed(1)}s
+                                </div>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-slate-400">—</span>
                           )}

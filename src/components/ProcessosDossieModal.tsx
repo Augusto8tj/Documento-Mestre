@@ -36,8 +36,15 @@ import {
   Briefcase,
   ChevronDown,
   ChevronUp,
+  ScanEye,
 } from 'lucide-react';
 import { MembroComissao, RegistroNumeracao, UsuarioSistema } from '../mockData';
+import {
+  ArchiveAutosPdfParams,
+  ArchiveAutosPdfResult,
+  MinutaTriagemRedatorPayload,
+  TriagemAutosPanel,
+} from './TriagemAutosPanel';
 import {
   DEFAULT_DOSSIE_VARIAVEIS,
   DossieBackupPayload,
@@ -95,6 +102,9 @@ interface ProcessosDossieModalProps {
   onAbrirDocumentoNoRedator: (doc: RegistroNumeracao) => void;
   onVisualizarDocumento: (doc: RegistroNumeracao) => void;
   onAbrirImportadorExterno: (dossie: DossieProcesso) => void;
+  onAbrirMinutaDaTriagem?: (payload: MinutaTriagemRedatorPayload) => void;
+  onArchivePdfToDrive?: (params: ArchiveAutosPdfParams) => Promise<ArchiveAutosPdfResult>;
+  driveConfigurado?: boolean;
   onShowToast: (msg: string) => void;
 }
 
@@ -133,9 +143,12 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
   onAbrirDocumentoNoRedator,
   onVisualizarDocumento,
   onAbrirImportadorExterno,
+  onAbrirMinutaDaTriagem,
+  onArchivePdfToDrive,
+  driveConfigurado = false,
   onShowToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'TRILHA' | 'DOCUMENTOS' | 'COMISSAO'>('TRILHA');
+  const [activeTab, setActiveTab] = useState<'TRILHA' | 'TRIAGEM' | 'DOCUMENTOS' | 'COMISSAO'>('TRILHA');
   const [searchList, setSearchList] = useState('');
   const [filtroTipo, setFiltroTipo] = useState<'TODOS' | TipoProcessoDossie>('TODOS');
   const [isCreatingNew, setIsCreatingNew] = useState(false);
@@ -1134,6 +1147,17 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                     {/* Barra de Ações Multiplataforma + Ajuda IA */}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
+                        id="btn-dossie-triagem-pdf"
+                        data-tip="dossie_triagem"
+                        type="button"
+                        onClick={() => setActiveTab('TRIAGEM')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-500 text-white text-xs font-extrabold shadow-sm cursor-pointer whitespace-nowrap"
+                        title="Subir PDFs e folhas dos autos para triagem automática com OCR local, prazos e pendências"
+                      >
+                        <ScanEye className="w-3.5 h-3.5" />
+                        Triagem PDF/OCR
+                      </button>
+                      <button
                         type="button"
                         onClick={() => handlePedirOrientacaoIA()}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-xs font-extrabold shadow-sm"
@@ -1255,7 +1279,7 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setActiveTab('TRILHA')}
-                      className={`px-3 py-2 text-xs font-extrabold border-b-2 transition-colors ${
+                      className={`px-3 py-2 text-xs font-extrabold border-b-2 transition-colors whitespace-nowrap ${
                         activeTab === 'TRILHA'
                           ? 'border-indigo-600 text-indigo-700 dark:text-indigo-300'
                           : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
@@ -1265,8 +1289,24 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={() => setActiveTab('TRIAGEM')}
+                      className={`px-3 py-2 text-xs font-extrabold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                        activeTab === 'TRIAGEM'
+                          ? 'border-indigo-600 text-indigo-700 dark:text-indigo-300'
+                          : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <span>Triagem de Autos (PDF/OCR)</span>
+                      {selectedDossie.triagemAutos && (
+                        <span className="text-[10px] font-mono tabular-nums text-indigo-700 dark:text-indigo-300">
+                          · {selectedDossie.triagemAutos.pecasIdentificadas.length}p / {selectedDossie.triagemAutos.pendencias.length} pend.
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setActiveTab('DOCUMENTOS')}
-                      className={`px-3 py-2 text-xs font-extrabold border-b-2 transition-colors ${
+                      className={`px-3 py-2 text-xs font-extrabold border-b-2 transition-colors whitespace-nowrap ${
                         activeTab === 'DOCUMENTOS'
                           ? 'border-indigo-600 text-indigo-700 dark:text-indigo-300'
                           : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
@@ -2440,6 +2480,22 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                         )}
                       </div>
                     </div>
+                  )}
+
+                  {/* ABA EXTRA: TRIAGEM INTELIGENTE DE AUTOS (PDF + OCR 100% LOCAL + PRAZOS/PENDÊNCIAS) */}
+                  {activeTab === 'TRIAGEM' && (
+                    <TriagemAutosPanel
+                      dossie={selectedDossie}
+                      allowSwitchModo={true}
+                      onSaveDossie={onSaveDossie}
+                      onGerarEtapaNoRedator={(d, etapa) =>
+                        handleDispararGeracaoPeca(d, etapa, usarIAPreenchimento)
+                      }
+                      onAbrirMinutaNoRedator={onAbrirMinutaDaTriagem}
+                      onArchivePdfToDrive={onArchivePdfToDrive}
+                      driveConfigurado={driveConfigurado}
+                      onShowToast={(msg) => onShowToast(msg)}
+                    />
                   )}
                 </div>
               </>

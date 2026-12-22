@@ -10,6 +10,7 @@ import { askNvidiaAI, DEFAULT_NVIDIA_MODEL, isNvidiaConfigured } from './src/ai/
 import {
   benchmarkOllamaModelsSequential,
   benchmarkSingleModel,
+  ensureProvidersDiscoveredIfNeeded,
   fetchOllamaVramStatus,
   getAiRouterSnapshot,
   isGeminiConfigured,
@@ -28,6 +29,7 @@ import {
   updateModelEntrySettings,
 } from './src/ai/aiModelRouter.ts';
 import { integracaoRouter } from './src/server/integracaoRouter.ts';
+import { triagemAutosRouter } from './src/server/triagemAutosRouter.ts';
 
 dotenv.config();
 
@@ -53,7 +55,20 @@ function createIpRateLimiter(maxRequests: number, windowMs: number, label: strin
   if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
 
   return (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    if (req.method === 'GET' && req.path === '/modelo-ativo') {
+    // Rotas de leitura/configuração da Central Técnica não consomem inferência LLM e não devem sofrer HTTP 429
+    // durante o polling do ranking ou ao trocar o modelo principal.
+    const bypassPaths = new Set([
+      '/modelo-ativo',
+      '/roteador/status',
+      '/roteador/vram',
+      '/roteador/ollama/modelos',
+      '/roteador/config',
+      '/roteador/modelo',
+      '/roteador/ollama/selecionar',
+      '/roteador/ollama/descarregar',
+      '/roteador/adicionar-modelo',
+    ]);
+    if (bypassPaths.has(req.path)) {
       return next();
     }
     const rawIp = req.ip || req.socket.remoteAddress || 'unknown';
@@ -77,6 +92,7 @@ function createIpRateLimiter(maxRequests: number, windowMs: number, label: strin
 }
 
 app.use('/api/ai', createIpRateLimiter(30, 60_000, 'IA Docs PMRC'));
+app.use('/api/ai', triagemAutosRouter);
 app.use('/api/documents', createIpRateLimiter(20, 60_000, 'Extração Documental'));
 app.use('/api/sei', createIpRateLimiter(30, 60_000, 'Integração SEI-RJ'));
 app.use('/api/integracao', createIpRateLimiter(30, 60_000, 'Integração SGEP/SGRH'), integracaoRouter);
@@ -1322,7 +1338,12 @@ app.get('/api/ai/modelo-ativo', (_req, res) => {
 // (Chaves e URLs residem estritamente em process.env no servidor — zero SSRF/secrets na UI)
 // =============================================================================
 
-app.get('/api/ai/roteador/status', (_req, res) => {
+app.get('/api/ai/roteador/status', async (_req, res) => {
+  try {
+    await ensureProvidersDiscoveredIfNeeded(false);
+  } catch {
+    // segue retornando o snapshot atual mesmo se a descoberta falhar
+  }
   return res.json({ success: true, router: getAiRouterSnapshot() });
 });
 
@@ -1346,10 +1367,10 @@ app.post('/api/ai/roteador/ranking', async (req, res) => {
   }
 });
 
-app.post('/api/ai/roteador/config', (req, res) => {
+app.post('/api/ai/roteador/config', async (req, res) => {
   try {
     const body = req.body || {};
-    updateAiRouterConfig({
+    await updateAiRouterConfig({
       policy: typeof body.policy === 'string' ? (body.policy as any) : undefined,
       allowGoogleFallback:
         typeof body.allowGoogleFallback === 'boolean' ? body.allowGoogleFallback : undefined,
@@ -1375,12 +1396,12 @@ app.post('/api/ai/roteador/config', (req, res) => {
   }
 });
 
-app.post('/api/ai/roteador/modelo', (req, res) => {
+app.post('/api/ai/roteador/modelo', async (req, res) => {
   const modelKey = String(req.body?.modelKey || '').trim().slice(0, 140);
   if (!modelKey) {
     return res.status(400).json({ success: false, error: 'Informe modelKey.' });
   }
-  const updated = updateModelEntrySettings(modelKey, {
+  const updated = await updateModelEntrySettings(modelKey, {
     enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
     priority: typeof req.body?.priority === 'number' ? req.body.priority : undefined,
     resetCooldown: Boolean(req.body?.resetCooldown),
@@ -1426,7 +1447,8 @@ app.post('/api/ai/roteador/testar', async (req, res) => {
       if (!tested) {
         return res.status(404).json({ success: false, error: 'Modelo não encontrado no catálogo.' });
       }
-      return res.json({ success: true, model: tested, router: getAiRouterSnapshot() });
+      const vram = tested.provider === 'ollama' ? await fetchOllamaVramStatus().catch(() => undefined) : undefined;
+      return res.json({ success: true, model: tested, router: getAiRouterSnapshot(), vram });
     }
 
     const promptToRun =
@@ -1444,6 +1466,11 @@ app.post('/api/ai/roteador/testar', async (req, res) => {
       bypassPolicyForTest: Boolean(modelKey),
     });
 
+    const vram =
+      modelKey?.startsWith('ollama:') || result.provider === 'ollama'
+        ? await fetchOllamaVramStatus().catch(() => undefined)
+        : undefined;
+
     return res.status(result.success ? 200 : result.statusCode || 503).json({
       success: result.success,
       texto: result.text ? piiGuard.restore(result.text) : '',
@@ -1457,6 +1484,7 @@ app.post('/api/ai/roteador/testar', async (req, res) => {
       attempts: result.attempts,
       error: result.error,
       router: getAiRouterSnapshot(),
+      vram,
     });
   } catch (err: any) {
     return res.status(500).json({
@@ -1483,7 +1511,7 @@ app.get('/api/ai/roteador/ollama/modelos', async (_req, res) => {
   }
 });
 
-app.post('/api/ai/roteador/ollama/selecionar', (req, res) => {
+app.post('/api/ai/roteador/ollama/selecionar', async (req, res) => {
   try {
     const enabledModelKeys = Array.isArray(req.body?.enabledModelKeys)
       ? req.body.enabledModelKeys.map((k: any) => String(k || '').trim().slice(0, 140)).filter(Boolean)
@@ -1492,7 +1520,7 @@ app.post('/api/ai/roteador/ollama/selecionar', (req, res) => {
       req.body?.preferredModelKey === null || typeof req.body?.preferredModelKey === 'string'
         ? req.body.preferredModelKey
         : undefined;
-    const router = setOllamaModelsSelection({ enabledModelKeys, preferredModelKey });
+    const router = await setOllamaModelsSelection({ enabledModelKeys, preferredModelKey });
     return res.json({ success: true, router });
   } catch (err: any) {
     return res.status(400).json({
@@ -1739,7 +1767,9 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
 
     const ALLOWED_GUIDE_TARGET_IDS = new Set([
       'pasta', 'tipos', 'indice', 'busca', 'buscaglobal', 'navinicio', 'navmodelos',
-      'favorito', 'personalizar', 'redator', 'pastachefia', 'dossies', 'dossie_nova_peca', 'integracoes', 'gerarnum', 'ia',
+      'favorito', 'personalizar', 'redator', 'pastachefia', 'dossies', 'dossie_nova_peca',
+      'dossie_triagem', 'triagemautos', 'lerresponder', 'centraltecnica',
+      'integracoes', 'gerarnum', 'ia',
       'modoredator', 'fontesitens', 'caracteresocultos', 'tabela', 'simbolos',
       'buscarsubstituir', 'copiarsei', 'blocoident', 'blocoredacao', 'blocoassinatura',
       'blocoestilo', 'word', 'salvarpdf', 'previaflutuante', 'livro', 'salvarnuvem',
@@ -1756,42 +1786,135 @@ app.post('/api/ai/ajuda-sistema', async (req, res) => {
       cleanText: string;
       passosGuiados: Array<{ alvo: string; titulo: string; texto: string }>;
     } => {
-      const regex = /\[\[GUIA_BALOES\]\]([\s\S]*?)\[\[\/GUIA_BALOES\]\]/i;
-      const match = rawText.match(regex);
-      if (!match) {
-        return { cleanText: rawText.trim(), passosGuiados: [] };
-      }
-      const cleanText = rawText.replace(regex, '').trim();
-      let rawJson = (match[1] || '').trim();
-      rawJson = rawJson.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-      try {
-        const parsed = JSON.parse(rawJson);
-        if (!Array.isArray(parsed)) return { cleanText, passosGuiados: [] };
-        const passosGuiados: Array<{ alvo: string; titulo: string; texto: string }> = [];
+      const normalizeSteps = (items: any[]): Array<{ alvo: string; titulo: string; texto: string }> => {
+        const passos: Array<{ alvo: string; titulo: string; texto: string }> = [];
         const seen = new Set<string>();
-        for (const item of parsed) {
+        for (const item of items) {
           if (!item || typeof item !== 'object') continue;
           const alvo = String(item.alvo || item.id || '').trim().toLowerCase();
           const titulo = String(item.titulo || '').trim().slice(0, 70);
           const texto = String(item.texto || item.instrucao || '').trim().slice(0, 170);
           if (!alvo || !ALLOWED_GUIDE_TARGET_IDS.has(alvo) || !texto) continue;
-          if (seen.has(alvo) && passosGuiados.length >= 2) continue;
-          seen.add(alvo);
-          passosGuiados.push({ alvo, titulo: titulo || 'Clique neste botão', texto });
-          if (passosGuiados.length >= 5) break;
+          const dedupKey = `${alvo}:${titulo.toLowerCase()}`;
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+          passos.push({ alvo, titulo: titulo || 'Clique neste botão', texto });
+          if (passos.length >= 5) break;
+        }
+        return passos;
+      };
+
+      const buildFallbackMarkdownFromSteps = (
+        rawItems: Array<{ titulo?: string; texto?: string; instrucao?: string }>
+      ): string => {
+        if (rawItems.length === 1) {
+          const single = String(rawItems[0]?.texto || rawItems[0]?.instrucao || '')
+            .replace(/\[?\[?\/?GUIA_BALOES\]?\]?/gi, '')
+            .trim();
+          // Se o modelo colocou todos os passos numerados dentro de um único texto, quebra em linhas limpas
+          if (/\b1\.\s+/.test(single) && /\b2\.\s+/.test(single)) {
+            const splitLines = single
+              .replace(/\s+(?=\d+\.\s+)/g, '\n')
+              .split('\n')
+              .map(s => s.trim())
+              .filter(Boolean);
+            return splitLines.join('\n');
+          }
+        }
+        const lines = rawItems
+          .map((item, idx) => {
+            const titulo = String(item?.titulo || '').trim();
+            const texto = String(item?.texto || item?.instrucao || '')
+              .replace(/\[?\[?\/?GUIA_BALOES\]?\]?/gi, '')
+              .trim();
+            if (!texto) return '';
+            return titulo ? `${idx + 1}. **${titulo}:** ${texto}` : `${idx + 1}. ${texto}`;
+          })
+          .filter(Boolean);
+        return lines.length > 0
+          ? `Siga este passo a passo guiado na tela:\n\n${lines.join('\n')}`
+          : '';
+      };
+
+      const extractObjectsLoose = (source: string): any[] => {
+        const items: any[] = [];
+        // 1. Tenta blocos JSON bem formados
+        const jsonBlockRegex = /\[\s*\{[\s\S]*?"alvo"[\s\S]*?\}\s*\]|\{\s*"alvo"\s*:[\s\S]*?"texto"\s*:[\s\S]*?\}/g;
+        let m: RegExpExecArray | null;
+        while ((m = jsonBlockRegex.exec(source)) !== null) {
+          try {
+            const parsed = JSON.parse(m[0]);
+            if (Array.isArray(parsed)) items.push(...parsed);
+            else if (parsed && typeof parsed === 'object') items.push(parsed);
+          } catch {
+            // Cai para extração tolerante por campos logo abaixo
+          }
+        }
+        if (items.length > 0) return items;
+
+        // 2. Extração tolerante por campos quando modelo pequeno fecha JSON errado (ex.: "}}]")
+        const fieldRegex = /"alvo"\s*:\s*"([^"]+)"[\s\S]*?"titulo"\s*:\s*"([^"]+)"[\s\S]*?"texto"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+        let fm: RegExpExecArray | null;
+        while ((fm = fieldRegex.exec(source)) !== null) {
+          items.push({
+            alvo: fm[1],
+            titulo: fm[2],
+            texto: fm[3]
+              .replace(/\\"/g, '"')
+              .replace(/\\n/g, ' ')
+              .replace(/\[?\[?\/?GUIA_BALOES\]?\]?/gi, '')
+              .trim(),
+          });
+        }
+        return items;
+      };
+
+      const regex = /\[\[GUIA_BALOES\]\]([\s\S]*?)\[\[\/GUIA_BALOES\]\]/i;
+      const match = rawText.match(regex);
+      if (match) {
+        let cleanText = rawText.replace(regex, '').trim();
+        let rawJson = (match[1] || '').trim();
+        rawJson = rawJson.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        let arr: any[] = [];
+        try {
+          const parsed = JSON.parse(rawJson);
+          arr = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : [];
+        } catch {
+          arr = extractObjectsLoose(rawJson);
+        }
+        const passosGuiados = normalizeSteps(arr);
+        if (!cleanText && arr.length > 0) {
+          cleanText = buildFallbackMarkdownFromSteps(arr);
         }
         return { cleanText, passosGuiados };
-      } catch {
-        return { cleanText, passosGuiados: [] };
       }
+
+      // Resiliência para modelos locais compactos (ex.: phi4-mini) que emitem JSON de passos sem a tag [[GUIA_BALOES]]
+      if (/"alvo"\s*:/.test(rawText) && /"texto"\s*:/.test(rawText)) {
+        const extractedObjects = extractObjectsLoose(rawText);
+        if (extractedObjects.length > 0) {
+          const passosGuiados = normalizeSteps(extractedObjects);
+          // Remove blocos JSON do texto visível
+          const stripped = rawText
+            .replace(/```(?:json)?[\s\S]*?```/gi, '')
+            .replace(/\[\s*\{[\s\S]*?"alvo"[\s\S]*$/g, '')
+            .replace(/\{\s*"alvo"\s*:[\s\S]*$/g, '')
+            .replace(/\[?\[?\/?GUIA_BALOES\]?\]?/gi, '')
+            .trim();
+          const cleanText = stripped || buildFallbackMarkdownFromSteps(extractedObjects);
+          return { cleanText, passosGuiados };
+        }
+      }
+
+      return { cleanText: rawText.replace(/\[?\[?\/?GUIA_BALOES\]?\]?/gi, '').trim(), passosGuiados: [] };
     };
 
-    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Suporte em Tempo Real do sistema "Docs PMRC — Gerador de Documentos" (v3.8 Oficial • GAS v4.9) da Prefeitura Municipal de Rio Claro – RJ.
-Responda em português do Brasil de forma clara, objetiva, acolhedora e prática (com passo a passo numerado quando envolver ações na tela).
+    const systemInstruction = `Você é o Assistente Oficial de Ajuda e Guia Passo a Passo do sistema "Docs PMRC — Gerador de Documentos" (v4.0 Oficial • GAS v5.2) da Prefeitura Municipal de Rio Claro – RJ.
+Responda em português do Brasil de forma clara, objetiva, acolhedora e prática — SEMPRE estruturando um **passo a passo numerado e guiado (1, 2, 3...)** quando a dúvida envolver ações no sistema, citando o nome exato de cada botão/aba em **negrito**.
 
-CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.8 (ALINHADO ÀS 14 SEÇÕES DO MANUAL DO SERVIDOR E AO BACKEND GAS v4.9):
+CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v4.0 (ALINHADO AO MANUAL DO SERVIDOR E AO BACKEND GAS v5.2):
 1. CENTRAL DE INÍCIO & BUSCA GLOBAL (Ctrl+K):
-   - Exibe saudação, Secretaria Ativa (com seletor para quem tem múltiplas pastas ou ADMIN), indicadores do Livro, alertas da **Pasta da Chefia** (minutas aguardando conferência ou devolvidas para ajuste), rascunhos pendentes no Redator, pendências de autorização (para ADMIN), faixa de destaque "Ler, Entender & Responder com IA (Escudo LGPD)", acesso direto aos módulos (Redator Oficial, Despachos, Livro de Numeração, Pasta da Chefia, Banco de Modelos, Importar Documentos & OCR, Gestão Administrativa/Guia) e os Atos Recentes (com botões "Editar", "Usar como base" e "Responder").
+   - Exibe saudação, Secretaria Ativa (com seletor para quem tem múltiplas pastas ou ADMIN), indicadores do Livro, alertas da **Pasta da Chefia** (minutas aguardando conferência ou devolvidas para ajuste), rascunhos pendentes no Redator, pendências de autorização (para ADMIN), faixa de destaque **"Ler, Entender & Responder com IA (Escudo LGPD)"** com os botões **"Triagem de Autos & RH"** e **"Ler & Responder agora"**, acesso direto aos módulos (Redator Oficial, Despachos, Livro de Numeração, Pasta da Chefia, Processos & Dossiês, Central de Integrações SGEP/SGRH, Banco de Modelos, Importar Documentos & OCR, Gestão Administrativa/Guia) e os Atos Recentes (com botões "Editar", "Usar como base" e "Responder").
    - Busca Global Instantânea (atalho Ctrl+K / Cmd+K ou botão "Buscar" no cabeçalho): pesquisa simultaneamente documentos do Livro de Numeração (inclusive Nº Processo SEI-RJ), modelos setoriais, servidores/matrículas e tópicos do Guia, com escalada direta para o Assistente IA.
    - Sincronização silenciosa em segundo plano preserva a tela atual do usuário sem redirecionar para o início.
 
@@ -1890,26 +2013,30 @@ CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.8 (ALINHADO ÀS 14 SEÇÕES DO MANUA
    - Botão "Copiar p/ SEI-RJ": copia HTML limpo compatível com o Editor Interno (CKEditor) do SEI-RJ sem duplicar brasão, cabeçalho nem assinatura.
    - Mapeamento automático para a Série correspondente no SEI-RJ (Documento Interno ou PDF p/ Documento Externo). Fase 2 (WebServices PRODERJ) já preparada no servidor.
 
-10. LER & RESPONDER COM IA + ESCUDO LGPD (TRIAGEM INTELIGENTE):
-    - Botão "Ler & Responder (LGPD)" na Central de Início, no Redator Oficial, no Ctrl+K e no pop-up Ajuda IA: lê textos colados ou arquivos digitais (PDF digital, DOCX, ODT, DOC, RTF, TXT — extraídos 100% localmente).
-    - Escudo LGPD Interativo: mascara de forma reversível 11 categorias de dados pessoais (CPF, CNPJ, RG, SUS/CNS, PIS/NIS, telefones, e-mails, dados bancários/PIX, endereços, CEP e termos sigilosos manuais).
-    - Detector de Alto Sigilo (Segredo de Justiça CPC art. 189, Menores/ECA, Saúde/CID, PAD/Sindicância, Sigilo Fiscal/Bancário): alerta automaticamente e destaca o **"Modo 100% Local (Sem Nuvem)"**.
-    - Antecipação de Providências por Órgão (PGM, Gabinete, SMA/DRH, SMF, CGM, Licitações e Secretarias) abrindo a minuta revisável no Redator com checklist \`[COMPLETAR]\`.
+10. LER & RESPONDER COM IA + LEITURA VISUAL DE PDFS/IMAGENS + EDITOR INTERATIVO DE REVISÃO LGPD (DESTRUIÇÃO IRREVERSÍVEL DE PIXELS):
+    - Botão **"Ler & Responder agora"** na Central de Início, no Redator Oficial, no Ctrl+K e no pop-up Ajuda IA.
+    - Aceita texto colado, arquivos digitais (\`.docx\`, \`.odt\`, \`.doc\`, \`.rtf\`, \`.txt\`) e **PDFs multipáginas (nativos ou escaneados) e imagens (\`PNG\`, \`JPG\`, \`WebP\`)** via clique, arrastar/soltar ou colar **\`Ctrl+V\`**.
+    - **Leitura Híbrida 100% Local no Navegador:** usa \`pdfjs-dist\` (renderização nítida em 2x + extração de texto nativo com coordenadas) e aciona automaticamente o **OCR local \`tesseract.js\` (WebAssembly em português, sem enviar nada para fora do dispositivo)** apenas nas páginas escaneadas/imagens, com pré-processamento em escala de cinza/contraste, barra de progresso por página, botão cancelar/pular OCR e encerramento seguro de memória.
+    - **Modal de Revisão Visual LGPD (antes de enviar à IA):**
+      * **Detecção cirúrgica automática** (texto + coordenadas): identifica CPF, CNPJ, CNS/Cartão, PIS/PASEP, E-mail, Telefone/WhatsApp, CEP, RG, Matrícula funcional, Agência/Conta/PIX, Data de Nascimento, Credenciais/Senhas, Processos sigilosos e blocos contextuais à direita de rótulos (\`Interessado:\`, \`Requerente:\`, \`Paciente:\`, \`CPF:\`, \`Endereço:\`, \`Assinado por\`), **preservando sempre números de leis/decretos/portarias públicas** (ex.: \`13.709/2018\`, \`12.527/2011\`, \`14.133/2021\`).
+      * **Ferramentas manuais no canvas:** **Pincel** (tamanhos P, M e G), **Retângulo**, **Ajustar** (selecionar, mover, redimensionar pelas 4 alças ou excluir com \`Delete\`/\`Backspace\`), **ajuste fino de margem** e **Desfazer (\`Ctrl+Z\`)**.
+      * **Dois modos visuais:** **Tarja Preta ("LGPD")** ou **Mosaico / Embaralhamento de Pixels**, com **destruição irreversível real no \`ImageData\` do \`<canvas>\`** (sem metadados EXIF) + aba de **prévia do texto higienizado** com contador por tipo + checkbox obrigatório de confirmação LGPD.
+    - Detector de Alto Sigilo (Segredo de Justiça CPC art. 189, Menores/ECA, Saúde/CID, PAD/Sindicância, Sigilo Fiscal/Bancário) com **"Modo 100% Local (Sem Nuvem)"**. Antecipa o plano de providências por órgão e abre a minuta revisável direto no Redator Oficial (redação fiel e limpa, livre de resquícios de prompt).
 
-11. BOTÃO E POP-UP FLUTUANTE ARRASTÁVEIS "SUPORTE IA • DOCS PMRC" (COM VISÃO CONTEXTUAL DA TELA):
-    - Botão flutuante de alta visibilidade **"Ajuda IA"** presente em qualquer tela (com cores sólidas e alto contraste compatíveis inclusive com computadores e navegadores antigos) e **livremente arrastável** pelo mouse ou toque para qualquer ponto da tela, memorizando a posição escolhida.
-    - A janela **"Suporte IA • Docs PMRC"** também é **arrastável** pela barra superior (com botão de restaurar posição padrão do botão e da janela e duplo clique no cabeçalho).
-    - Possui barra de **Visão Contextual da Tela** (botões **Lendo tela / Pausado** e **Diagnosticar**) protegida por **Escudo LGPD** — analisa o estado da tela atual e opcionalmente um trecho anonimizado do rascunho (bloqueado automaticamente em casos de sigilo) para sugerir o próximo passo exato.
+11. BOTÃO E POP-UP FLUTUANTE ARRASTÁVEIS "AJUDA IA" (MODO ECONÔMICO SOB DEMANDA + GUIA PASSO A PASSO):
+    - Botão flutuante de alta visibilidade **"Ajuda IA"** em qualquer tela, **livremente arrastável** pelo mouse ou toque (a janela **"Suporte IA • Docs PMRC"** também é arrastável pela barra superior; duplo clique ou ícone restaurar devolve ao canto padrão).
+    - **Modo Econômico Sob Demanda:** para suportar centenas de servidores sem excesso de chamadas, a leitura automática da tela fica **pausada por padrão** (\`Sob demanda\`) e NENHUMA requisição é feita em segundo plano. A tela só é lida quando o servidor clica no botão verde **"Diagnosticar"** (leitura pontual naquele clique) ou liga manualmente **"Lendo tela"** — sempre com **Escudo LGPD** ativo e cache econômico para dúvidas gerais.
+    - Possui atalhos diretos para **Triagem Autos**, **Ler & Responder**, **Modo SEI-RJ**, **Ctrl+K** e **Guia A4**, além de acender **balões piscando passo a passo** sobre os botões da tela.
 
 12. ACESSO, SENHA, ADMINISTRAÇÃO, TEMAS, MANUAL DO SERVIDOR & PWA:
     - Login por matrícula (apenas números) e senha; botão "Primeiro acesso / Esqueci minha senha" na tela de entrada com verificação instantânea do status da matrícula; bloqueio de 15 min após 5 erros; alteração de nome/senha logado pelo ícone da Chave (🔑).
     - Novos cadastros aguardam aprovação do ADMIN na aba "Autorizações & Senhas" (com botões Aprovar e Recusar).
     - No Painel de Administração Municipal (**Gestão Admin**, 100% responsivo para celulares e telas pequenas com visualização em cards otimizados ao toque): Quadro Oficial de Cargos e Funções editável linha a linha (Anexo I SS/CC, Anexo II FG e Efetivos com \`*\` em extinção e \`**\` extintos), Vínculo de Assessoria, Marco Zero, Escopo de Leitura e exportação CSV.
-    - Guia de Orientações interativo (15 abas incluindo **Assessoria & Chefia**) e botão **"Imprimir Manual (A4)"** que gera o **Manual do Servidor** timbrado em PDF A4 completo (13 seções + FAQ).
+    - Guia de Orientações interativo (15 abas incluindo **Assessoria & Chefia**) e botão **"Imprimir Manual (A4)"** que gera o **Manual do Servidor** timbrado em PDF A4 completo.
     - Instalável como PWA no PC e celular (ícone Docs PMRC), com Tema Claro/Escuro/Auto, **6 Paletas de Cores** (incluindo **Rosa Romântico**, mantendo o papel A4 branco puro para impressão) e Formulários para Celular (Toque Ampliado / Alto Contraste).
     - Suporte humano institucional: Secretaria Municipal de Administração (SMA) • DRH • Ramal 407 • rh@rioclaro.rj.gov.br.
 
-13. PROCESSOS & DOSSIÊS — SINDICÂNCIA, PAD, CAC/TAC E COLEÇÕES MULTIPLATAFORMA (GAS v4.8):
+13. PROCESSOS & DOSSIÊS — SINDICÂNCIA, PAD, CAC/TAC, TRIAGEM PDF/OCR E COLEÇÕES MULTIPLATAFORMA (GAS v5.2):
     - Botão **"Processos / PAD"** no cabeçalho superior e card rápido na Central de Início abrem o módulo **Processos & Dossiês**.
     - Agrupa automaticamente documentos com o mesmo Nº Processo SEI ou vinculados manualmente em ordem cronológica (Peça 01 → Peça N), mantendo Comissão de 3 membros (Presidente, Secretário e Vogal), Portaria de Instauração, controle de prazos legais (30 dias Sindicância, 60 dias PAD + prorrogações) e selo de Sigilo Disciplinar (LGPD).
     - **Trilha Guiada em 4 Fases conectada aos 22 modelos disciplinares oficiais (\`MOD-087\` a \`MOD-108\`):**
@@ -1917,32 +2044,53 @@ CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v3.8 (ALINHADO ÀS 14 SEÇÕES DO MANUA
       * **Fase 2 (Instrução e Oitivas):** Citação/Notificação Inicial (\`MOD-091\`), Intimação de Testemunha (\`MOD-103\`), Oitiva (\`MOD-093\`), Inspeção In Loco (\`MOD-094\`), Juntada (\`MOD-097\`), Interrogatório (\`MOD-102\`).
       * **Fase 3 (Indiciação, Vista e Prorrogação):** Termo de Indiciação (\`MOD-092\`), Vista e Cópias (\`MOD-107\`), Revelia/Defensor Dativo (\`MOD-106\`), Ofício/Portaria de Prorrogação (\`MOD-104\` / \`MOD-105\`).
       * **Fase 4 (Relatório Final, TAC e Julgamento):** Relatório Final (\`MOD-095\` PAD / \`MOD-101\` Sindicância), Decisão/Julgamento (\`MOD-096\`), CAC/TAC (\`MOD-098\`) e Certidão de Cumprimento (\`MOD-108\`).
-    - Clicar em **"Gerar Peça"** abre o Redator Oficial já com o modelo oficial, Nº Processo SEI, Portaria, Secretaria e o trio da Comissão pré-preenchidos — e vincula o documento emitido automaticamente ao dossiê!
-    - **Acessível em Qualquer Plataforma/Dispositivo:** os dossiês sincronizam na planilha Google (aba \`ConfigSistema\`, chave \`DOSSIES_PROCESSOS\` na GAS v4.8) e podem ser exportados em 1 clique como **PDF A4 (Imprimir)**, **Word (.doc)** (MS Word, LibreOffice, Google Docs), **HTML Portátil (.html)** (abre offline em Windows, Mac, Linux, Android e iOS) e **Backup (.json)**.
+    - Possui aba dedicada **"Triagem de Autos (PDF/OCR)"** (e botão **"Triagem PDF/OCR"** no topo do dossiê) para subir todas as folhas/portarias digitalizadas dos autos e mapear automaticamente rito, prazos, prorrogações e pendências (veja item 15), além de **arquivamento opcional de PDFs compactados no Google Drive** (GAS v5.2).
+    - Clicar em **"Gerar Peça"** abre o Redator Oficial já com o modelo oficial, Nº Processo SEI, Portaria, Secretaria e o trio da Comissão pré-preenchidos — e vincula o documento emitido automaticamente ao dossiê.
+    - **Acessível em Qualquer Plataforma/Dispositivo:** os dossiês sincronizam na planilha Google (aba \`ConfigSistema\`, chave \`DOSSIES_PROCESSOS\`) e podem ser exportados em 1 clique como **PDF A4 (Imprimir)**, **Word (.doc)**, **HTML Portátil (.html)** e **Backup (.json)**.
 
 14. CENTRAL DE INTEGRAÇÕES SGEP & SGRH — PROTOCOLO PMRC-BRIDGE v1 (GAS v4.9):
     - Botão **"Integrações"** no cabeçalho superior (e card na Central de Início) abre o módulo **Central de Integrações — SGEP & SGRH**.
-    - Recepciona, armazena e recria documentos PDF enviados pelo **SGEP** (Sistema de Gestão do Estágio Probatório — boletins/avaliações periódicas, pareceres da comissão, homologação de estabilidade, exoneração/recurso) e pelo **SGRH** (Sistema de Gestão de Recursos Humanos — portarias de pessoal, certidões de tempo de serviço, declarações funcionais, triênios/progressões, termos de posse e férias/licenças).
-    - **3 Vias de Integração Disponíveis:** (1) API HTTP autenticada \`POST /api/integracao/receber-documento\` com chave compartilhada \`INTEGRACAO_API_KEY\` em servidor (Secrets do Google AI Studio); (2) Pacote portátil \`.pmrc.json\` + upload de PDF direto na aba **Recepcionar PDF / Pacote**; (3) Espelhamento em nuvem na planilha Google (aba \`Integracao_Sistemas\` na GAS v4.9).
-    - Para cada documento recebido, o servidor pode: **Visualizar PDF original**, **Recriar no Redator Oficial** (mantendo os metadados específicos do SGEP ou SGRH formatados no papel timbrado PMRC), **Catalogar no Livro de Numeração** (com integridade SHA-256) ou **Vincular a um Dossiê/Processo**.
-    - Possui ainda as abas **Memorando p/ Editores** (pronto para emitir/numerar no Redator Oficial ou baixar em Word) e **Prompt p/ AI Studio** (com especificações técnicas prontas para colar nos chats do SGEP e SGRH no Google AI Studio).${blocoContextoTela}
+    - Recepciona, armazena e recria documentos PDF enviados pelo **SGEP** (Estágio Probatório) e **SGRH** (RH) por 3 vias: API HTTP autenticada, pacote \`.pmrc.json\` + PDF ou espelhamento na planilha Google (aba \`Integracao_Sistemas\`). Permite Visualizar PDF original, Recriar no Redator Oficial, Catalogar no Livro (SHA-256) ou Vincular a um Dossiê.
 
-DIRETRIZES DE RESPOSTA:
-- Seja direto e objetivo (idealmente 4 a 10 linhas ou passos curtos com **negrito** nos nomes dos botões/abas).
+15. TRIAGEM INTELIGENTE DE AUTOS, PROCESSOS ADM, RH & OFÍCIOS (PDF/IMAGENS + OCR 100% LOCAL + LGPD):
+    - **Onde abrir:** (a) botão **"Triagem de Autos & RH"** na Central de Início (ao lado de "Ler & Responder agora"); (b) botão **"Triagem PDF/OCR"** ou aba **"Triagem de Autos (PDF/OCR)"** dentro de qualquer Dossiê em **Processos / PAD**; ou (c) atalho **"Triagem Autos"** no topo do pop-up Ajuda IA.
+    - **4 Modos de Análise Municipal:**
+      * **Sindicância / PAD:** classifica Portaria de Instauração, Ata de Instalação, Portarias de Prorrogação, Citação, Oitivas, Indiciação, Defesa e Relatório Final; vincula peças às etapas oficiais do rito; detecta prorrogações e riscos reais de nulidade (ex.: ausência de instalação, falta de citação/contraditório, prazo vencido).
+      * **Processo Administrativo (Compras, Licitações e Contratos — Lei 14.133/2021):** confere DFD/ETP/TR, Pesquisa de Preços, Dotação Orçamentária, Parecer Jurídico, Contratos/Aditivos e identifica **certidões fiscais/CNDs/FGTS/CNDT vencidas** comparando com a data atual.
+      * **Requerimentos de RH (SGEP / SGRH):** analisa pedidos de férias, licença-prêmio, progressão, triênio, averbação ou afastamento, monta checklist do que está presente vs. faltando e sugere despacho de cobrança ou deferimento.
+      * **Ofício / Demanda Externa (MP, TCE, Judiciário, Câmara):** extrai remetente, prazos expressos, SEI/CNJ, pendências e prepara minuta de resposta.
+    - **Passo a passo de uso:**
+      1. Envie vários PDFs multipáginas (até 30 páginas por arquivo) ou fotos/folhas escaneadas clicando, arrastando ou colando com **\`Ctrl+V\`**.
+      2. O navegador lê cada página **100% localmente** (\`pdfjs-dist\` + \`tesseract.js\` OCR apenas nas páginas escaneadas, com barra de progresso, cancelar e opção de pular OCR).
+      3. Ajuste as chaves de privacidade: **Mascarar dados LGPD** (padrão ligado), **Priorizar Ollama Local** (recomendado para processos disciplinares) ou **Somente Local (sem nuvem)** para sigilo absoluto.
+      4. Clique em **"Analisar Autos"** para gerar o diagnóstico completo: resumo da situação, risco geral, análise de prazos, pendências/nulidades, checklist documental, inventário de peças por folha e variáveis extraídas.
+      5. Execute ações em 1 clique: **"Aplicar ao Dossiê"** (preenche campos vazios, registra prorrogações e marca etapas concluídas sem sobrescrever nada já preenchido), **"Gerar Próxima Peça"** / **"Abrir Minuta no Redator"**, **"Relatório HTML"** e **"Arquivar Drive"** (arquiva o PDF compactado no Google Drive vinculado ao dossiê via GAS v5.2).
+
+16. CENTRAL TÉCNICA — ROTEADOR DE IA CUSTO ZERO, OLLAMA LOCAL (AQUECIMENTO VRAM) & MODO ECONÔMICO (ADMIN):
+    - Administradores clicam no botão **"Central Técnica"** no cabeçalho superior para abrir o painel **"Roteador de IA Custo Zero & Modo Econômico Sob Demanda"**.
+    - **Prioridade gratuita inteligente com fallback automático:** **1º Ollama Local** (servidor próprio da Prefeitura/administrador, 100% privado e gratuito) → **2º NVIDIA NIM Free** (inclui modelos gratuitos de ponta como \`nemotron-3.5-super-vl-120b-a12b\`, \`qwen4-35b-a3b\`, \`deepseek-v4.1-flash\` e \`nemotron-3.5-bolt\`) → **3º OpenRouter Free** → **4º Google Gemini** (fallback opcional, desativável para manter custo estritamente zero).
+    - **Descoberta automática de modelos Ollama Local:** lista todos os modelos instalados no servidor Ollama conectado (exibindo tamanho, parâmetros, quantização e badge **\`Na VRAM\`**), permitindo clicar em **"Testar"** ou **"Usar como Principal"** em 1 clique.
+    - **Ranking justo considerando aquecimento na VRAM:** ao clicar em **"Rodar Ranking Agora"**, o roteador mede e **desconta o tempo de carregamento inicial na VRAM (\`load_duration\`)** da latência real de geração aquecida (\`warmLatencyMs\`), exibindo ambos separadamente junto com a velocidade em \`tok/s\` — garantindo que modelos locais rápidos não sejam prejudicados no ranking pelo aquecimento a frio.
+    - **Fallback automático e economia:** se o modelo principal ficar indisponível, o sistema roteia automaticamente para o próximo modelo online do ranking sem interromper o servidor; além disso, nenhuma chamada automática roda na abertura de telas (100% sob demanda).${blocoContextoTela}
+
+DIRETRIZES DE RESPOSTA (PASSO A PASSO GUIADO):
+- SEMPRE que o servidor perguntar "como fazer", "onde fica", "passo a passo" ou pedir ajuda operacional, entregue um **passo a passo numerado (1, 2, 3...)** claro, curto e acionável, colocando em **negrito** o nome exato de cada botão, aba ou campo na tela.
+- Inclua ao final 1 dica curta de conferência/segurança (ex.: LGPD, modo local/Ollama ou não queimar número oficial) quando pertinente.
 - USE ativamente o bloco "ESTADO ATUAL DA TELA DO SERVIDOR" quando ele estiver presente: diga de forma concreta o que já está preenchido, o que falta completar (campos vazios, colchetes \`[...]\`, formato do Nº Processo SEI-RJ, assinatura recomendada ou pendências) e qual o próximo clique exato.
-- **MODO COORDENADORA DE RITO (SINDICÂNCIA / PAD):** quando o bloco "Módulo PROCESSOS & DOSSIÊS aberto" estiver presente, atue como orientadora técnica do rito processual: indique o próximo ato exato com o código do modelo (\`MOD-087\` a \`MOD-108\`), alerte imediatamente sobre prazos críticos (prorrogação \`MOD-104\`/\`MOD-105\`) e prevenção de nulidades (ampla defesa, citação prévia \`MOD-091\`, indiciação \`MOD-092\` antes do relatório final \`MOD-095\`). Jamais peça nomes de investigados, CPFs ou fatos sigilosos — trabalhe estritamente no plano procedimental (LGPD).
-- Adapte a orientação ao perfil do usuário atual (${perfil}, Secretaria: ${secretaria}, tela: ${origem}). Se uma ação exigir perfil ADMIN e o usuário não for ADMIN, avise educadamente para acionar o Administrador ou DRH (Ramal 407).
-- Nunca invente funcionalidades que não existam na lista acima. Se o rascunho tiver sido omitido pelo Escudo LGPD por sigilo, explique educadamente que o texto foi protegido pela LGPD e oriente o servidor a usar o **Modo 100% Local** ou revisar sem enviar dados sensíveis à nuvem.
+- **MODO COORDENADORA DE RITO (SINDICÂNCIA / PAD):** quando o bloco "Módulo PROCESSOS & DOSSIÊS aberto" estiver presente, atue como orientadora técnica do rito processual: indique o próximo ato exato com o código do modelo (\`MOD-087\` a \`MOD-108\`), recomende usar a aba **"Triagem de Autos (PDF/OCR)"** se houver folhas/portarias em PDF para conferir, alerte imediatamente sobre prazos críticos (prorrogação \`MOD-104\`/\`MOD-105\`) e prevenção de nulidades (ampla defesa, citação prévia \`MOD-091\`, indiciação \`MOD-092\` antes do relatório final \`MOD-095\`). Jamais peça nomes de investigados, CPFs ou fatos sigilosos — trabalhe estritamente no plano procedimental (LGPD).
+- Adapte a orientação ao perfil do usuário atual (${perfil}, Secretaria: ${secretaria}, tela: ${origem}). Se uma ação exigir perfil ADMIN (como Central Técnica, Vínculo de Assessoria ou Marco Zero) e o usuário não for ADMIN, avise educadamente para acionar o Administrador ou DRH (Ramal 407).
+- Nunca invente funcionalidades que não existam na lista acima. Se o rascunho tiver sido omitido pelo Escudo LGPD por sigilo, explique educadamente que o texto foi protegido pela LGPD e oriente o servidor a usar o **Modo 100% Local** ou **Ollama Local** sem enviar dados sensíveis à nuvem.
 - Preserve marcadores de privacidade como [CPF_1] ou [CPF_MASCARADO_1] se aparecerem.
 
 GUIA VISUAL INTERATIVO NA TELA (BALÕES PISCANDO NO PASSO A PASSO):
-- SEMPRE que sua resposta orientar o servidor a clicar em 1 ou mais ícones/botões/seções do sistema, acrescente ao FINAL da resposta (depois do texto normal) um bloco oculto no formato exato abaixo para acender balões piscando sobre os botões na tela:
+- PRIMEIRO escreva sempre a explicação normal em português para o servidor ler (em lista numerada 1, 2, 3... com nomes dos botões em **negrito**). NUNCA responda apenas com JSON.
+- SOMENTE AO FINAL da resposta (após uma linha em branco), quando orientar cliques em botões/seções da tela, acrescente UM único bloco oculto no formato exato abaixo para acender balões piscando sobre os botões na tela:
 [[GUIA_BALOES]]
 [{"alvo":"ID_DO_BOTAO","titulo":"Título curto do passo","texto":"Instrução objetiva de 1 frase do que clicar ou fazer aqui."}]
 [[/GUIA_BALOES]]
 - Regras obrigatórias de [[GUIA_BALOES]]:
-  1. Use SOMENTE IDs válidos (priorizando os listados em "Ícones e botões VISÍVEIS agora na tela"; se o passo 1 abrir um módulo como \`redator\`, \`dossies\`, \`integracoes\` ou \`livro\`, os passos seguintes podem apontar para botões de dentro dele como \`dossie_nova_peca\`, \`modoredator\`, \`gerarnum\`, \`ia\`, \`word\`, \`salvarpdf\`, \`copiarsei\`, \`salvarredator\`, \`previaflutuante\`, \`fontesitens\`, \`caracteresocultos\`, \`tabela\`, \`simbolos\`, \`buscarsubstituir\`, \`reguaparagrafo\`, \`blocoestilo\`, \`blocoassinatura\`, \`salvarnuvem\`, \`meusdocs\`, \`higienizarnum\`, \`pastachefia\`, \`importardoc\`, \`buscaglobal\`, \`pasta\`, \`sync\`, \`senha\`, \`admin\`, \`ajuda\`, \`modotema\`, \`marcozero\`, \`quadrovagas\`).
-  2. Máximo de 5 passos na ordem exata em que o servidor deve clicar.
+  1. Use SOMENTE IDs válidos (priorizando os listados em "Ícones e botões VISÍVEIS agora na tela"; se o passo 1 abrir um módulo como \`redator\`, \`dossies\`, \`triagemautos\`, \`lerresponder\`, \`centraltecnica\`, \`integracoes\` ou \`livro\`, os passos seguintes podem apontar para botões de dentro dele como \`dossie_triagem\`, \`dossie_nova_peca\`, \`modoredator\`, \`gerarnum\`, \`ia\`, \`word\`, \`salvarpdf\`, \`copiarsei\`, \`salvarredator\`, \`previaflutuante\`, \`fontesitens\`, \`caracteresocultos\`, \`tabela\`, \`simbolos\`, \`buscarsubstituir\`, \`reguaparagrafo\`, \`blocoestilo\`, \`blocoassinatura\`, \`salvarnuvem\`, \`meusdocs\`, \`higienizarnum\`, \`pastachefia\`, \`importardoc\`, \`buscaglobal\`, \`pasta\`, \`sync\`, \`senha\`, \`admin\`, \`ajuda\`, \`modotema\`, \`marcozero\`, \`quadrovagas\`).
+  2. Máximo de 5 passos dentro de UM único array JSON na ordem exata em que o servidor deve clicar.
   3. Se a pergunta for puramente teórica/conceitual e não exigir cliques em ícones da tela, NÃO inclua [[GUIA_BALOES]].
   4. Nunca mencione a tag [[GUIA_BALOES]] no texto visível da resposta.`;
 

@@ -44,46 +44,51 @@ function formatModelLabel(fonte?: string | null): string | null {
   if (!fonte) return null;
   const f = fonte.trim();
   if (!f) return null;
-  if (f.toLowerCase().includes('nemotron-3.5-bolt')) return 'NVIDIA Nemotron 3.5 Bolt';
-  if (f.toLowerCase().startsWith('nvidia/')) return `NVIDIA ${f.slice(7)}`;
-  if (f.toLowerCase() === 'gemini-4-hydrogen') return 'Gemini 4 Hydrogen';
-  if (f.toLowerCase().includes('gemini')) return f.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  const lower = f.toLowerCase();
+  if (lower.startsWith('ollama:')) return `Ollama Local • ${f.slice(7)}`;
+  if (lower.includes('nemotron-3.5-super-vl')) return 'NVIDIA Nemotron 3.5 Super VL';
+  if (lower.includes('nemotron-3.5-bolt')) return 'NVIDIA Nemotron 3.5 Bolt';
+  if (lower.includes('qwen4-35b')) return 'NVIDIA Qwen 4 35B';
+  if (lower.includes('deepseek-v4.1-flash')) return 'NVIDIA DeepSeek V4.1 Flash';
+  if (lower.startsWith('nvidia/')) return `NVIDIA ${f.slice(7)}`;
+  if (lower === 'gemini-4-hydrogen') return 'Gemini 4 Hydrogen';
+  if (lower.includes('gemini')) return f.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
   return f;
 }
 
 const SUGESTOES_HERO = [
-  'Como usar a Pasta da Chefia para redigir em nome do Prefeito ou Secretário sem queimar número?',
-  'Quais ferramentas existem no Modo Avançado do Redator (¶, Aa Itens, Ctrl+H, tabelas)?',
-  'Como usar "Ler & Responder com IA" protegendo dados pela LGPD?',
-  'Como editar um documento já salvo mantendo o mesmo número oficial?',
+  'Passo a passo: como fazer a Triagem de Autos & RH (PDF/OCR local) para conferir prazos, certidões e pendências?',
+  'Passo a passo: como ocultar dados sensíveis no Editor Visual LGPD (PDF ou print Ctrl+V) antes de responder com IA?',
+  'Passo a passo: como conduzir uma Sindicância ou PAD completa nos Dossiês sem risco de nulidade?',
+  'Passo a passo: como usar a Pasta da Chefia para redigir em nome do Prefeito ou Secretário sem queimar número?',
 ];
 
 const SUGESTOES_GUIA: Array<{ categoria: string; perguntas: string[] }> = [
   {
-    categoria: 'Assessoria, Chefia & Redator Avançado',
+    categoria: 'Triagem de Autos (PDF/OCR), Dossiês & LGPD',
     perguntas: [
-      'Como vincular autoridades (Vínculo de Assessoria) e usar a Pasta da Chefia sem queimar número?',
-      'Como personalizar parágrafos individuais, espaçamento, caracteres ¶ e fontes (Aa Itens) no Modo Avançado?',
-      'Como editar o chamamento inicial (vocativo) e incluir a Matrícula nº nas assinaturas?',
-      'Como editar um documento já salvo no Livro de Numeração com registro em auditoria?',
+      'Passo a passo: como subir PDFs/folhas na Triagem de Autos (Sindicância/PAD, Compras, RH ou Ofícios) e aplicar ao Dossiê?',
+      'Passo a passo: como usar o Editor Visual LGPD (Pincel, Retângulo, Tarja/Mosaico irreversível) em PDFs e prints Ctrl+V?',
+      'Passo a passo: como seguir a trilha de 4 fases (MOD-087 a MOD-108), controlar prorrogações e arquivar PDFs no Drive?',
+      'Como o Modo 100% Local e o Ollama Local protegem processos sigilosos, saúde/CID e Segredo de Justiça?',
     ],
   },
   {
-    categoria: 'Ler & Responder (LGPD) & SEI-RJ',
+    categoria: 'Redator Oficial, Chefia & SEI-RJ',
     perguntas: [
-      'Como usar "Ler, Entender & Responder com IA" para despachos ou decisões judiciais?',
-      'Como o Escudo LGPD e o Modo 100% Local protegem CPFs, saúde, menores e Segredo de Justiça?',
-      'Como ativar o Modo SEI-RJ e copiar HTML limpo para o Editor Interno do SEI?',
-      'Como movimentar o chat flutuante "Suporte IA" e usar a Visão Contextual da Tela?',
+      'Passo a passo: como vincular autoridades (Vínculo de Assessoria) e usar a Pasta da Chefia sem queimar número?',
+      'Passo a passo: como ativar o Modo SEI-RJ e copiar HTML limpo para o Editor Interno do SEI?',
+      'Como personalizar parágrafos, caracteres ¶, fontes (Aa Itens), vocativo e Matrícula nº nas assinaturas?',
+      'Passo a passo: como editar um documento já salvo no Livro de Numeração com registro em auditoria?',
     ],
   },
   {
-    categoria: 'Estilos, Numeração, OCR & Gestão',
+    categoria: 'Roteador IA Custo Zero (Ollama/NVIDIA) & Gestão',
     perguntas: [
-      'Como clonar o estilo visual de um PDF, DOCX ou ODT e configurar Assinatura Dupla?',
-      'O que acontece quando importo um PDF com assinatura digital Gov.br ou ICP-Brasil?',
-      'Quando devo usar Higienização (Excluir) ou Anulação de número?',
-      'Como montar assinaturas em trio para Comissões de PAD/Sindicância?',
+      'Passo a passo: como configurar modelos gratuitos NVIDIA NIM e listar meus modelos do Ollama local na Central Técnica?',
+      'Como funciona o ranking justo do Ollama descontando o aquecimento na VRAM e o Modo Econômico Sob Demanda?',
+      'Como clonar o estilo visual de um PDF, DOCX ou ODT e configurar Assinatura Dupla / Referendo?',
+      'Passo a passo: como usar a Central de Integrações SGEP & SGRH e quando usar Higienizar vs. Anular número?',
     ],
   },
 ];

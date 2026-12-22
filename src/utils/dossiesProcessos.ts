@@ -98,6 +98,93 @@ export const DEFAULT_DOSSIE_VARIAVEIS: DossieVariaveisDocumentos = {
   valorPrejuizo: '',
 };
 
+export type ModoTriagemAutos =
+  | 'SINDICANCIA_PAD'
+  | 'PROCESSO_ADM'
+  | 'REQUERIMENTO_RH'
+  | 'OFICIO_DEMANDA';
+
+export interface TriagemAutosPeca {
+  id: string;
+  arquivo: string;
+  folhas: string;
+  tipoPeca: string;
+  numeroDocumento?: string;
+  dataDocumento?: string;
+  etapaRitoId?: string;
+  resumo: string;
+  situacao: 'REGULAR' | 'ATENCAO' | 'PENDENTE' | 'VENCIDO';
+}
+
+export interface TriagemAutosPendencia {
+  id: string;
+  severidade: 'ALTA' | 'MEDIA' | 'BAIXA';
+  categoria: 'NULIDADE' | 'PRAZO' | 'DOCUMENTO_FALTANTE' | 'CERTIDAO_VENCIDA' | 'PROVIDENCIA';
+  titulo: string;
+  descricao: string;
+  etapaSugeridaId?: string;
+  acaoRecomendada?: string;
+}
+
+export interface TriagemAutosArquivoDrive {
+  nomeArquivo: string;
+  fileUrl?: string;
+  folderUrl?: string;
+  arquivadoEm: string;
+}
+
+export interface TriagemAutosSalva {
+  ultimaTriagemEm: string;
+  modo: ModoTriagemAutos;
+  modeloUtilizado: string;
+  modoPrivacidade: 'OLLAMA_LOCAL' | 'LGPD_MASCARADO' | 'HEURISTICO_LOCAL';
+  totalArquivosLidos: number;
+  totalPaginasLidas: number;
+  paginasViaOcr: number;
+  faseAtualResumo: string;
+  statusSugerido?: StatusProcessoDossie;
+  nivelRiscoGeral: 'REGULAR' | 'ATENCAO' | 'CRITICO';
+  resumoSituacao: string;
+  analisePrazos: string;
+  proximaEtapaId?: string;
+  proximaAcaoSugerida: string;
+  pecasIdentificadas: TriagemAutosPeca[];
+  pendencias: TriagemAutosPendencia[];
+  checklistDocumentos?: Array<{
+    item: string;
+    presente: boolean;
+    observacao?: string;
+  }>;
+  prorrogacoesDetectadas?: Array<{
+    data: string;
+    diasAdicionados: number;
+    portaria?: string;
+    motivo?: string;
+  }>;
+  dadosExtraidos?: {
+    numeroProcesso?: string;
+    portariaInstauracao?: string;
+    dataInstauracao?: string;
+    investigadoNome?: string;
+    investigadoMatricula?: string;
+    investigadoCargo?: string;
+    investigadoLotacao?: string;
+    autoridadeNome?: string;
+    autoridadeCargo?: string;
+    resumoFatos?: string;
+    enquadramentoLegal?: string;
+    comissaoMembros?: Array<{ funcao: string; nome: string; matricula?: string; cargo?: string }>;
+  };
+  minutaSugerida?: {
+    tipoDocumento: string;
+    destinatario: string;
+    assunto: string;
+    referencia: string;
+    corpoSugerido: string;
+  };
+  arquivosDrive?: TriagemAutosArquivoDrive[];
+}
+
 export interface DossieProcesso {
   id: string;
   tipo: TipoProcessoDossie;
@@ -115,6 +202,8 @@ export interface DossieProcesso {
   observacoes: string;
   documentosVinculadosKeys: string[]; // chaves estáveis de RegistroNumeracao
   etapasConcluidasManuais: string[]; // ids de EtapaRitoTemplate marcadas manualmente
+  /** Índice estruturado e leve da última triagem inteligente de PDFs/autos (sem base64 pesado) */
+  triagemAutos?: TriagemAutosSalva;
   criadoEm: string;
   criadoPor: string;
   atualizadoEm: string;
@@ -1815,4 +1904,177 @@ export function preencherModeloComVariaveisDossie(
     camposPendentesRestantes: Array.from(pendentesSet),
   };
 }
+
+/**
+ * Mescla o resultado estruturado de uma Triagem Inteligente de Autos (PDF/OCR + IA)
+ * em um Dossiê existente sem sobrescrever dados já preenchidos manualmente pela comissão.
+ */
+export function mesclarTriagemNoDossie(
+  dossie: DossieProcesso,
+  triagem: TriagemAutosSalva,
+  options?: {
+    atualizarStatus?: boolean;
+    marcarEtapasEncontradas?: boolean;
+    aplicarProrrogacoes?: boolean;
+    preencherVariaveisVazias?: boolean;
+  }
+): {
+  dossieAtualizado: DossieProcesso;
+  etapasMarcadas: number;
+  prorrogacoesAdicionadas: number;
+  variaveisPreenchidas: number;
+} {
+  const opts = {
+    atualizarStatus: options?.atualizarStatus ?? true,
+    marcarEtapasEncontradas: options?.marcarEtapasEncontradas ?? true,
+    aplicarProrrogacoes: options?.aplicarProrrogacoes ?? true,
+    preencherVariaveisVazias: options?.preencherVariaveisVazias ?? true,
+  };
+
+  const trilhaIdsValidos = new Set(getTrilhaRitoPorTipo(dossie.tipo).map((e) => e.id));
+  const etapasAtuais = new Set(dossie.etapasConcluidasManuais || []);
+  let etapasMarcadas = 0;
+
+  if (opts.marcarEtapasEncontradas) {
+    for (const peca of triagem.pecasIdentificadas || []) {
+      if (peca.etapaRitoId && trilhaIdsValidos.has(peca.etapaRitoId) && !etapasAtuais.has(peca.etapaRitoId)) {
+        etapasAtuais.add(peca.etapaRitoId);
+        etapasMarcadas += 1;
+      }
+    }
+  }
+
+  const prorrogacoes = [...(dossie.prorrogacoes || [])];
+  let prorrogacoesAdicionadas = 0;
+  if (opts.aplicarProrrogacoes && Array.isArray(triagem.prorrogacoesDetectadas)) {
+    for (const p of triagem.prorrogacoesDetectadas) {
+      const dias = Math.max(1, Math.min(180, Number(p.diasAdicionados) || 0));
+      if (!dias) continue;
+      const dataNorm = /^\d{4}-\d{2}-\d{2}$/.test(String(p.data || ''))
+        ? String(p.data)
+        : new Date().toISOString().slice(0, 10);
+      const portariaNorm = String(p.portaria || '').trim();
+      const jaExiste = prorrogacoes.some(
+        (ex) =>
+          (portariaNorm && (ex.portaria || '').trim().toLowerCase() === portariaNorm.toLowerCase()) ||
+          (ex.data === dataNorm && ex.diasAdicionados === dias)
+      );
+      if (!jaExiste) {
+        prorrogacoes.push({
+          id: `pror-tri-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          data: dataNorm,
+          diasAdicionados: dias,
+          portaria: portariaNorm || undefined,
+          motivo: String(p.motivo || 'Detectada automaticamente nos autos pela Triagem Inteligente').trim(),
+        });
+        prorrogacoesAdicionadas += 1;
+      }
+    }
+  }
+
+  const vars: DossieVariaveisDocumentos = {
+    ...DEFAULT_DOSSIE_VARIAVEIS,
+    ...(dossie.variaveisDocumentos || {}),
+  };
+  let variaveisPreenchidas = 0;
+  const ex = triagem.dadosExtraidos || {};
+
+  const setIfEmpty = (key: keyof DossieVariaveisDocumentos, val?: string) => {
+    const clean = String(val || '').trim();
+    if (!clean) return;
+    if (!String(vars[key] || '').trim()) {
+      vars[key] = clean;
+      variaveisPreenchidas += 1;
+    }
+  };
+
+  if (opts.preencherVariaveisVazias) {
+    setIfEmpty('investigadoNome', ex.investigadoNome);
+    setIfEmpty('investigadoMatricula', ex.investigadoMatricula);
+    setIfEmpty('investigadoCargo', ex.investigadoCargo);
+    setIfEmpty('investigadoLotacao', ex.investigadoLotacao);
+    setIfEmpty('autoridadeNome', ex.autoridadeNome);
+    setIfEmpty('autoridadeCargo', ex.autoridadeCargo);
+    setIfEmpty('resumoFatos', ex.resumoFatos);
+    setIfEmpty('enquadramentoLegal', ex.enquadramentoLegal);
+  }
+
+  // Preenche membros vazios da comissão se extraídos da Portaria
+  const comissaoAtual = (dossie.comissao || []).map((m) => ({ ...m }));
+  if (opts.preencherVariaveisVazias && Array.isArray(ex.comissaoMembros) && ex.comissaoMembros.length > 0) {
+    ex.comissaoMembros.forEach((mExtraido, idx) => {
+      const nomeLimpo = String(mExtraido?.nome || '').trim();
+      if (!nomeLimpo) return;
+      const funcLower = String(mExtraido?.funcao || '').toLowerCase();
+      let targetIdx = comissaoAtual.findIndex((cm) => {
+        const f = cm.funcao.toLowerCase();
+        return (
+          (funcLower.includes('presid') && f.includes('presid')) ||
+          (funcLower.includes('secret') && f.includes('secret')) ||
+          ((funcLower.includes('vogal') || funcLower.includes('membro')) && (f.includes('vogal') || f.includes('membro')))
+        );
+      });
+      if (targetIdx < 0) targetIdx = idx;
+      if (comissaoAtual[targetIdx] && !comissaoAtual[targetIdx].nome.trim()) {
+        comissaoAtual[targetIdx] = {
+          ...comissaoAtual[targetIdx],
+          nome: nomeLimpo,
+          matricula: comissaoAtual[targetIdx].matricula || String(mExtraido.matricula || '').trim(),
+          cargoEfetivo: comissaoAtual[targetIdx].cargoEfetivo || String(mExtraido.cargo || '').trim(),
+        };
+        variaveisPreenchidas += 1;
+      }
+    });
+  }
+
+  // Mantém histórico de links Drive arquivados sem duplicar
+  const arquivosDriveMerged: TriagemAutosArquivoDrive[] = [...(dossie.triagemAutos?.arquivosDrive || [])];
+  for (const arq of triagem.arquivosDrive || []) {
+    if (!arquivosDriveMerged.some((a) => a.nomeArquivo === arq.nomeArquivo && a.fileUrl === arq.fileUrl)) {
+      arquivosDriveMerged.push(arq);
+    }
+  }
+
+  const validStatuses: StatusProcessoDossie[] = [
+    'INSTAURADO',
+    'EM_INSTRUCAO',
+    'DEFESA',
+    'RELATORIO_FINAL',
+    'JULGAMENTO',
+    'ENCERRADO',
+    'ARQUIVADO',
+  ];
+  const nextStatus =
+    opts.atualizarStatus && triagem.statusSugerido && validStatuses.includes(triagem.statusSugerido)
+      ? triagem.statusSugerido
+      : dossie.status;
+
+  const dossieAtualizado: DossieProcesso = {
+    ...dossie,
+    status: nextStatus,
+    numeroProcesso: dossie.numeroProcesso?.trim() || String(ex.numeroProcesso || '').trim() || dossie.numeroProcesso,
+    portariaInstauracao:
+      dossie.portariaInstauracao?.trim() || String(ex.portariaInstauracao || '').trim() || dossie.portariaInstauracao,
+    dataInstauracao:
+      dossie.dataInstauracao?.trim() ||
+      (/^\d{4}-\d{2}-\d{2}$/.test(String(ex.dataInstauracao || '')) ? String(ex.dataInstauracao) : dossie.dataInstauracao),
+    prorrogacoes,
+    comissao: comissaoAtual,
+    variaveisDocumentos: vars,
+    etapasConcluidasManuais: Array.from(etapasAtuais),
+    triagemAutos: {
+      ...triagem,
+      arquivosDrive: arquivosDriveMerged.length > 0 ? arquivosDriveMerged : undefined,
+    },
+    atualizadoEm: new Date().toISOString(),
+  };
+
+  return {
+    dossieAtualizado,
+    etapasMarcadas,
+    prorrogacoesAdicionadas,
+    variaveisPreenchidas,
+  };
+}
+
 

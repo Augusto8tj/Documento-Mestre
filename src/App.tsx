@@ -278,9 +278,16 @@ import {
 } from './components/SincronizarNuvemModal';
 import { ProcessosDossieModal } from './components/ProcessosDossieModal';
 import {
+  ArchiveAutosPdfParams,
+  ArchiveAutosPdfResult,
+  MinutaTriagemRedatorPayload,
+  TriagemAutosModal,
+} from './components/TriagemAutosPanel';
+import {
   DossieBackupPayload,
   DossieProcesso,
   EtapaRitoTemplate,
+  ModoTriagemAutos,
   buildDossieContextoAnonimizadoParaIA,
   calcularSituacaoPrazoDossie,
   getRegistroChaveUnica,
@@ -1154,6 +1161,8 @@ export default function App() {
   const [guiaInitialIaQuestion, setGuiaInitialIaQuestion] = useState<string>('');
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
   const [isLerResponderOpen, setIsLerResponderOpen] = useState(false);
+  const [isTriagemAutosOpen, setIsTriagemAutosOpen] = useState(false);
+  const [triagemAutosInitialModo, setTriagemAutosInitialModo] = useState<ModoTriagemAutos>('PROCESSO_ADM');
   const [redatorAvisosRevisao, setRedatorAvisosRevisao] = useState<{
     pontos: string[];
     modo: string;
@@ -6276,11 +6285,77 @@ export default function App() {
     });
     setIsSheetsDrawerOpen(false);
     setIsLerResponderOpen(false);
+    setIsTriagemAutosOpen(false);
+    setIsProcessosDossieOpen(false);
     setIsRedatorModalOpen(true);
     showToast(
       `Minuta de ${payload.tipoDocumento} aberta no Redator Oficial! Revise os pontos destacados antes de emitir.`,
       'Resposta Gerada (Revisável)'
     );
+  };
+
+  const handleAbrirMinutaTriagemAutos = (payload: MinutaTriagemRedatorPayload) => {
+    const tipoNorm = (payload.tipoDocumento || 'OFICIO').toUpperCase() as RedatorTipoDocumento;
+    handleAbrirRespostaDaTriagem({
+      tipoDocumento: tipoNorm,
+      destinatario: payload.destinatario || '',
+      assunto: payload.assunto || '',
+      referencia: payload.referencia || '',
+      processoSei: payload.processoSei || '',
+      texto: payload.corpo || '',
+      pontosRevisao: [
+        'Minuta gerada a partir da Triagem Inteligente de Autos — confira datas, números de folhas e destinatário antes de assinar.',
+      ],
+      modoExecutado: 'TRIAGEM_AUTOS',
+      fonte: 'Triagem Inteligente de Autos',
+    });
+  };
+
+  const handleArchiveAutosPdfToDrive = async (
+    params: ArchiveAutosPdfParams
+  ): Promise<ArchiveAutosPdfResult> => {
+    if (!useRealApi || !currentUser?.token) {
+      return {
+        success: false,
+        error: 'Requer conexão ativa com a nuvem Google Apps Script (v5.2).',
+      };
+    }
+    const labelPasta = params.dossie
+      ? `${params.dossie.tipo}_${params.dossie.numeroProcesso || params.dossie.titulo}`
+      : `TRIAGEM_AUTOS_${currentUser.nome || 'SERVIDOR'}`;
+    const res = await postGasWithRetry(
+      {
+        action: 'ARQUIVAR_PDF_DOSSIE_DRIVE',
+        token: currentUser.token,
+        protocolo: params.dossie?.numeroProcesso || `AUTOS-${Date.now()}`,
+        sistemaOrigem: 'DOCS_PMRC_AUTOS',
+        serverName: labelPasta.slice(0, 80),
+        serverMatricula:
+          params.dossie?.variaveisDocumentos?.investigadoMatricula ||
+          params.dossie?.id ||
+          currentUser.matricula ||
+          'DOSSIE',
+        pdfBase64: params.pdfBase64,
+        fileName: params.fileName,
+      },
+      { timeoutMs: 35000, retries: 0 }
+    );
+    if (res.ok && res.json?.success) {
+      setDriveDossiesConfigurado(true);
+      return {
+        success: true,
+        fileUrl: res.json.fileUrl,
+        folderUrl: res.json.folderUrl,
+        zipFileName: res.json.zipFileName,
+        savingsPercent: res.json.savingsPercent,
+      };
+    }
+    return {
+      success: false,
+      error:
+        res.error ||
+        String(res.json?.error || 'Falha ao compactar e arquivar o PDF dos autos no Google Drive.'),
+    };
   };
 
   // Trocar Secretaria Ativa (usado tanto no cabeçalho quanto na Central de Início)
@@ -14489,6 +14564,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </button>
 
                     <button
+                      id="btn-central-tecnica"
+                      data-tip="centraltecnica"
                       onClick={() => setShowDevHub(!showDevHub)}
                       className={`flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border cursor-pointer ${
                         showDevHub || activeTab !== 'app'
@@ -14561,6 +14638,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 totalDossiesAtivos={resumoDossiesStats.ativos}
                 totalDossiesAlertaPrazo={resumoDossiesStats.alertaPrazo}
                 onAbrirDossies={() => setIsProcessosDossieOpen(true)}
+                onAbrirTriagemAutos={(modo) => {
+                  setTriagemAutosInitialModo(modo || 'PROCESSO_ADM');
+                  setIsTriagemAutosOpen(true);
+                }}
                 totalIntegracaoRecebidos={integracaoCloudInbox.filter(d => d.status === 'RECEBIDO').length}
                 onAbrirIntegracoes={() => setIsIntegracaoModalOpen(true)}
                 formatDataHoraExibicao={formatDataHoraExibicao}
@@ -25163,7 +25244,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             )
           : undefined;
 
-        const telaAtualSuporte = isIntegracaoModalOpen
+        const telaAtualSuporte = isTriagemAutosOpen
+          ? 'Triagem Inteligente de Autos (PDF/OCR)'
+          : showDevHub
+          ? 'Central Técnica (Roteador IA & Ollama)'
+          : isIntegracaoModalOpen
           ? 'Central de Integrações (SGEP & SGRH)'
           : isProcessosDossieOpen
           ? 'Processos & Dossiês (Sindicância / PAD)'
@@ -25240,6 +25325,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               setIsGuiaAjudaOpen(true);
             }}
             onAbrirLerResponder={() => setIsLerResponderOpen(true)}
+            onAbrirTriagemAutos={() => {
+              setTriagemAutosInitialModo('PROCESSO_ADM');
+              setIsTriagemAutosOpen(true);
+            }}
             onAbrirBuscaGlobal={() => setIsGlobalSearchOpen(true)}
             onToggleModoSeiRedator={ativar => toggleRedatorModoSei(ativar)}
             onCopiarParaSeiRedator={() => handleCopiarParaSei()}
@@ -25315,7 +25404,24 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             setIsProcessosDossieOpen(false);
             setIsImportCatalogModalOpen(true);
           }}
+          onAbrirMinutaDaTriagem={handleAbrirMinutaTriagemAutos}
+          onArchivePdfToDrive={handleArchiveAutosPdfToDrive}
+          driveConfigurado={driveDossiesConfigurado}
           onShowToast={(msg) => showToast(msg)}
+        />
+      )}
+
+      {/* Modal Central de Triagem Inteligente de Autos & Documentos (Processos Adm., RH, Ofícios, Sindicâncias) */}
+      {currentUser && (
+        <TriagemAutosModal
+          isOpen={isTriagemAutosOpen}
+          onClose={() => setIsTriagemAutosOpen(false)}
+          initialModo={triagemAutosInitialModo}
+          allowSwitchModo={true}
+          onAbrirMinutaNoRedator={handleAbrirMinutaTriagemAutos}
+          onArchivePdfToDrive={handleArchiveAutosPdfToDrive}
+          driveConfigurado={driveDossiesConfigurado}
+          onShowToast={(msg, title, isError) => showToast(msg, title, isError)}
         />
       )}
 
