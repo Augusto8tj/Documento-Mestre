@@ -552,38 +552,40 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
         </div>
         <div class="header-badge">
           <span class="badge-version">DOCS PMRC • ${APP_VERSION_FULL}</span>
-          <span class="badge-sub">Manual do Servidor</span>
+          <span class="badge-sub">Manual de Capacitação</span>
         </div>
       </div>
     </header>
 
     <!-- BANNER TÍTULO DO MANUAL -->
     <section class="title-banner">
-      <h1>Guia de Orientações &amp; Ajuda ao Servidor</h1>
-      <p class="subtitle">Manual completo de operação do Docs PMRC: Redator Timbrado A4 (Modo Simples e Avançado), Assessoria Documental &amp; Pasta da Chefia, Integração SEI-RJ, Ler &amp; Responder com IA (Escudo LGPD), Suporte IA Arrastável, Busca Global (Ctrl+K), OCR e Edição Auditada.</p>
+      <h1>Guia de Orientações &amp; Manual de Capacitação do Servidor</h1>
+      <p class="subtitle">Manual oficial de operação e treinamento do Docs PMRC (${APP_VERSION_FULL}): Central de Início (Modo Simples e Completo), Paleta de Comandos (Ctrl+K), Redator Timbrado A4, Central Inteligente Unificada (Ler, Triar &amp; Tarja Visual LGPD), Processos &amp; Dossiês (Linha do Tempo 4 Fases, Radar de Prazos e Termo de Remessa), Pasta da Chefia, Integração SEI-RJ, SGEP/SGRH e Roteador de IA Custo Zero.</p>
       <div class="meta-strip">
-        <div>${emissorLinha || 'Documento Institucional de Referência para todas as Secretarias e Órgãos Municipais'}</div>
+        <div>${emissorLinha || 'Documento Institucional de Referência &amp; Capacitação para todas as Secretarias e Órgãos Municipais'}</div>
         <div>Impresso em: <strong>${escapeHtml(dataEmissao)} às ${escapeHtml(horaEmissao)}</strong></div>
       </div>
     </section>
 
     <!-- SUMÁRIO -->
     <nav class="toc-box">
-      <div class="toc-title">Sumário do Manual (13 Seções + FAQ)</div>
+      <div class="toc-title">Sumário do Manual Oficial de Capacitação (15 Seções + FAQ)</div>
       <div class="toc-grid">
-        <div class="toc-item"><span class="toc-num">01</span> Primeiros Passos, Central de Início &amp; Busca Global (Ctrl+K)</div>
-        <div class="toc-item"><span class="toc-num">08</span> Numeração Oficial, Marco Zero, Livro &amp; Edição Auditada</div>
-        <div class="toc-item"><span class="toc-num">02</span> Redator Oficial (4 Blocos Temáticos, Cláusulas, Versões &amp; Conferência A4)</div>
-        <div class="toc-item"><span class="toc-num">09</span> Acesso, Verificação de Matrícula &amp; Senhas</div>
+        <div class="toc-item"><span class="toc-num">01</span> Central de Início, Modo Simples/Completo &amp; Paleta (Ctrl+K)</div>
+        <div class="toc-item"><span class="toc-num">09</span> Acesso, Verificação de Matrícula, Senhas &amp; Segurança</div>
+        <div class="toc-item"><span class="toc-num">02</span> Redator Oficial (4 Blocos, Cláusulas, Versões &amp; Folha A4)</div>
+        <div class="toc-item"><span class="toc-num">10</span> Processos &amp; Dossiês (Sindicância, PAD, 4 Fases &amp; Remessa)</div>
         <div class="toc-item"><span class="toc-num">03</span> Assessoria Documental, Delegação &amp; Pasta da Chefia</div>
-        <div class="toc-item"><span class="toc-num">10</span> Comissões de PAD, Sindicância &amp; CAC/TAC</div>
-        <div class="toc-item"><span class="toc-num">04</span> Integração SEI-RJ (Fase 1 Assistida &amp; Fase 2 API)</div>
         <div class="toc-item"><span class="toc-num">11</span> Instalar como Aplicativo (PC/Celular) &amp; Temas</div>
-        <div class="toc-item"><span class="toc-num">05</span> Ler &amp; Responder com IA, Escudo LGPD &amp; Suporte IA Arrastável</div>
+        <div class="toc-item"><span class="toc-num">04</span> Integração SEI-RJ (Fase 1 Assistida &amp; Fase 2 API)</div>
         <div class="toc-item"><span class="toc-num">12</span> Gestão &amp; Administração Municipal (Perfil ADMIN)</div>
+        <div class="toc-item"><span class="toc-num">05</span> Central Inteligente (OCR Local, Tarja LGPD &amp; Ajuda IA)</div>
+        <div class="toc-item"><span class="toc-num">13</span> Integrações (SGEP/SGRH) &amp; Roteador de IA Custo Zero</div>
         <div class="toc-item"><span class="toc-num">06</span> Perfis Visuais, Clonador de PDF &amp; Modelos Setoriais</div>
-        <div class="toc-item"><span class="toc-num">13</span> Glossário Oficial, Perguntas Frequentes (FAQ) &amp; Suporte</div>
+        <div class="toc-item"><span class="toc-num">14</span> Roteiro Prático de Curso (5 Exercícios para Servidores)</div>
         <div class="toc-item"><span class="toc-num">07</span> Importação Multi-Formato, OCR &amp; Assinatura Digital</div>
+        <div class="toc-item"><span class="toc-num">15</span> Glossário Oficial v4.5, Perguntas Frequentes (FAQ) &amp; Suporte</div>
+        <div class="toc-item"><span class="toc-num">08</span> Numeração Oficial, Marco Zero, Livro &amp; Edição Auditada</div>
       </div>
     </nav>
 
@@ -591,24 +593,24 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
     <section class="section">
       <div class="section-header">
         <span class="section-num">01</span>
-        <h2 class="section-title">Os 3 Primeiros Passos &amp; Navegação na Central de Início</h2>
+        <h2 class="section-title">Central de Início Enxuta, Modo Simples vs. Completo &amp; Paleta de Comandos (Ctrl+K)</h2>
       </div>
       <div class="grid-3">
         <div class="card-soft">
-          <h4>1. Confira sua Pasta Ativa</h4>
-          <p>Na <strong>Central de Início</strong>, confirme sua <strong>Secretaria Ativa</strong> (que define o livro e o prefixo sequencial), veja alertas da <strong>Pasta da Chefia</strong>, rascunhos pendentes, atos recentes e tire dúvidas na barra de <strong>Perguntar à IA</strong>.</p>
+          <h4>1. Duas Ações Principais no Topo</h4>
+          <p>A <strong>Central de Início</strong> destaca 2 pontos focais imediatos: <strong>Redigir Documento Oficial</strong> (com atalhos para Ofício, Memorando, Despacho e Portaria) e <strong>Central Inteligente</strong> (ler, triar PDFs/Word/prints, tarjar LGPD e encaminhar).</p>
         </div>
         <div class="card-soft">
-          <h4>2. Escolha a Tarefa</h4>
-          <p>Acesse com 1 clique o <strong>Redator Oficial</strong>, <strong>Despachos</strong>, <strong>Livro de Numeração</strong>, <strong>Pasta da Chefia</strong>, <strong>Importar / OCR</strong> ou alterne entre <strong>Início</strong> e <strong>Modelos</strong> no topo da tela.</p>
+          <h4>2. Modo Simples vs. Modo Completo</h4>
+          <p>No topo da grade de módulos, alterne em 1 clique entre <strong>Modo Completo</strong> (todos os módulos) e <strong>Modo Simples</strong> (exibe apenas o essencial do dia a dia: Redator, Central Inteligente, Livro, Modelos e Pasta da Chefia — a preferência fica salva no seu navegador).</p>
         </div>
         <div class="card-soft">
-          <h4>3. Gere o Número e Exporte</h4>
-          <p>Clique em <strong>Gerar Número Oficial</strong> (ou envie para conferência sem numerar), confira na prévia timbrada A4 e exporte pronto para assinatura em <strong>PDF Timbrado</strong> ou <strong>Word (.doc)</strong>.</p>
+          <h4>3. Radar de Prazos &amp; Pasta Ativa</h4>
+          <p>Confira sua <strong>Secretaria Ativa</strong> (que define o livro e o prefixo), acompanhe alertas da <strong>Pasta da Chefia</strong> e do <strong>Radar Proativo de Prazos</strong> (Sindicâncias/PAD vencendo em até 7 dias, sem consumir IA) e retome rascunhos salvos em 1 clique.</p>
         </div>
       </div>
       <div class="callout callout-info">
-        <strong>Busca Global Instantânea (<code>Ctrl+K</code>) &amp; Sincronização Silenciosa:</strong> Pressione <code>Ctrl+K</code> (ou clique em <strong>Buscar</strong> no topo) para pesquisar simultaneamente documentos do Livro (inclusive Nº Processo SEI-RJ), modelos setoriais, servidores/matrículas e tópicos do Guia. A sincronização em segundo plano atualiza os dados sem recarregar a página nem interromper sua redação.
+        <strong>Paleta de Comandos &amp; Busca Global (<code>Ctrl+K</code>):</strong> Pressione <code>Ctrl+K</code> (ou clique em <strong>Buscar</strong>) para executar comandos instantâneos com as setas e <code>Enter</code> (ex.: digite <em>"novo ofício"</em>, <em>"triar pdf"</em>, <em>"dossiê"</em>, <em>"pasta da chefia"</em>, <em>"modo simples"</em> ou <em>"manual a4"</em>) e pesquisar simultaneamente no Livro de Numeração (inclusive Nº Processo SEI-RJ), modelos setoriais, servidores/matrículas e tópicos do Guia. A sincronização silenciosa em segundo plano mantém tudo atualizado sem interromper sua redação.
       </div>
     </section>
 
@@ -728,27 +730,28 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
       </div>
     </section>
 
-    <!-- SEÇÃO 05: LER & RESPONDER + ESCUDO LGPD + POP-UP SUPORTE IA ARRASTÁVEL -->
+    <!-- SEÇÃO 05: CENTRAL INTELIGENTE UNIFICADA + TARJA VISUAL LGPD + SUPORTE IA -->
     <section class="section">
       <div class="section-header">
         <span class="section-num">05</span>
-        <h2 class="section-title">Ler &amp; Responder com IA, Escudo LGPD &amp; Suporte IA Flutuante Arrastável</h2>
+        <h2 class="section-title">Central Inteligente (Leitura, Triagem &amp; Encaminhamento), Tarja Visual LGPD &amp; Ajuda IA</h2>
       </div>
       <div class="grid-2">
         <div class="card-soft">
-          <h4>Escudo LGPD Interativo &amp; Modo 100% Local</h4>
+          <h4>Leitura Híbrida 100% Local + Tarja Visual LGPD</h4>
           <ul class="bullet-list">
-            <li><strong>Extração 100% Local:</strong> PDFs digitais, DOCX, ODT, DOC, RTF e TXT são lidos localmente, sem enviar arquivos sigilosos para serviços de OCR externos.</li>
-            <li><strong>Anonimização Reversível (11 categorias):</strong> mascara automaticamente CPF, CNPJ, RG, Cartão SUS (CNS), PIS/NIS, telefones, e-mails, dados bancários/PIX, endereços, CEP e <em>termos sigilosos manuais</em> antes de qualquer consulta à IA, com prévia obrigatória.</li>
-            <li><strong>Segredo de Justiça / Dados Sensíveis:</strong> ao identificar gatilhos legais (CPC art. 189, Saúde/CID, ECA/menores, PAD ou sigilo fiscal), recomenda o <strong>Modo 100% Local (Sem Nuvem)</strong> — zero saída de dados externos.</li>
+            <li><strong>Entrada Unificada (Modo Automático):</strong> suba 1 ou vários PDFs multipáginas (até 30 págs./arquivo), imagens/prints via <code>Ctrl+V</code>, Word (<code>.docx</code>), LibreOffice (<code>.odt</code>), <code>.txt</code> ou cole texto direto. O sistema detecta automaticamente se é <em>Sindicância, PAD, CAC/TAC, Processo Adm. (Lei 14.133/21), RH ou Ofício/Demanda</em>.</li>
+            <li><strong>OCR 100% Local no Navegador:</strong> usa <code>pdfjs-dist</code> + OCR <code>tesseract.js</code> (português) apenas nas páginas escaneadas, sem enviar arquivos originais à nuvem.</li>
+            <li><strong>Editor Visual de Revisão LGPD:</strong> clique em <strong>"Tarjar LGPD"</strong> em qualquer PDF/print para ocultar dados sensíveis (CPF, RG, CNS, e-mail, conta, blocos após <em>Interessado:/Paciente:</em>) com <strong>Pincel (P/M/G)</strong>, <strong>Retângulo</strong>, <strong>Tarja Preta</strong> ou <strong>Mosaico</strong> — destruição irreversível real de pixels no canvas, preservando números de leis públicas.</li>
+            <li><strong>Segredo de Justiça / Modo 100% Local:</strong> diante de gatilhos sigilosos (CPC art. 189, Saúde/CID, ECA, PAD), ative <strong>"Modo 100% Local"</strong> — zero envio externo.</li>
           </ul>
         </div>
         <div class="card-soft">
-          <h4>Antecipação por Órgão &amp; Suporte IA Arrastável</h4>
+          <h4>Radar de Dossiês, Perguntas aos Autos &amp; Ajuda IA</h4>
           <ul class="bullet-list">
-            <li><strong>Plano de Ação sob Medida:</strong> analisa expedientes recebidos, identifica prazos/CNJ/SEI e sugere de 2 a 4 respostas adequadas ao órgão ativo (PGM, Gabinete, SMA/DRH, SMF, CGM e Secretarias), abrindo no Redator com checklist <code>[COMPLETAR]</code>.</li>
-            <li><strong>Botão e Janela Livremente Arrastáveis + Alta Visibilidade:</strong> tanto o botão flutuante <strong>"Ajuda IA"</strong> quanto a janela do chat podem ser <strong>arrastados livremente</strong> com o mouse ou toque para qualquer ponto da tela (com memorização automática e restauração em 1 clique ao canto padrão), mantendo alto contraste inclusive em computadores antigos.</li>
-            <li><strong>Visão Contextual da Tela (LGPD):</strong> com os botões <strong>Lendo tela / Pausado</strong> e <strong>Diagnosticar</strong>, analisa o estado da tela atual sem expor dados sigilosos.</li>
+            <li><strong>Radar Automático de Processos &amp; Dossiês:</strong> ao ler documentos de Sindicância, PAD ou Processo Adm., cruza portaria/nº SEI com os Dossiês existentes — oferecendo <strong>"Atualizar Dossiê &amp; Abrir"</strong> ou um formulário já pré-preenchido para <strong>"Criar Dossiê e Lançar no Sistema"</strong> em 1 clique.</li>
+            <li><strong>Sequência Sugerida &amp; Perguntar aos Autos:</strong> indica o passo a passo exato de encaminhamento, libera <strong>"Abrir Minuta no Redator"</strong> e traz a aba <strong>"Perguntar aos Autos"</strong> para tirar dúvidas pontuais sobre o processo (com Escudo LGPD).</li>
+            <li><strong>Botão Flutuante "Ajuda IA" (Modo Econômico Sob Demanda):</strong> arrastável livremente pela tela; só lê a tela quando você clica em <strong>"Diagnosticar"</strong> (zero requisições em segundo plano) e acende <strong>balões piscando</strong> guiando cada botão do passo a passo.</li>
           </ul>
         </div>
       </div>
@@ -929,29 +932,27 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
     <section class="section">
       <div class="section-header">
         <span class="section-num">10</span>
-        <h2 class="section-title">Comissões Processantes, PAD, Sindicância &amp; Ajuste de Conduta (CAC/TAC)</h2>
+        <h2 class="section-title">Processos &amp; Dossiês — Sindicância, PAD, CAC/TAC, Linha do Tempo &amp; Termo de Remessa</h2>
       </div>
       <div class="callout callout-info">
-        <strong>Fundamentação Jurídica (Categoria 8 Oficial):</strong> 12 modelos padronizados (<code>MOD-087</code> a <code>MOD-098</code>) com observância ao Contraditório e Ampla Defesa (CF/88, art. 5º, LV), Estatuto dos Servidores de Rio Claro – RJ e arts. 20, 21 e 26 da LINDB.
+        <strong>Fundamentação Jurídica (22 Modelos Oficiais • <code>MOD-087</code> a <code>MOD-108</code>):</strong> Rito completo para Sindicância (30 dias + prorrogação), PAD (60 dias + prorrogação) e Ajuste de Conduta (CAC/TAC), em conformidade com o Contraditório e Ampla Defesa (CF/88, art. 5º, LV), Estatuto dos Servidores de Rio Claro – RJ e LINDB arts. 20, 21 e 26.
       </div>
       <div class="grid-2">
         <div class="card">
-          <h4>Fluxo Sequencial da Comissão (PAD / Sindicância)</h4>
+          <h4>Linha do Tempo Visual em 4 Fases + Radar de Prazos</h4>
           <ul class="bullet-list">
-            <li><strong>MOD-087 e 088:</strong> Registro de Ocorrência e Representação Funcional.</li>
-            <li><strong>MOD-089 e 090:</strong> Portaria de Instauração e Ata de Instalação dos Trabalhos.</li>
-            <li><strong>MOD-091:</strong> Mandado de Citação e Notificação Inicial com contrafé.</li>
-            <li><strong>MOD-092 e 093:</strong> Notificação de Testemunha e Termo de Depoimento/Inquirição.</li>
-            <li><strong>MOD-094:</strong> Termo de Indiciação Formal com capitulação para Defesa Prévia.</li>
-            <li><strong>MOD-095, 096 e 097:</strong> Relatório Final, Decisão da Autoridade e Termo de Juntada.</li>
+            <li><strong>Fase 1 — Instauração e Instalação:</strong> Ocorrência (<code>MOD-087</code>), Representação (<code>MOD-088</code>), Portaria PAD/Sindicância (<code>MOD-089</code> / <code>MOD-099</code>) e Ata de Instalação (<code>MOD-090</code> / <code>MOD-100</code>).</li>
+            <li><strong>Fase 2 — Instrução e Oitivas:</strong> Citação Inicial (<code>MOD-091</code>), Testemunha (<code>MOD-103</code>), Depoimento (<code>MOD-093</code>), Inspeção (<code>MOD-094</code>), Juntada (<code>MOD-097</code>) e Interrogatório (<code>MOD-102</code>).</li>
+            <li><strong>Fase 3 — Indiciação, Vista e Prorrogação:</strong> Termo de Indiciação (<code>MOD-092</code>), Vista/Cópias (<code>MOD-107</code>), Defensor Dativo (<code>MOD-106</code>) e Ofício/Portaria de Prorrogação (<code>MOD-104</code> / <code>MOD-105</code>).</li>
+            <li><strong>Fase 4 — Relatório Final, TAC e Julgamento:</strong> Relatório Final (<code>MOD-095</code> / <code>MOD-101</code>), Decisão (<code>MOD-096</code>), CAC/TAC (<code>MOD-098</code>) e Certidão de Cumprimento (<code>MOD-108</code>).</li>
           </ul>
         </div>
         <div class="card">
-          <h4>Ajuste de Conduta (CAC/TAC — MOD-098) &amp; Assinaturas</h4>
+          <h4>Produtividade da Comissão (v4.5 • GAS v5.2)</h4>
           <ul class="bullet-list">
-            <li><strong>Cabimento:</strong> faltas puníveis com advertência ou suspensão até 30 dias, sem má-fé dolosa, primariedade e sem dano irreversível ao erário.</li>
-            <li><strong>Efeitos:</strong> suspende o PAD durante o cumprimento (6 a 24 meses); cumpridas as metas, extingue a punibilidade sem registro desabonador.</li>
-            <li><strong>Assinaturas em Trio:</strong> no Redator, escolha <em>Comissão PAD/Sindicância (Trio)</em>, preencha Presidente, Secretário e Vogal, clique em <strong>"Sincronizar no Texto"</strong> (substitui <code>[PRESIDENTE]</code>, <code>[SECRETÁRIO]</code>, <code>[VOGAL]</code>) e salve o trio para reuso.</li>
+            <li><strong>Termo de Remessa / Índice em 1 Clique:</strong> o botão <strong>"Termo de Remessa"</strong> no topo do dossiê consolida automaticamente todas as peças vinculadas e folhas triadas em um <em>Despacho de Remessa e Índice Cronológico dos Autos</em>, abrindo pronto no Redator Oficial.</li>
+            <li><strong>Triagem PDF/OCR nos Autos &amp; Drive:</strong> suba folhas/portarias digitalizadas na aba <em>Triagem de Autos (PDF/OCR)</em> para detectar prorrogações, pendências e arquivar PDFs compactados no Google Drive (<code>GAS v5.2</code>).</li>
+            <li><strong>Assinaturas em Trio &amp; Exportação Multiplataforma:</strong> sincronize <code>[PRESIDENTE]</code>, <code>[SECRETÁRIO]</code> e <code>[VOGAL]</code> automaticamente no Redator e exporte o dossiê completo em <strong>PDF A4</strong>, <strong>Word (.doc)</strong>, <strong>HTML Portátil</strong> ou <strong>Backup (.json)</strong>.</li>
           </ul>
         </div>
       </div>
@@ -993,11 +994,84 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
       </ul>
     </section>
 
-    <!-- SEÇÃO 13: GLOSSÁRIO + FAQ + COMBINADOS -->
+    <!-- SEÇÃO 13: INTEGRAÇÕES SGEP/SGRH & ROTEADOR DE IA CUSTO ZERO -->
     <section class="section">
       <div class="section-header">
         <span class="section-num">13</span>
-        <h2 class="section-title">Glossário Oficial, Perguntas Frequentes (FAQ) &amp; Combinados</h2>
+        <h2 class="section-title">Central de Integrações (SGEP / SGRH) &amp; Roteador de IA Custo Zero (Admin)</h2>
+      </div>
+      <div class="grid-2">
+        <div class="card-soft">
+          <h4>Integrações SGEP &amp; SGRH (PMRC-Bridge v1)</h4>
+          <ul class="bullet-list">
+            <li><strong>Caixa de Entrada Unificada:</strong> clique em <strong>"Integrações"</strong> no topo ou na Central de Início para receber PDFs e minutas vindos do <strong>SGEP</strong> (Estágio Probatório) e do <strong>SGRH</strong> (RH).</li>
+            <li><strong>Ações em 1 Clique:</strong> visualize o PDF original, clique em <strong>"Recriar no Redator Oficial"</strong>, <strong>"Catalogar no Livro (SHA-256)"</strong> ou <strong>"Vincular a Dossiê"</strong> com sincronização na planilha Google (aba <code>Integracao_Sistemas</code>).</li>
+          </ul>
+        </div>
+        <div class="card-soft">
+          <h4>Roteador de IA Custo Zero &amp; Modo Econômico (Central Técnica)</h4>
+          <ul class="bullet-list">
+            <li><strong>Prioridade Gratuita com Fallback Automático:</strong> <strong>1º Ollama Local</strong> (privacidade total na rede local) → <strong>2º NVIDIA NIM Free</strong> → <strong>3º OpenRouter Free</strong> → <strong>4º Gemini</strong> (opcional).</li>
+            <li><strong>Ranking Justo de VRAM (Ollama):</strong> ao clicar em <strong>"Rodar Ranking Agora"</strong>, o sistema desconta o tempo de carregamento inicial na VRAM (<code>load_duration</code>) da latência real aquecida (<code>warmLatencyMs</code>) e mede <code>tok/s</code>.</li>
+            <li><strong>Modo Econômico Sob Demanda:</strong> zero chamadas automáticas em segundo plano — suporta centenas de servidores simultâneos sem desperdício de cota.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SEÇÃO 14: ROTEIRO PRÁTICO DE CAPACITAÇÃO (CURSO PARA SERVIDORES) -->
+    <section class="section">
+      <div class="section-header">
+        <span class="section-num">14</span>
+        <h2 class="section-title">Roteiro Prático de Capacitação — Curso Oficial para Servidores (5 Exercícios)</h2>
+      </div>
+      <div class="callout callout-green">
+        <strong>Material para Oficinas e Treinamentos Presenciais ou Online:</strong> utilize a sequência abaixo durante a capacitação das equipes das Secretarias (duração sugerida: 60 a 90 minutos). Todos os exercícios podem ser praticados sem queimar número oficial.
+      </div>
+      <ol class="steps">
+        <li>
+          <span class="step-badge">1</span>
+          <div class="step-body">
+            <strong class="step-title">Módulo 1 (10 min) — Ambientação, Modo Simples &amp; Paleta <code>Ctrl+K</code></strong>
+            Faça login com a matrícula, confira a <strong>Secretaria Ativa</strong> no topo, teste alternar entre <strong>Modo Simples</strong> e <strong>Modo Completo</strong> na Central de Início e pressione <code>Ctrl+K</code> digitando <em>"novo memorando"</em> para abrir o Redator pelo teclado.
+          </div>
+        </li>
+        <li>
+          <span class="step-badge">2</span>
+          <div class="step-body">
+            <strong class="step-title">Módulo 2 (20 min) — Redação Oficial A4, Cláusulas Rápidas &amp; Prévia Real</strong>
+            Preencha um Memorando de teste usando <strong>Cláusulas Rápidas</strong> (Bloco 02), teste o checklist de <strong>Conferência Pré-Emissão</strong> acima da prévia A4, abra <strong>Personalizar Timbrado &amp; Assinatura</strong> para conferir <em>"Salvar Meu Padrão"</em> e clique em <strong>Copiar p/ SEI-RJ</strong> (sem emitir número).
+          </div>
+        </li>
+        <li>
+          <span class="step-badge">3</span>
+          <div class="step-body">
+            <strong class="step-title">Módulo 3 (15 min) — Pasta da Chefia &amp; Edição Auditada</strong>
+            Demonstre como assessores usam <strong>"Elaborando para:"</strong> e clicam em <strong>"Enviar p/ Chefia (Sem Numerar)"</strong>. Mostre no Livro de Numeração como consultar atos, responder expedientes anteriores e realizar uma <strong>Edição Auditada</strong> com justificativa gravada nos Logs.
+          </div>
+        </li>
+        <li>
+          <span class="step-badge">4</span>
+          <div class="step-body">
+            <strong class="step-title">Módulo 4 (20 min) — Central Inteligente, Tarja Visual LGPD &amp; Perguntar aos Autos</strong>
+            Clique em <strong>Abrir Central Inteligente</strong>, suba um PDF ou cole um texto/print (<code>Ctrl+V</code>), abra o botão <strong>"Tarjar LGPD"</strong> para testar a tarja preta/mosaico irreversível, rode a análise em <strong>Modo Automático</strong>, faça uma pergunta em <strong>Perguntar aos Autos</strong> e abra a minuta sugerida no Redator.
+          </div>
+        </li>
+        <li>
+          <span class="step-badge">5</span>
+          <div class="step-body">
+            <strong class="step-title">Módulo 5 (15 min) — Processos &amp; Dossiês (Comissões) + Ajuda IA Guiada</strong>
+            Abra <strong>Processos &amp; Dossiês</strong>, visualize a <strong>Linha do Tempo das 4 Fases</strong>, teste gerar um <strong>Termo de Remessa</strong> em 1 clique e finalize abrindo o botão flutuante <strong>"Ajuda IA"</strong> para pedir um passo a passo com balões piscando sobre a tela.
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <!-- SEÇÃO 15: GLOSSÁRIO + FAQ + COMBINADOS -->
+    <section class="section">
+      <div class="section-header">
+        <span class="section-num">15</span>
+        <h2 class="section-title">Glossário Oficial v4.5, Perguntas Frequentes (FAQ) &amp; Combinados</h2>
       </div>
 
       <table>
@@ -1009,8 +1083,28 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
         </thead>
         <tbody>
           <tr>
-            <td><strong>Modelo Documental</strong></td>
-            <td>Minuta administrativa ou jurídica pré-estruturada com campos entre colchetes para adaptação rápida.</td>
+            <td><strong>Central Inteligente Unificada</strong></td>
+            <td>Módulo único que lê PDFs (OCR local), prints (<code>Ctrl+V</code>), Word/ODT ou texto colado, aplica Tarja Visual LGPD, detecta Dossiês e sugere a sequência de encaminhamento e minutas.</td>
+          </tr>
+          <tr>
+            <td><strong>Modo Simples vs. Completo</strong></td>
+            <td>Alternância em 1 clique na Central de Início para exibir somente os módulos essenciais do cotidiano ou todos os módulos especializados (preferência salva por navegador).</td>
+          </tr>
+          <tr>
+            <td><strong>Paleta de Comandos (<code>Ctrl+K</code>)</strong></td>
+            <td>Barra instantânea que executa comandos por teclado (<em>novo ofício, triar PDF, dossiê, manual</em>) e pesquisa no Livro (inclusive Nº SEI), modelos, servidores e Guia.</td>
+          </tr>
+          <tr>
+            <td><strong>Processos &amp; Dossiês + Termo de Remessa</strong></td>
+            <td>Gestão de Sindicâncias, PADs e coleções com Linha do Tempo visual das 4 Fases, Radar Proativo de Prazos, 22 modelos (<code>MOD-087</code> a <code>MOD-108</code>) e botão 1-clique que gera o Despacho de Remessa e Índice Cronológico.</td>
+          </tr>
+          <tr>
+            <td><strong>Tarja Visual LGPD &amp; Modo 100% Local</strong></td>
+            <td>Proteção que destrói pixels de dados pessoais no canvas (Tarja Preta ou Mosaico) e mascara 11 categorias de texto antes da IA, com modo sem nuvem para Segredo de Justiça.</td>
+          </tr>
+          <tr>
+            <td><strong>Roteador IA Custo Zero &amp; Modo Econômico</strong></td>
+            <td>Motor gratuito da Central Técnica (Ollama Local com desconto de aquecimento VRAM → NVIDIA NIM Free → OpenRouter Free) operando 100% sob demanda sem requisições em segundo plano.</td>
           </tr>
           <tr>
             <td><strong>Secretaria / Pasta Ativa</strong></td>
@@ -1025,36 +1119,16 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
             <td><em>Higienização</em> exclui lançamentos de teste/duplicados. <em>Anulação</em> preserva o número protocolado com <code>[ANULADO]</code>.</td>
           </tr>
           <tr>
-            <td><strong>Anexo I (SS/CC) &amp; Anexo II (FG)</strong></td>
-            <td>Cargos de Subsídio, Comissão (CC-01 a CC-08) e Funções Gratificadas previstos na estrutura legal de Rio Claro – RJ.</td>
-          </tr>
-          <tr>
-            <td><strong>Efetivos: <code>*</code> e <code>**</code></strong></td>
-            <td>Marcações legais do quadro permanente: <code>*</code> indica <em>Cargo em Extinção</em> (na vacância) e <code>**</code> indica <em>Cargo Extinto</em>.</td>
+            <td><strong>Anexo I (SS/CC), Anexo II (FG) &amp; Efetivos</strong></td>
+            <td>Cargos de Subsídio, Comissão (CC-01 a CC-08), Funções Gratificadas e efetivos (<code>*</code> Em Extinção e <code>**</code> Extinto) da estrutura legal de Rio Claro – RJ.</td>
           </tr>
           <tr>
             <td><strong>Memorando vs. Ofício</strong></td>
             <td><em>Memorando</em> tramita internamente entre setores da Prefeitura. <em>Ofício</em> destina-se a órgãos externos, autoridades ou cidadãos.</td>
           </tr>
           <tr>
-            <td><strong>Timbrado A4 &amp; PII Masking</strong></td>
-            <td><em>Timbrado</em> traz o brasão oficial de Rio Claro em A4. <em>PII Masking</em> mascara CPFs e e-mails antes de consultar a IA (LGPD).</td>
-          </tr>
-          <tr>
             <td><strong>SEI-RJ (Modo SEI &amp; HTML Limpo)</strong></td>
             <td>Modo que vincula processos <code>SEI-XXXXXX/XXXXXX/AAAA</code>, delega a numeração ao SEI-RJ e copia HTML limpo para o Editor Interno do SEI.</td>
-          </tr>
-          <tr>
-            <td><strong>Busca Global (<code>Ctrl+K</code>)</strong></td>
-            <td>Barra única que pesquisa simultaneamente documentos do Livro (inclusive Nº SEI), modelos setoriais, servidores/matrículas e tópicos do Guia.</td>
-          </tr>
-          <tr>
-            <td><strong>Escudo LGPD &amp; Modo 100% Local</strong></td>
-            <td>Proteção que mascara 11 categorias de dados pessoais localmente antes da IA e permite processar expedientes em Segredo de Justiça sem envio à nuvem.</td>
-          </tr>
-          <tr>
-            <td><strong>Ler &amp; Responder + Suporte IA Arrastável</strong></td>
-            <td>Triagem de expedientes que antecipa planos de ação por órgão abrindo direto no Redator, somada ao chat flutuante arrastável com <em>Visão Contextual da Tela (Escudo LGPD)</em>.</td>
           </tr>
           <tr>
             <td><strong>Assessoria &amp; Pasta da Chefia</strong></td>
@@ -1066,15 +1140,11 @@ export function buildGuiaAjudaPrintHtml(options: PrintGuiaOptions): string {
           </tr>
           <tr>
             <td><strong>Não Imprimíveis (<code>¶</code>) &amp; <code>Aa Itens</code></strong></td>
-            <td>Recursos do Modo Avançado que exibem espaços/quebras durante a revisão (sem sair no PDF) e permitem escolher a fonte (Arial, Times ou Calibri) e o tamanho para cada parte do documento ou para todos de uma vez.</td>
+            <td>Recursos do Modo Avançado que exibem espaços/quebras durante a revisão (sem sair no PDF) e personalizam fonte e tamanho por item ou em todo o documento.</td>
           </tr>
           <tr>
-            <td><strong>Matrícula nº &amp; Vocativo Editável</strong></td>
-            <td>Identificação funcional impressa sob o cargo do signatário (Individual ou Dupla) e escolha/edição livre do chamamento inicial do documento.</td>
-          </tr>
-          <tr>
-            <td><strong>Nuvem Multi-Dispositivo &amp; Remontagem 100% Fiel (GAS v4.6)</strong></td>
-            <td>Grava em nuvem corpo integral + retrato visual/assinaturas/comissões (<code>Conteudo</code>/<code>MetadadosJSON</code>), documentos importados/OCR mantendo o número original (<code>CATALOGAR_DOCUMENTO</code>), Pasta da Chefia (<code>MinutasChefia</code>), Delegações, Logs, Quadro de Vagas/Comissões (<code>ConfigSistema</code>) e Meu Padrão, exigindo confirmação da planilha Google para impedir duplicidades.</td>
+            <td><strong>Nuvem Multi-Dispositivo &amp; Drive (GAS v5.2)</strong></td>
+            <td>Sincroniza em nuvem corpo integral + retrato visual/assinaturas (<code>Conteudo</code>/<code>MetadadosJSON</code>), Dossiês, Pasta da Chefia, Integrações SGEP/SGRH, Logs, Meu Padrão e arquivamento compactado de PDFs no Google Drive.</td>
           </tr>
         </tbody>
       </table>

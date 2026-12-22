@@ -205,12 +205,20 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
       a: 'É o guia passo a passo e suporte em tempo real do servidor: funciona em qualquer tela, acende balões piscando sobre os botões certos da interface e tanto o botão "Ajuda IA" quanto a janela "Suporte IA • Docs PMRC" podem ser arrastados livremente (mouse ou toque). Para economizar requisições com centenas de servidores simultâneos, opera em Modo Econômico Sob Demanda (leitura da tela pausada por padrão — ativada apenas ao clicar em "Diagnosticar" ou ligar "Lendo tela", sempre com Escudo LGPD) e traz atalhos diretos para "Triagem Autos", "Ler & Responder", "Modo SEI-RJ" e o Manual A4.'
     },
     {
-      q: 'Como funciona a Triagem Inteligente de Autos (PDF/OCR 100% Local) em Sindicâncias, PADs, Compras e RH?',
-      a: 'Abra "Triagem de Autos & RH" na Central de Início ou clique em "Triagem PDF/OCR" dentro de qualquer Dossiê em Processos/PAD. Suba vários PDFs multipáginas (até 30 páginas/PDF) ou fotos escaneadas (clique, arraste ou Ctrl+V): o navegador lê cada folha 100% localmente (pdfjs-dist + OCR tesseract.js apenas nas páginas escaneadas). Em seguida, o sistema classifica as peças por folha, mapeia etapas do rito legal, detecta portarias de prorrogação, certidões fiscais vencidas (CND/FGTS/CNDT), documentos faltantes e riscos de nulidade, permitindo "Aplicar ao Dossiê", "Gerar Próxima Peça" / "Abrir Minuta no Redator", exportar "Relatório HTML" e "Arquivar Drive" (PDF compactado).'
+      q: 'Como funciona a Central Inteligente Unificada (Leitura, Triagem & Encaminhamento) e o Radar Automático de Dossiês?',
+      a: 'Clique em "Abrir Central Inteligente" na Central de Início (ou pressione Ctrl+K e digite "triar"). Você pode subir 1 ou vários PDFs multipáginas (OCR 100% local), imagens/prints via Ctrl+V, arquivos Word/ODT/TXT ou colar texto direto. No Modo Automático, o sistema identifica o tipo de expediente (Sindicância, PAD, CAC/TAC, Processo Adm. Lei 14.133/21, RH ou Ofício/Demanda), cruza automaticamente com seus Processos & Dossiês (permitindo atualizar um dossiê existente ou criar um novo pré-preenchido em 1 clique), monta a Sequência Sugerida de Encaminhamento, permite "Perguntar aos Autos" e abre a minuta pronta no Redator Oficial.'
     },
     {
       q: 'Como funciona o Editor Visual de Revisão LGPD para PDFs e imagens (com destruição irreversível de pixels)?',
-      a: 'Ao subir PDFs ou imagens (PNG/JPG/WebP, inclusive via Ctrl+V) no módulo "Ler & Responder", o OCR 100% local detecta automaticamente dados pessoais sensíveis (CPF, CNPJ, RG, CNS, PIS, e-mail, telefone, CEP, matrícula, dados bancários, senhas e blocos à direita de rótulos como "Interessado:", "Paciente:", "Assinado por"), preservando leis e decretos públicos (ex.: 13.709/2018, 12.527/2011). Antes de enviar à IA, abre-se o Editor Visual LGPD com Pincel (P/M/G), Retângulo, Ajustar/Mover/Redimensionar, margem fina, Ctrl+Z e modo Tarja Preta ("LGPD") ou Mosaico — destruindo irreversivelmente os pixels reais no canvas (sem EXIF) após sua confirmação obrigatória.'
+      a: 'Em qualquer PDF ou print (PNG/JPG/WebP, inclusive via Ctrl+V) carregado na Central Inteligente (botão "Tarjar LGPD") ou no atalho "Editor Visual LGPD", o OCR 100% local detecta automaticamente dados pessoais sensíveis (CPF, CNPJ, RG, CNS, PIS, e-mail, telefone, CEP, matrícula, dados bancários, senhas e blocos à direita de rótulos como "Interessado:", "Paciente:", "Assinado por"), preservando leis e decretos públicos (ex.: 13.709/2018, 12.527/2011). Você conta com Pincel (P/M/G), Retângulo, Ajustar/Mover/Redimensionar, margem fina, Ctrl+Z e modo Tarja Preta ("LGPD") ou Mosaico — destruindo irreversivelmente os pixels reais no canvas (sem EXIF) após sua confirmação obrigatória.'
+    },
+    {
+      q: 'O que há de novo em Processos & Dossiês (Linha do Tempo das 4 Fases, Termo de Remessa e Radar de Prazos)?',
+      a: 'No módulo "Processos & Dossiês" (Sindicância, PAD, CAC/TAC e Coleções), cada processo exibe uma Linha do Tempo Visual das 4 Fases (com contagem ok/total de peças concluídas nos 22 modelos oficiais MOD-087 a MOD-108) e o botão 1-clique "Termo de Remessa", que gera automaticamente um Despacho de Remessa e Índice Cronológico dos Autos listando todas as peças vinculadas e folhas triadas, abrindo pronto no Redator Oficial. Na Central de Início, o Radar Proativo de Prazos avisa automaticamente (sem consumir IA) quando algum processo está vencido ou vencendo em até 7 dias, com botão imediato para "Pedir Prorrogação (MOD-104)".'
+    },
+    {
+      q: 'Como alternar entre Modo Simples e Modo Completo na Central de Início e usar a Paleta de Comandos (Ctrl+K)?',
+      a: 'Na Central de Início, clique no seletor "Modo Simples / Modo Completo" acima da grade de módulos: o Modo Simples mantém a tela ultra enxuta com os módulos essenciais do dia a dia (salvando sua preferência no navegador), enquanto o Modo Completo exibe também Processos & Dossiês, Integrações e Importar/OCR. Já pressionando Ctrl+K (ou clicando em Buscar), você acessa a Paleta de Comandos: basta digitar ações como "novo ofício", "memorando", "triar pdf", "dossiê", "pasta da chefia", "modo simples" ou "manual a4" e pressionar Enter para executar na hora.'
     },
     {
       q: 'Como configurar modelos gratuitos NVIDIA NIM e o servidor Ollama local no Roteador de IA (Central Técnica)?',
@@ -262,7 +270,7 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
               type="button"
               onClick={handlePrint}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold cursor-pointer transition-colors"
-              title="Imprimir ou Salvar em PDF o Manual Completo A4 Timbrado (todas as 13 seções + FAQ)"
+              title="Imprimir ou Salvar em PDF o Manual Oficial de Capacitação A4 Timbrado (15 seções + Roteiro Prático de Curso + FAQ)"
             >
               <Printer className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Imprimir Manual (A4)</span>
@@ -813,10 +821,10 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div>
                   <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                    Ler, Entender &amp; Responder com IA (Escudo LGPD) + Suporte em Tempo Real
+                    Central Inteligente (Leitura, Triagem &amp; Encaminhamento) + Tarja Visual LGPD
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Antecipe planos de providências e minutas revisáveis a partir de documentos recebidos — para PGM, Gabinete, SMA/DRH, SMF, CGM e todas as Secretarias — com proteção LGPD rígida.
+                    Ferramenta unificada v4.5: leia PDFs (OCR local), prints (Ctrl+V), Word/ODT ou texto colado, tarje dados sensíveis no canvas, cruze com Processos &amp; Dossiês e pergunte aos autos com proteção LGPD rígida.
                   </p>
                 </div>
                 <span className="self-start sm:self-auto px-2 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 rounded border border-emerald-200 dark:border-emerald-800">
@@ -828,9 +836,9 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">1</div>
                   <div>
-                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Envie ou cole o expediente recebido (Extração 100% Local)</h5>
+                    <h5 className="font-semibold text-slate-800 dark:text-slate-200">Envie PDFs, prints (Ctrl+V), Word/ODT ou cole texto (Modo Automático + OCR 100% Local)</h5>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-                      Abra <b>"Ler &amp; Responder agora"</b> (na Central de Início, no topo do Redator, no <code>Ctrl+K</code> ou no pop-up <b>Ajuda IA</b>). Cole o texto do despacho, memorando, ofício, requerimento ou decisão judicial — ou suba um arquivo <code>.pdf</code> digital, <code>.docx</code>, <code>.odt</code>, <code>.doc</code>, <code>.rtf</code> ou <code>.txt</code>. A leitura do arquivo é feita <b>100% localmente</b>, sem enviar arquivos sigilosos para serviços de OCR externos.
+                      Clique em <b>"Abrir Central Inteligente"</b> na Central de Início (ou use <code>Ctrl+K</code> → <em>"triar"</em>). Suba 1 ou vários PDFs multipáginas, fotos/prints via <code>Ctrl+V</code>, <code>.docx</code>, <code>.odt</code>, <code>.txt</code> ou clique em <b>"Colar texto direto"</b>. O navegador executa leitura nativa + OCR local <code>tesseract.js</code> apenas nas páginas escaneadas, detecta o tipo de expediente automaticamente e libera o botão <b>"Tarjar LGPD"</b> (Tarja Preta ou Mosaico irreversível no canvas).
                     </p>
                   </div>
                 </div>
@@ -1241,14 +1249,14 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
                 <div>
                   <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <Scale className="w-5 h-5 text-indigo-500" />
-                    Atos Administrativos de Comissões, PAD & Ajuste de Conduta (CAC/TAC)
+                    Processos &amp; Dossiês — Comissões, Sindicância, PAD, 4 Fases &amp; Termo de Remessa
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    12 modelos em espécie padronizados para Comissões Processantes e Resolução Consensual Disciplinar.
+                    22 modelos disciplinares oficiais (MOD-087 a MOD-108), Linha do Tempo visual das 4 Fases, Radar Proativo de Prazos e Termo de Remessa em 1 clique.
                   </p>
                 </div>
                 <span className="self-start sm:self-auto px-2 py-0.5 text-[10px] font-bold bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 rounded border border-indigo-200 dark:border-indigo-800">
-                  Categoria 8 Oficial
+                  22 Modelos • GAS v5.2
                 </span>
               </div>
 
@@ -1256,10 +1264,10 @@ export const GuiaAjudaModal: React.FC<GuiaAjudaModalProps> = ({
               <div className="bg-indigo-50/70 dark:bg-indigo-950/30 p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800/60 text-xs space-y-2">
                 <h5 className="font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                  Garantias Constitucionais & Fundamentação Jurídica
+                  Garantias Constitucionais, Linha do Tempo &amp; Termo de Remessa (v4.5)
                 </h5>
                 <p className="text-indigo-900 dark:text-indigo-300 leading-relaxed">
-                  Todos os modelos foram redigidos com estrita observância ao <b>Princípio do Devido Processo Legal</b>, <b>Contraditório e Ampla Defesa</b> (CF/88, art. 5º, LV), ao <b>Estatuto dos Servidores Públicos Municipais de Rio Claro/RJ</b> e aos <b>artigos 20, 21 e 26 da LINDB</b> (Decreto-Lei nº 4.657/1942), garantindo segurança jurídica contra anulações processuais.
+                  Todos os modelos seguem o <b>Devido Processo Legal</b>, <b>Contraditório e Ampla Defesa</b> (CF/88, art. 5º, LV), o <b>Estatuto dos Servidores de Rio Claro/RJ</b> e a <b>LINDB (arts. 20, 21 e 26)</b>. No módulo <b>Processos &amp; Dossiês</b>, acompanhe o avanço na <b>Linha do Tempo das 4 Fases</b>, suba PDFs na aba <b>Triagem de Autos (PDF/OCR)</b> e gere o <b>Despacho de Remessa &amp; Índice Cronológico</b> em 1 clique pelo botão <b>"Termo de Remessa"</b> (com opção de arquivamento no Google Drive).
                 </p>
               </div>
 

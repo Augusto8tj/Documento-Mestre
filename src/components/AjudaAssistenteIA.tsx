@@ -57,28 +57,28 @@ function formatModelLabel(fonte?: string | null): string | null {
 }
 
 const SUGESTOES_HERO = [
-  'Passo a passo: como fazer a Triagem de Autos & RH (PDF/OCR local) para conferir prazos, certidões e pendências?',
-  'Passo a passo: como ocultar dados sensíveis no Editor Visual LGPD (PDF ou print Ctrl+V) antes de responder com IA?',
-  'Passo a passo: como conduzir uma Sindicância ou PAD completa nos Dossiês sem risco de nulidade?',
+  'Passo a passo: como usar a Central Inteligente (PDF/OCR/DOCX) para identificar Sindicância/PAD e lançar o Dossiê automaticamente?',
+  'Passo a passo: como acompanhar a Linha do Tempo das 4 Fases e gerar o Termo de Remessa em 1 clique nos Dossiês?',
+  'Passo a passo: como usar a Paleta de Comandos (Ctrl+K) e alternar entre Modo Simples e Modo Completo?',
   'Passo a passo: como usar a Pasta da Chefia para redigir em nome do Prefeito ou Secretário sem queimar número?',
 ];
 
 const SUGESTOES_GUIA: Array<{ categoria: string; perguntas: string[] }> = [
   {
-    categoria: 'Triagem de Autos (PDF/OCR), Dossiês & LGPD',
+    categoria: 'Central Inteligente (OCR), Dossiês & LGPD (v4.5)',
     perguntas: [
-      'Passo a passo: como subir PDFs/folhas na Triagem de Autos (Sindicância/PAD, Compras, RH ou Ofícios) e aplicar ao Dossiê?',
-      'Passo a passo: como usar o Editor Visual LGPD (Pincel, Retângulo, Tarja/Mosaico irreversível) em PDFs e prints Ctrl+V?',
-      'Passo a passo: como seguir a trilha de 4 fases (MOD-087 a MOD-108), controlar prorrogações e arquivar PDFs no Drive?',
+      'Passo a passo: como subir PDFs/Word ou colar texto na Central Inteligente e atualizar ou criar um Dossiê automaticamente?',
+      'Passo a passo: como usar a Tarja Visual LGPD (Pincel, Retângulo, Mosaico irreversível) em PDFs e prints Ctrl+V?',
+      'Passo a passo: como usar a Linha do Tempo das 4 Fases (MOD-087 a MOD-108), o Radar de Prazos e gerar o Termo de Remessa em 1 clique?',
       'Como o Modo 100% Local e o Ollama Local protegem processos sigilosos, saúde/CID e Segredo de Justiça?',
     ],
   },
   {
-    categoria: 'Redator Oficial, Chefia & SEI-RJ',
+    categoria: 'Produtividade v4.5, Redator Oficial, Chefia & SEI-RJ',
     perguntas: [
+      'Passo a passo: como usar a Paleta de Comandos (Ctrl+K), alternar entre Modo Simples e Completo e imprimir o Manual A4?',
       'Passo a passo: como vincular autoridades (Vínculo de Assessoria) e usar a Pasta da Chefia sem queimar número?',
       'Passo a passo: como ativar o Modo SEI-RJ e copiar HTML limpo para o Editor Interno do SEI?',
-      'Como personalizar parágrafos, caracteres ¶, fontes (Aa Itens), vocativo e Matrícula nº nas assinaturas?',
       'Passo a passo: como editar um documento já salvo no Livro de Numeração com registro em auditoria?',
     ],
   },

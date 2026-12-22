@@ -1,17 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ClipboardCheck,
+  ClipboardPaste,
   CloudUpload,
   Download,
+  ExternalLink,
+  EyeOff,
   FileCheck2,
   FilePen,
   FileText,
   FolderOpen,
+  FolderPlus,
   Loader2,
   Lock,
+  MessageSquare,
   ScanEye,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -21,19 +28,31 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DossieMatchCandidato,
   DossieProcesso,
   EtapaRitoTemplate,
   ModoTriagemAutos,
+  STATUS_PROCESSO_LABELS,
+  TIPO_PROCESSO_META,
+  TipoProcessoDossie,
   TriagemAutosArquivoDrive,
   TriagemAutosSalva,
+  calcularSituacaoPrazoDossie,
+  construirNovoDossieDaTriagem,
   getTrilhaRitoPorTipo,
+  localizarDossiesCorrespondentes,
   mesclarTriagemNoDossie,
 } from '../utils/dossiesProcessos';
 import {
+  LocalDocumentLoadResult,
   LocalProcessingProgress,
   processVisualDocumentLocally,
   triggerSafeBlobDownload,
 } from '../utils/localDocumentOcr';
+import { extractLocalTextForTriage } from '../utils/documentUpload';
+import { LgpdVisualConfirmPayload, LgpdVisualRedactionModal } from './LgpdVisualRedactionModal';
+
+export type ModoTriagemEntrada = 'AUTO' | ModoTriagemAutos;
 
 export interface MinutaTriagemRedatorPayload {
   tipoDocumento: string;
@@ -62,25 +81,49 @@ export interface ArchiveAutosPdfResult {
 
 interface LoadedBatchFile {
   id: string;
-  file: File;
+  file?: File;
   nomeArquivo: string;
   tamanhoKb: number;
   totalPaginas: number;
   paginasViaOcr: number;
   paginasTextoNativo: number;
   paginas: Array<{ numero: number; texto: string; metodo: string }>;
+  localDocResult?: LocalDocumentLoadResult;
+  tarjadoLgpd?: boolean;
   arquivadoDrive?: TriagemAutosArquivoDrive;
+}
+
+interface QaMensagem {
+  id: string;
+  pergunta: string;
+  resposta: string;
+  modeloUtilizado?: string;
+  latenciaMs?: number;
 }
 
 export interface TriagemAutosPanelProps {
   /** Dossiê vinculado (quando aberto dentro de Sindicância, PAD, CAC/TAC ou Processo Adm.) */
   dossie?: DossieProcesso | null;
-  /** Modo inicial da triagem */
-  initialModo?: ModoTriagemAutos;
-  /** Permite alternar entre os 4 modos de triagem */
+  /** Lista de dossiês visíveis no escopo para cruzamento automático no modo avulso */
+  dossiesExistentes?: DossieProcesso[];
+  /** Secretaria ativa do usuário para pré-preenchimento ao lançar novo dossiê */
+  activeSecretaria?: string;
+  /** Secretarias disponíveis no escopo do usuário */
+  secretariasDisponiveis?: string[];
+  /** Nome do servidor logado (criadoPor ao lançar novo dossiê) */
+  currentUserNome?: string;
+  /** Modo inicial da triagem ('AUTO' por padrão no modo avulso) */
+  initialModo?: ModoTriagemEntrada;
+  /** Permite alternar entre os modos de triagem */
   allowSwitchModo?: boolean;
-  /** Callback para salvar a triagem aplicada no Dossiê */
+  /** Callback para salvar a triagem aplicada no Dossiê atual */
   onSaveDossie?: (dossieAtualizado: DossieProcesso) => void;
+  /** Callback para criar e abrir um novo Dossiê lançado a partir da triagem */
+  onCreateAndOpenDossie?: (novoDossie: DossieProcesso, gerarEtapa?: EtapaRitoTemplate) => void;
+  /** Callback para atualizar um Dossiê existente encontrado no radar e abri-lo */
+  onUpdateAndOpenDossie?: (dossieAtualizado: DossieProcesso, gerarEtapa?: EtapaRitoTemplate) => void;
+  /** Callback para abrir diretamente um Dossiê existente pelo ID */
+  onAbrirDossieExistente?: (dossieId: string) => void;
   /** Callback para gerar diretamente uma etapa da trilha do Dossiê no Redator */
   onGerarEtapaNoRedator?: (dossie: DossieProcesso, etapa: EtapaRitoTemplate) => void;
   /** Callback para abrir a minuta sugerida (ofício/despacho/cobrança RH) direto no Redator Oficial */
@@ -92,10 +135,15 @@ export interface TriagemAutosPanelProps {
 }
 
 const MODO_TABS: Array<{
-  id: ModoTriagemAutos;
+  id: ModoTriagemEntrada;
   label: string;
   hint: string;
 }> = [
+  {
+    id: 'AUTO',
+    label: 'Automático',
+    hint: 'Identifica sozinho se é Sindicância, PAD, CAC/TAC, Processo Adm., Requerimento RH ou Ofício e aponta o próximo passo.',
+  },
   {
     id: 'SINDICANCIA_PAD',
     label: 'Sindicância / PAD',
@@ -103,23 +151,30 @@ const MODO_TABS: Array<{
   },
   {
     id: 'PROCESSO_ADM',
-    label: 'Processo Adm. & Contratos',
+    label: 'Processo Adm.',
     hint: 'Audita checklist (DFD/TR, cotações, dotação, CNDs vencidas, parecer jurídico e vigência contratual).',
   },
   {
     id: 'REQUERIMENTO_RH',
-    label: 'Requerimento RH (SGEP/SGRH)',
+    label: 'Requerimento RH',
     hint: 'Confere comprovantes de férias, licenças, progressão ou averbação e lista exatamente o que falta cobrar.',
   },
   {
     id: 'OFICIO_DEMANDA',
-    label: 'Ofício / Demanda Externa',
+    label: 'Ofício / Demanda',
     hint: 'Lê demandas de MP, TCE, Judiciário ou Secretarias, detecta prazos expressos e prepara a resposta.',
   },
 ];
 
-function inferModoFromDossie(dossie?: DossieProcesso | null): ModoTriagemAutos {
-  if (!dossie) return 'SINDICANCIA_PAD';
+const MODO_RESULTADO_LABEL: Record<ModoTriagemAutos, string> = {
+  SINDICANCIA_PAD: 'Sindicância / PAD / Disciplinar',
+  PROCESSO_ADM: 'Processo Administrativo & Contratos',
+  REQUERIMENTO_RH: 'Requerimento Funcional (RH)',
+  OFICIO_DEMANDA: 'Ofício / Demanda Externa',
+};
+
+function inferModoFromDossie(dossie?: DossieProcesso | null): ModoTriagemEntrada {
+  if (!dossie) return 'AUTO';
   if (dossie.tipo === 'PROCESSO_ADM') return 'PROCESSO_ADM';
   return 'SINDICANCIA_PAD';
 }
@@ -158,294 +213,468 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function exportarRelatorioTriagemHtml(triagem: TriagemAutosSalva, tituloContexto: string): void {
-  const html = `<!doctype html>
+function exportRelatorioTriagemHtml(triagem: TriagemAutosSalva, dossie?: DossieProcesso | null) {
+  const titulo = dossie?.titulo || triagem.tituloSugerido || 'Triagem Inteligente de Autos';
+  const subtitulo = dossie
+    ? `${dossie.numeroProcesso || 'Sem nº SEI'} · ${dossie.portariaInstauracao || 'Sem portaria'} · ${dossie.secretaria}`
+    : `Modo: ${MODO_RESULTADO_LABEL[triagem.modo] || triagem.modo}`;
+
+  const pecasRows = (triagem.pecasIdentificadas || [])
+    .map(
+      (p, i) => `
+      <tr>
+        <td>${i + 1}</td>
+        <td><strong>${escapeHtml(p.tipoPeca)}</strong><br/><span class="muted">${escapeHtml(p.arquivo)} (${escapeHtml(p.folhas)})</span></td>
+        <td>${escapeHtml(p.numeroDocumento || '—')}</td>
+        <td>${escapeHtml(p.dataDocumento || '—')}</td>
+        <td>${escapeHtml(p.situacao)}</td>
+        <td>${escapeHtml(p.resumo)}</td>
+      </tr>`
+    )
+    .join('');
+
+  const pendenciasHtml =
+    (triagem.pendencias || []).length > 0
+      ? (triagem.pendencias || [])
+          .map(
+            (p) => `
+          <div class="card">
+            <div class="card-title">[${escapeHtml(p.severidade)} · ${escapeHtml(p.categoria)}] ${escapeHtml(p.titulo)}</div>
+            <p>${escapeHtml(p.descricao)}</p>
+            ${p.acaoRecomendada ? `<p class="muted"><strong>Ação recomendada:</strong> ${escapeHtml(p.acaoRecomendada)}</p>` : ''}
+          </div>`
+          )
+          .join('')
+      : '<p class="muted">Nenhuma pendência crítica registrada nesta triagem.</p>';
+
+  const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8" />
-<title>Relatório de Triagem dos Autos — ${escapeHtml(tituloContexto)}</title>
+<title>Relatório de Triagem — ${escapeHtml(titulo)}</title>
 <style>
-  body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; max-width: 960px; margin: 28px auto; padding: 0 20px; line-height: 1.5; }
-  h1 { font-size: 20px; margin: 0 0 6px; }
-  h2 { font-size: 15px; margin: 24px 0 10px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
-  .meta { font-size: 12px; color: #475569; margin-bottom: 18px; }
-  .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px; background: #f8fafc; margin-bottom: 14px; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; max-width: 960px; margin: 32px auto; padding: 0 24px; line-height: 1.5; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; color: #334155; margin: 24px 0 10px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }
+  .muted { color: #64748b; font-size: 12px; }
+  .summary { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; margin-top: 14px; }
+  .card { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; margin-bottom: 8px; }
+  .card-title { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th, td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; vertical-align: top; }
-  th { background: #f1f5f9; }
-  .alta { color: #b91c1c; font-weight: bold; }
-  .media { color: #b45309; font-weight: bold; }
-  .ok { color: #15803d; font-weight: bold; }
+  th, td { border: 1px solid #e2e8f0; padding: 8px; text-align: left; vertical-align: top; }
+  th { background: #f1f5f9; font-weight: 600; }
+  @media print { body { margin: 12px; } }
 </style>
 </head>
 <body>
-  <h1>Relatório de Triagem Inteligente de Autos</h1>
-  <div class="meta">
-    ${escapeHtml(tituloContexto)} · Gerado em ${escapeHtml(formatDateTimeBr(triagem.ultimaTriagemEm))} ·
-    ${triagem.totalArquivosLidos} arquivo(s) · ${triagem.totalPaginasLidas} página(s) (${triagem.paginasViaOcr} via OCR local) ·
-    Motor: ${escapeHtml(triagem.modeloUtilizado)}
+  <h1>Relatório de Triagem de Autos &amp; Documentos</h1>
+  <div class="muted">${escapeHtml(titulo)} · ${escapeHtml(subtitulo)}</div>
+  <div class="muted">Gerado em ${escapeHtml(formatDateTimeBr(triagem.ultimaTriagemEm))} · Motor: ${escapeHtml(triagem.modeloUtilizado)} · ${triagem.totalArquivosLidos} arquivo(s), ${triagem.totalPaginasLidas} pág. (${triagem.paginasViaOcr} via OCR local)</div>
+
+  <div class="summary">
+    <div><strong>Estado Atual:</strong> ${escapeHtml(triagem.faseAtualResumo)}</div>
+    <p>${escapeHtml(triagem.resumoSituacao)}</p>
+    <div><strong>Análise de Prazos:</strong> ${escapeHtml(triagem.analisePrazos)}</div>
+    <div style="margin-top:6px;"><strong>Próxima Ação Sugerida:</strong> ${escapeHtml(triagem.proximaAcaoSugerida)}</div>
   </div>
-  <div class="box">
-    <strong>Fase / Estado Atual:</strong> ${escapeHtml(triagem.faseAtualResumo)}<br/>
-    <strong>Nível de Risco:</strong> ${escapeHtml(triagem.nivelRiscoGeral)}<br/>
-    <strong>Situação Geral:</strong> ${escapeHtml(triagem.resumoSituacao)}<br/>
-    <strong>Análise de Prazos:</strong> ${escapeHtml(triagem.analisePrazos)}<br/>
-    <strong>Próxima Ação Sugerida:</strong> ${escapeHtml(triagem.proximaAcaoSugerida)}
-  </div>
-  <h2>Pendências, Riscos e Alertas (${triagem.pendencias.length})</h2>
-  ${
-    triagem.pendencias.length === 0
-      ? '<p class="ok">Nenhuma pendência crítica localizada nesta triagem.</p>'
-      : `<table><thead><tr><th>Severidade</th><th>Categoria</th><th>Pendência</th><th>Ação Recomendada</th></tr></thead><tbody>${triagem.pendencias
-          .map(
-            (p) =>
-              `<tr><td class="${p.severidade === 'ALTA' ? 'alta' : 'media'}">${escapeHtml(p.severidade)}</td><td>${escapeHtml(
-                p.categoria
-              )}</td><td><strong>${escapeHtml(p.titulo)}</strong><br/>${escapeHtml(p.descricao)}</td><td>${escapeHtml(
-                p.acaoRecomendada || '—'
-              )}</td></tr>`
-          )
-          .join('')}</tbody></table>`
-  }
-  <h2>Inventário das Peças Identificadas (${triagem.pecasIdentificadas.length})</h2>
+
+  <h2>Pendências e Riscos Identificados (${(triagem.pendencias || []).length})</h2>
+  ${pendenciasHtml}
+
+  <h2>Inventário das Peças Localizadas (${(triagem.pecasIdentificadas || []).length})</h2>
   <table>
-    <thead><tr><th>Arquivo / Folhas</th><th>Tipo de Peça</th><th>Nº / Data</th><th>Situação</th><th>Resumo</th></tr></thead>
-    <tbody>
-      ${triagem.pecasIdentificadas
-        .map(
-          (pc) =>
-            `<tr><td>${escapeHtml(pc.arquivo)}<br/><small>${escapeHtml(pc.folhas)}</small></td><td><strong>${escapeHtml(
-              pc.tipoPeca
-            )}</strong></td><td>${escapeHtml(pc.numeroDocumento || '—')}<br/>${escapeHtml(
-              pc.dataDocumento || ''
-            )}</td><td>${escapeHtml(pc.situacao)}</td><td>${escapeHtml(pc.resumo)}</td></tr>`
-        )
-        .join('')}
-    </tbody>
+    <thead>
+      <tr><th>#</th><th>Peça / Arquivo</th><th>Número</th><th>Data</th><th>Situação</th><th>Resumo</th></tr>
+    </thead>
+    <tbody>${pecasRows || '<tr><td colspan="6">Nenhuma peça listada.</td></tr>'}</tbody>
   </table>
 </body>
 </html>`;
+
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const slug = tituloContexto
+  const slug = titulo
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_|_$/g, '')
     .slice(0, 48);
-  triggerSafeBlobDownload(blob, `triagem_autos_${slug || 'pmrc'}.html`);
+  triggerSafeBlobDownload(blob, `relatorio_triagem_${slug || 'autos'}.html`);
+}
+
+function isVisualOcrFile(file: File): boolean {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  return (
+    ext === 'pdf' ||
+    file.type === 'application/pdf' ||
+    ['jpg', 'jpeg', 'png', 'webp'].includes(ext) ||
+    file.type.startsWith('image/')
+  );
 }
 
 export const TriagemAutosPanel: React.FC<TriagemAutosPanelProps> = ({
-  dossie = null,
+  dossie,
+  dossiesExistentes = [],
+  activeSecretaria = '',
+  secretariasDisponiveis = [],
+  currentUserNome = 'Servidor',
   initialModo,
   allowSwitchModo = true,
   onSaveDossie,
+  onCreateAndOpenDossie,
+  onUpdateAndOpenDossie,
+  onAbrirDossieExistente,
   onGerarEtapaNoRedator,
   onAbrirMinutaNoRedator,
   onArchivePdfToDrive,
   driveConfigurado = false,
   onShowToast,
 }) => {
-  const [modo, setModo] = useState<ModoTriagemAutos>(initialModo || inferModoFromDossie(dossie));
-  const [filesLoaded, setFilesLoaded] = useState<LoadedBatchFile[]>([]);
+  const [modo, setModo] = useState<ModoTriagemEntrada>(
+    initialModo || (dossie ? inferModoFromDossie(dossie) : 'AUTO')
+  );
+  const [batchFiles, setBatchFiles] = useState<LoadedBatchFile[]>([]);
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pastedText, setPastedText] = useState('');
+  const [pastedTitle, setPastedTitle] = useState('');
+  const [isReadingOcr, setIsReadingOcr] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState<LocalProcessingProgress | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [skipAutoOcr, setSkipAutoOcr] = useState(false);
-  const [ocrRunning, setOcrRunning] = useState(false);
-  const [ocrProgress, setOcrProgress] = useState<{
-    fileIndex: number;
-    fileTotal: number;
-    fileName: string;
-    detail: LocalProcessingProgress | null;
-  } | null>(null);
+  const [archivingFileId, setArchivingFileId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [avisoMsg, setAvisoMsg] = useState('');
 
+  // Preferências LGPD / privacidade
   const [mascararLgpd, setMascararLgpd] = useState(true);
-  const [priorizarOllamaLocal, setPriorizarOllamaLocal] = useState(Boolean(dossie?.sigiloso ?? true));
+  const [priorizarOllamaLocal, setPriorizarOllamaLocal] = useState(Boolean(dossie?.sigiloso));
   const [somenteLocal, setSomenteLocal] = useState(false);
 
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [analysisNotice, setAnalysisNotice] = useState<string | null>(null);
-  const [triagemAtual, setTriagemAtual] = useState<TriagemAutosSalva | null>(dossie?.triagemAutos || null);
-  const [archivingFileId, setArchivingFileId] = useState<string | null>(null);
-  const [appliedSummary, setAppliedSummary] = useState<string | null>(null);
+  // Modal de Revisão Visual LGPD (tarja/mosaico irreversível)
+  const [visualRedactionTargetId, setVisualRedactionTargetId] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  // Resultado da triagem (inicializa com a última salva no dossiê, se houver)
+  const [triagem, setTriagem] = useState<TriagemAutosSalva | null>(dossie?.triagemAutos || null);
+  const [activeResultTab, setActiveResultTab] = useState<
+    'pendencias' | 'pecas' | 'checklist' | 'dados' | 'minuta' | 'perguntar'
+  >('pendencias');
+  const [appliedSummary, setAppliedSummary] = useState<string>('');
+
+  // Radar de Processos & Dossiês (modo avulso)
+  const [forceCreateNewDossie, setForceCreateNewDossie] = useState(false);
+  const [selectedMatchId, setSelectedMatchId] = useState<string>('');
+  const [draftTipo, setDraftTipo] = useState<TipoProcessoDossie>('SINDICANCIA');
+  const [draftTitulo, setDraftTitulo] = useState('');
+  const [draftNumeroProc, setDraftNumeroProc] = useState('');
+  const [draftPortaria, setDraftPortaria] = useState('');
+  const [draftDataInst, setDraftDataInst] = useState('');
+  const [draftPrazoDias, setDraftPrazoDias] = useState(30);
+  const [draftSecretaria, setDraftSecretaria] = useState(activeSecretaria || secretariasDisponiveis[0] || '');
+  const [draftSigiloso, setDraftSigiloso] = useState(true);
+  const [dossieLaunchedMsg, setDossieLaunchedMsg] = useState('');
+
+  // Perguntas sob demanda (Q&A sobre os documentos)
+  const [qaInput, setQaInput] = useState('');
+  const [isAskingQa, setIsAskingQa] = useState(false);
+  const [qaMensagens, setQaMensagens] = useState<QaMensagem[]>([]);
+  const [qaError, setQaError] = useState('');
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const ocrAbortRef = useRef<AbortController | null>(null);
 
-  // Sincroniza quando o usuário troca de Dossiê no painel lateral
   useEffect(() => {
-    setTriagemAtual(dossie?.triagemAutos || null);
-    setModo(initialModo || inferModoFromDossie(dossie));
-    setPriorizarOllamaLocal(Boolean(dossie?.sigiloso ?? true));
-    setAppliedSummary(null);
-    setAnalysisError(null);
-    setAnalysisNotice(null);
-  }, [dossie?.id, initialModo]);
+    if (dossie) {
+      setTriagem(dossie.triagemAutos || null);
+      setPriorizarOllamaLocal(Boolean(dossie.sigiloso));
+      if (!initialModo) {
+        setModo(inferModoFromDossie(dossie));
+      }
+      setAppliedSummary('');
+    }
+  }, [dossie?.id]);
 
-  const trilhaDossie = useMemo(
-    () => (dossie ? getTrilhaRitoPorTipo(dossie.tipo) : []),
-    [dossie]
+  // Calcula correspondências com Dossiês existentes no modo avulso
+  const dossieMatches: DossieMatchCandidato[] = useMemo(() => {
+    if (dossie || !triagem) return [];
+    return localizarDossiesCorrespondentes(triagem, dossiesExistentes);
+  }, [dossie, triagem, dossiesExistentes]);
+
+  // Sincroniza formulário rápido de lançamento sempre que chegar nova triagem
+  useEffect(() => {
+    if (!triagem || dossie) return;
+    const ex = triagem.dadosExtraidos || {};
+    const tipoDef: TipoProcessoDossie =
+      triagem.tipoDossieSugerido ||
+      (triagem.modo === 'SINDICANCIA_PAD' ? 'SINDICANCIA' : 'PROCESSO_ADM');
+    const meta = TIPO_PROCESSO_META[tipoDef];
+    setDraftTipo(tipoDef);
+    setDraftTitulo(
+      triagem.tituloSugerido ||
+        [meta.sigla, ex.portariaInstauracao || ex.numeroProcesso, ex.investigadoNome ? `— ${ex.investigadoNome}` : '']
+          .filter(Boolean)
+          .join(' ') ||
+        `${meta.label} (${new Date().toLocaleDateString('pt-BR')})`
+    );
+    setDraftNumeroProc(ex.numeroProcesso || triagem.minutaSugerida?.referencia || '');
+    setDraftPortaria(ex.portariaInstauracao || '');
+    setDraftDataInst(ex.dataInstauracao || new Date().toISOString().slice(0, 10));
+    setDraftPrazoDias(triagem.prazoDiasSugerido || meta.prazoPadraoDias);
+    setDraftSecretaria(activeSecretaria || secretariasDisponiveis[0] || '');
+    setDraftSigiloso(
+      triagem.sigilosoSugerido ?? (tipoDef === 'SINDICANCIA' || tipoDef === 'PAD' || tipoDef === 'CAC_TAC')
+    );
+    setForceCreateNewDossie(false);
+    setDossieLaunchedMsg('');
+    if (dossieMatches.length > 0) {
+      setSelectedMatchId(dossieMatches[0].dossie.id);
+    } else {
+      setSelectedMatchId('');
+    }
+  }, [triagem, dossie]);
+
+  const trilhaAtiva = useMemo(() => {
+    if (dossie) return getTrilhaRitoPorTipo(dossie.tipo);
+    const tipoRef = triagem?.tipoDossieSugerido || draftTipo;
+    return tipoRef ? getTrilhaRitoPorTipo(tipoRef) : [];
+  }, [dossie, triagem?.tipoDossieSugerido, draftTipo]);
+
+  const proximaEtapaObj = useMemo(() => {
+    if (!triagem?.proximaEtapaId) return undefined;
+    return trilhaAtiva.find((e) => e.id === triagem.proximaEtapaId);
+  }, [triagem?.proximaEtapaId, trilhaAtiva]);
+
+  const visualRedactionTarget = useMemo(
+    () => batchFiles.find((b) => b.id === visualRedactionTargetId) || null,
+    [batchFiles, visualRedactionTargetId]
   );
 
-  const totalPaginasBatch = useMemo(
-    () => filesLoaded.reduce((acc, f) => acc + f.totalPaginas, 0),
-    [filesLoaded]
-  );
-  const totalOcrBatch = useMemo(
-    () => filesLoaded.reduce((acc, f) => acc + f.paginasViaOcr, 0),
-    [filesLoaded]
+  const shouldShowDossieRadar = useMemo(() => {
+    if (dossie || !triagem) return false;
+    if (!onCreateAndOpenDossie && !onUpdateAndOpenDossie) return false;
+    return (
+      triagem.modo === 'SINDICANCIA_PAD' ||
+      triagem.modo === 'PROCESSO_ADM' ||
+      Boolean(triagem.tipoDossieSugerido) ||
+      dossieMatches.length > 0
+    );
+  }, [dossie, triagem, onCreateAndOpenDossie, onUpdateAndOpenDossie, dossieMatches.length]);
+
+  const totalPaginasLote = useMemo(
+    () => batchFiles.reduce((acc, f) => acc + f.totalPaginas, 0),
+    [batchFiles]
   );
 
-  const processIncomingFiles = async (fileList: FileList | File[]) => {
-    const incoming = Array.from(fileList || []).filter((f) => {
-      const lower = (f.name || '').toLowerCase();
-      return (
-        f.type === 'application/pdf' ||
-        f.type.startsWith('image/') ||
-        /\.(pdf|png|jpe?g|webp)$/i.test(lower)
-      );
-    });
+  const totalOcrLote = useMemo(
+    () => batchFiles.reduce((acc, f) => acc + f.paginasViaOcr, 0),
+    [batchFiles]
+  );
 
-    if (incoming.length === 0) {
-      onShowToast?.('Selecione arquivos PDF ou imagens (PNG, JPG, WebP) dos autos.', 'Formato não suportado', true);
+  const handleFilesSelected = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList || []).filter((f) => f && f.size > 0);
+    if (files.length === 0) return;
+
+    const espacoRestante = Math.max(0, 25 - batchFiles.length);
+    if (espacoRestante === 0) {
+      setErrorMsg('Limite máximo de 25 arquivos por lote atingido.');
       return;
     }
 
-    const capped = incoming.slice(0, Math.max(1, 25 - filesLoaded.length));
-    const abortCtrl = new AbortController();
-    ocrAbortRef.current = abortCtrl;
-    setOcrRunning(true);
-    setAnalysisError(null);
+    const selecionados = files.slice(0, espacoRestante);
+    setErrorMsg('');
+    setAvisoMsg('');
+    setIsReadingOcr(true);
 
-    const processed: LoadedBatchFile[] = [];
+    const controller = new AbortController();
+    ocrAbortRef.current = controller;
+
+    const novosItens: LoadedBatchFile[] = [];
+
     try {
-      for (let i = 0; i < capped.length; i++) {
-        if (abortCtrl.signal.aborted) break;
-        const f = capped[i];
-        setOcrProgress({
-          fileIndex: i + 1,
-          fileTotal: capped.length,
-          fileName: f.name,
-          detail: {
-            phase: 'LOADING',
-            currentPage: 1,
-            totalPages: 1,
-            percent: 5,
-            message: `Lendo "${f.name}" 100% no navegador...`,
-          },
-        });
+      for (let i = 0; i < selecionados.length; i++) {
+        if (controller.signal.aborted) break;
+        const file = selecionados[i];
 
-        try {
-          const res = await processVisualDocumentLocally(f, {
-            signal: abortCtrl.signal,
-            skipAutoOcr,
+        if (isVisualOcrFile(file)) {
+          const result = await processVisualDocumentLocally(file, {
             maxPages: 30,
-            onProgress: (detail) => {
+            signal: controller.signal,
+            onProgress: (p) => {
               setOcrProgress({
-                fileIndex: i + 1,
-                fileTotal: capped.length,
-                fileName: f.name,
-                detail,
+                ...p,
+                message: `[${i + 1}/${selecionados.length}] ${file.name} — ${p.message}`,
               });
             },
           });
 
-          processed.push({
-            id: `batch-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-            file: f,
-            nomeArquivo: res.fileName,
-            tamanhoKb: Math.max(1, Math.round(f.size / 1024)),
-            totalPaginas: res.totalPages,
-            paginasViaOcr: res.ocrPagesCount,
-            paginasTextoNativo: res.nativePagesCount,
-            paginas: res.pages.map((p) => ({
+          const paginasViaOcr = result.pages.filter((p) => p.extractionMethod === 'OCR_LOCAL').length;
+          const paginasTextoNativo = result.pages.length - paginasViaOcr;
+
+          novosItens.push({
+            id: `file-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            file,
+            nomeArquivo: file.name,
+            tamanhoKb: Math.max(1, Math.round(file.size / 1024)),
+            totalPaginas: result.pages.length,
+            paginasViaOcr,
+            paginasTextoNativo,
+            paginas: result.pages.map((p) => ({
               numero: p.pageNumber,
               texto: p.rawText || '',
               metodo: p.extractionMethod,
             })),
+            localDocResult: result,
           });
-        } catch (err: any) {
-          onShowToast?.(
-            `Não foi possível ler "${f.name}": ${err?.message || 'erro no OCR local'}`,
-            'Aviso na Leitura',
-            true
-          );
+        } else {
+          // DOCX, ODT, DOC, RTF, TXT, HTML, CSV — leitura 100% local via documentUpload
+          setOcrProgress({
+            phase: 'LOADING',
+            currentPage: i + 1,
+            totalPages: selecionados.length,
+            percent: Math.round(((i + 0.5) / selecionados.length) * 100),
+            message: `[${i + 1}/${selecionados.length}] Lendo ${file.name} localmente...`,
+          });
+
+          const extRes = await extractLocalTextForTriage(file);
+          novosItens.push({
+            id: `file-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            file,
+            nomeArquivo: file.name,
+            tamanhoKb: Math.max(1, Math.round(file.size / 1024)),
+            totalPaginas: extRes.paginas || 1,
+            paginasViaOcr: 0,
+            paginasTextoNativo: extRes.paginas || 1,
+            paginas: [
+              {
+                numero: 1,
+                texto: extRes.texto || '',
+                metodo: 'texto_nativo',
+              },
+            ],
+          });
         }
       }
 
-      if (processed.length > 0) {
-        setFilesLoaded((prev) => [...prev, ...processed]);
-        const pagCount = processed.reduce((a, x) => a + x.totalPaginas, 0);
+      if (novosItens.length > 0) {
+        setBatchFiles((prev) => [...prev, ...novosItens]);
         onShowToast?.(
-          `${processed.length} arquivo(s) lido(s) localmente (${pagCount} página(s)). Clique em "Fazer Triagem dos Autos" para analisar.`,
-          'Leitura Local Concluída'
+          `${novosItens.length} documento(s) lido(s) localmente. Clique em "Analisar e Encaminhar" para iniciar.`,
+          'Leitura local concluída'
         );
       }
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || String(err?.message || '').toLowerCase().includes('cancelad')) {
+        setAvisoMsg('Leitura local interrompida pelo usuário. Os arquivos já concluídos foram mantidos na fila.');
+      } else {
+        setErrorMsg(err?.message || 'Erro ao ler um dos arquivos enviados.');
+      }
     } finally {
-      ocrAbortRef.current = null;
-      setOcrRunning(false);
+      setIsReadingOcr(false);
       setOcrProgress(null);
+      ocrAbortRef.current = null;
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  // Suporte a Ctrl+V de prints/imagens dos autos
+  // Suporte a Ctrl+V de imagem/print diretamente na Central Unificada
   useEffect(() => {
-    const handlePaste = (e: ClipboardEvent) => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT')) return;
       const items = e.clipboardData?.items;
-      if (!items || ocrRunning) return;
-      const files: File[] = [];
+      if (!items) return;
+      const pastedFiles: File[] = [];
       for (let i = 0; i < items.length; i++) {
         if (items[i].kind === 'file') {
           const f = items[i].getAsFile();
-          if (f) files.push(f);
+          if (f) pastedFiles.push(f);
         }
       }
-      if (files.length > 0) {
+      if (pastedFiles.length > 0) {
         e.preventDefault();
-        processIncomingFiles(files);
+        handleFilesSelected(pastedFiles);
       }
     };
-    window.addEventListener('paste', handlePaste);
-    return () => window.removeEventListener('paste', handlePaste);
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
   });
 
+  const handleCancelOcr = () => {
+    ocrAbortRef.current?.abort();
+  };
+
+  const handleRemoveFile = (id: string) => {
+    setBatchFiles((prev) => prev.filter((f) => f.id !== id));
+  };
+
+  const handleClearBatch = () => {
+    setBatchFiles([]);
+    setPastedText('');
+    setPastedTitle('');
+    setErrorMsg('');
+    setAvisoMsg('');
+  };
+
+  const handleConfirmVisualRedaction = (payload: LgpdVisualConfirmPayload) => {
+    if (!visualRedactionTargetId) return;
+    setBatchFiles((prev) =>
+      prev.map((item) => {
+        if (item.id !== visualRedactionTargetId) return item;
+        return {
+          ...item,
+          tarjadoLgpd: true,
+          paginas: [
+            {
+              numero: 1,
+              texto: payload.sanitizedText || item.paginas.map((p) => p.texto).join('\n'),
+              metodo: 'sanitizado_visual_lgpd',
+            },
+          ],
+        };
+      })
+    );
+    setVisualRedactionTargetId(null);
+    onShowToast?.(
+      `Proteção visual aplicada (${payload.totalVisualRedactions} tarja(s) + ${payload.totalMaskedTextItems} mascaramento(s) LGPD).`,
+      'Documento tarjado'
+    );
+  };
+
   const handleExecutarTriagem = async () => {
-    if (filesLoaded.length === 0) {
-      onShowToast?.('Envie ao menos um PDF ou imagem dos autos antes de iniciar a triagem.', 'Sem Documentos', true);
+    const temTextoColado = pastedText.trim().length >= 15;
+    if (batchFiles.length === 0 && !temTextoColado) {
+      setErrorMsg('Adicione ao menos um arquivo (PDF, imagem, Word/ODT) ou cole um texto antes de analisar.');
       return;
     }
 
-    setAnalyzing(true);
-    setAnalysisError(null);
-    setAnalysisNotice(null);
-    setAppliedSummary(null);
+    setErrorMsg('');
+    setAvisoMsg('');
+    setAppliedSummary('');
+    setDossieLaunchedMsg('');
+    setQaMensagens([]);
+    setIsAnalyzing(true);
 
     try {
-      const payload = {
-        modo,
-        documentos: filesLoaded.map((f) => ({
-          nomeArquivo: f.nomeArquivo,
-          totalPaginas: f.totalPaginas,
-          paginasViaOcr: f.paginasViaOcr,
-          paginas: f.paginas,
+      const docsPayload = batchFiles.map((f) => ({
+        nomeArquivo: f.nomeArquivo,
+        totalPaginas: f.totalPaginas,
+        paginasViaOcr: f.paginasViaOcr,
+        paginas: f.paginas.map((p) => ({
+          numero: p.numero,
+          texto: p.texto,
+          metodo: p.metodo,
         })),
-        contextoDossie: dossie
-          ? {
-              tipo: dossie.tipo,
-              titulo: dossie.titulo,
-              numeroProcesso: dossie.numeroProcesso,
-              portariaInstauracao: dossie.portariaInstauracao,
-              dataInstauracao: dossie.dataInstauracao,
-              prazoDias: dossie.prazoDias,
-              sigiloso: dossie.sigiloso,
-              etapasTrilha: trilhaDossie.map((e) => ({
-                id: e.id,
-                fase: e.fase,
-                titulo: e.titulo,
-                obrigatoria: e.obrigatoria,
-                palavrasChaveMatch: e.palavrasChaveMatch,
-              })),
-            }
-          : undefined,
+      }));
+
+      if (temTextoColado) {
+        docsPayload.push({
+          nomeArquivo: pastedTitle.trim() ? `${pastedTitle.trim()}.txt` : 'Texto_Colado_Manual.txt',
+          totalPaginas: 1,
+          paginasViaOcr: 0,
+          paginas: [{ numero: 1, texto: pastedText.trim(), metodo: 'texto_colado' }],
+        });
+      }
+
+      const payload: Record<string, any> = {
+        modo,
+        documentos: docsPayload,
         preferenciasPrivacidade: {
           mascararLgpd,
           priorizarOllamaLocal,
@@ -453,133 +682,248 @@ export const TriagemAutosPanel: React.FC<TriagemAutosPanelProps> = ({
         },
       };
 
+      if (dossie) {
+        payload.contextoDossie = {
+          tipo: dossie.tipo,
+          titulo: dossie.titulo,
+          numeroProcesso: dossie.numeroProcesso,
+          portariaInstauracao: dossie.portariaInstauracao,
+          dataInstauracao: dossie.dataInstauracao,
+          prazoDias: dossie.prazoDias,
+          sigiloso: dossie.sigiloso,
+          etapasTrilha: getTrilhaRitoPorTipo(dossie.tipo).map((e) => ({
+            id: e.id,
+            fase: e.fase,
+            titulo: e.titulo,
+            obrigatoria: e.obrigatoria,
+            palavrasChaveMatch: e.palavrasChaveMatch,
+          })),
+        };
+      }
+
       const resp = await fetch('/api/ai/triagem-autos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await resp.json().catch(() => ({}));
+
+      const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.success || !data?.triagem) {
-        throw new Error(data?.error || `Falha HTTP ${resp.status} ao analisar os autos.`);
+        throw new Error(data?.error || 'Não foi possível concluir a análise dos documentos.');
       }
 
-      // Preserva eventuais links do Drive já arquivados na sessão
-      const driveLinksSessao = filesLoaded
+      const arquivosDriveBatch = batchFiles
         .map((f) => f.arquivadoDrive)
         .filter((x): x is TriagemAutosArquivoDrive => Boolean(x));
 
-      const triagemFinal: TriagemAutosSalva = {
+      const resultadoFinal: TriagemAutosSalva = {
         ...data.triagem,
-        arquivosDrive:
-          driveLinksSessao.length > 0
-            ? driveLinksSessao
-            : dossie?.triagemAutos?.arquivosDrive,
+        arquivosDrive: arquivosDriveBatch.length > 0 ? arquivosDriveBatch : data.triagem.arquivosDrive,
       };
 
-      setTriagemAtual(triagemFinal);
-      if (data.aviso) setAnalysisNotice(String(data.aviso));
+      setTriagem(resultadoFinal);
+      setActiveResultTab(
+        (resultadoFinal.pendencias || []).length > 0 ? 'pendencias' : 'pecas'
+      );
+      if (data.aviso) setAvisoMsg(data.aviso);
 
       onShowToast?.(
-        `Triagem concluída: ${triagemFinal.pecasIdentificadas.length} peça(s) classificada(s) e ${triagemFinal.pendencias.length} pendência(s) mapeada(s).`,
-        'Triagem Concluída'
+        `Análise concluída (${resultadoFinal.totalArquivosLidos} doc., ${resultadoFinal.totalPaginasLidas} pág.) via ${resultadoFinal.modeloUtilizado}.`,
+        'Triagem concluída'
       );
     } catch (err: any) {
-      const msg = err?.message || 'Não foi possível concluir a triagem dos autos.';
-      setAnalysisError(msg);
-      onShowToast?.(msg, 'Erro na Triagem', true);
+      setErrorMsg(err?.message || 'Erro de comunicação ao analisar os documentos.');
     } finally {
-      setAnalyzing(false);
+      setIsAnalyzing(false);
     }
   };
 
-  const handleAplicarNoDossie = () => {
-    if (!dossie || !triagemAtual || !onSaveDossie) return;
-    const res = mesclarTriagemNoDossie(dossie, triagemAtual);
-    onSaveDossie(res.dossieAtualizado);
-    const resumo = `Aplicado ao dossiê: ${res.etapasMarcadas} etapa(s) marcada(s), ${res.prorrogacoesAdicionadas} prorrogação(ões) e ${res.variaveisPreenchidas} dado(s) preenchido(s).`;
+  const handleAplicarNoDossieAtual = () => {
+    if (!dossie || !triagem || !onSaveDossie) return;
+    const { dossieAtualizado, etapasMarcadas, prorrogacoesAdicionadas, variaveisPreenchidas } =
+      mesclarTriagemNoDossie(dossie, triagem);
+    onSaveDossie(dossieAtualizado);
+    const resumo = `Dossiê atualizado: ${etapasMarcadas} etapa(s) marcada(s), ${prorrogacoesAdicionadas} prorrogação(ões) e ${variaveisPreenchidas} campo(s) preenchido(s).`;
     setAppliedSummary(resumo);
-    onShowToast?.(resumo, 'Dossiê Atualizado');
+    onShowToast?.(resumo, 'Dossiê sincronizado');
+  };
+
+  const handleAtualizarDossieMatch = (gerarProximaPeca = false) => {
+    if (!triagem || !onUpdateAndOpenDossie) return;
+    const candidato =
+      dossieMatches.find((m) => m.dossie.id === selectedMatchId) || dossieMatches[0];
+    if (!candidato) return;
+    const { dossieAtualizado, etapasMarcadas, prorrogacoesAdicionadas, variaveisPreenchidas } =
+      mesclarTriagemNoDossie(candidato.dossie, triagem);
+    const trilha = getTrilhaRitoPorTipo(dossieAtualizado.tipo);
+    const etapaAlvo = gerarProximaPeca && triagem.proximaEtapaId
+      ? trilha.find((e) => e.id === triagem.proximaEtapaId)
+      : undefined;
+    setDossieLaunchedMsg(
+      `Dossiê "${dossieAtualizado.titulo}" atualizado (${etapasMarcadas} etapa(s), ${prorrogacoesAdicionadas} prorrogação(ões), ${variaveisPreenchidas} dado(s)).`
+    );
+    onUpdateAndOpenDossie(dossieAtualizado, etapaAlvo);
+  };
+
+  const handleCriarNovoDossieELancar = (gerarProximaPeca = false) => {
+    if (!triagem || !onCreateAndOpenDossie) return;
+    const novoDossie = construirNovoDossieDaTriagem(triagem, {
+      secretaria: draftSecretaria || activeSecretaria || 'Administração',
+      criadoPor: currentUserNome || 'Servidor',
+      overrides: {
+        tipo: draftTipo,
+        titulo: draftTitulo.trim(),
+        numeroProcesso: draftNumeroProc.trim(),
+        portariaInstauracao: draftPortaria.trim(),
+        dataInstauracao: draftDataInst,
+        prazoDias: draftPrazoDias,
+        secretaria: draftSecretaria || activeSecretaria || 'Administração',
+        sigiloso: draftSigiloso,
+      },
+    });
+    const trilha = getTrilhaRitoPorTipo(novoDossie.tipo);
+    const etapaAlvo = gerarProximaPeca && triagem.proximaEtapaId
+      ? trilha.find((e) => e.id === triagem.proximaEtapaId)
+      : undefined;
+    setDossieLaunchedMsg(`Dossiê "${novoDossie.titulo}" criado e lançado em Processos & Dossiês.`);
+    onCreateAndOpenDossie(novoDossie, etapaAlvo);
+  };
+
+  const handleAbrirMinutaSugerida = () => {
+    if (!triagem?.minutaSugerida || !onAbrirMinutaNoRedator) return;
+    onAbrirMinutaNoRedator({
+      tipoDocumento: triagem.minutaSugerida.tipoDocumento || 'OFICIO',
+      destinatario: triagem.minutaSugerida.destinatario || '',
+      assunto: triagem.minutaSugerida.assunto || '',
+      referencia: triagem.minutaSugerida.referencia || dossie?.numeroProcesso || '',
+      corpo: triagem.minutaSugerida.corpoSugerido || '',
+      processoSei: dossie?.numeroProcesso || triagem.dadosExtraidos?.numeroProcesso || '',
+    });
   };
 
   const handleArquivarNoDrive = async (item: LoadedBatchFile) => {
-    if (!onArchivePdfToDrive) return;
+    if (!onArchivePdfToDrive || !item.file) return;
     setArchivingFileId(item.id);
+    setErrorMsg('');
     try {
-      const base64 = await fileToBase64(item.file);
+      const pdfBase64 = await fileToBase64(item.file);
       const res = await onArchivePdfToDrive({
         file: item.file,
-        pdfBase64: base64,
+        pdfBase64,
         fileName: item.nomeArquivo,
         dossie,
       });
       if (!res.success) {
-        throw new Error(res.error || 'Falha ao arquivar no Google Drive.');
+        throw new Error(res.error || 'Falha ao arquivar documento no Google Drive.');
       }
-      const driveRef: TriagemAutosArquivoDrive = {
+      const registroDrive: TriagemAutosArquivoDrive = {
         nomeArquivo: res.zipFileName || item.nomeArquivo,
         fileUrl: res.fileUrl,
         folderUrl: res.folderUrl,
         arquivadoEm: new Date().toISOString(),
       };
-      setFilesLoaded((prev) =>
-        prev.map((f) => (f.id === item.id ? { ...f, arquivadoDrive: driveRef } : f))
+      setBatchFiles((prev) =>
+        prev.map((f) => (f.id === item.id ? { ...f, arquivadoDrive: registroDrive } : f))
       );
-      if (triagemAtual) {
-        const updatedTriagem: TriagemAutosSalva = {
-          ...triagemAtual,
-          arquivosDrive: [...(triagemAtual.arquivosDrive || []), driveRef],
-        };
-        setTriagemAtual(updatedTriagem);
-        if (dossie && onSaveDossie) {
-          onSaveDossie({
-            ...dossie,
-            triagemAutos: updatedTriagem,
-            atualizadoEm: new Date().toISOString(),
-          });
-        }
-      }
+      setTriagem((prev) =>
+        prev
+          ? {
+              ...prev,
+              arquivosDrive: [...(prev.arquivosDrive || []), registroDrive],
+            }
+          : prev
+      );
       onShowToast?.(
-        `Arquivo "${item.nomeArquivo}" compactado e salvo na pasta do Dossiê no Google Drive${
-          res.savingsPercent ? ` (${res.savingsPercent}% menor)` : ''
-        }.`,
+        `"${item.nomeArquivo}" arquivado no Google Drive${res.savingsPercent ? ` (-${res.savingsPercent}% ZIP)` : ''}.`,
         'Arquivado no Drive'
       );
     } catch (err: any) {
-      onShowToast?.(err?.message || 'Erro ao arquivar no Google Drive.', 'Erro Drive', true);
+      setErrorMsg(err?.message || 'Erro ao arquivar no Google Drive.');
     } finally {
       setArchivingFileId(null);
     }
   };
 
-  const proximaEtapaObj = useMemo(() => {
-    if (!dossie || !triagemAtual?.proximaEtapaId) return null;
-    return trilhaDossie.find((e) => e.id === triagemAtual.proximaEtapaId) || null;
-  }, [dossie, triagemAtual, trilhaDossie]);
+  const handleEnviarPerguntaQa = async (perguntaDireta?: string) => {
+    const q = (perguntaDireta ?? qaInput).trim();
+    if (!q || isAskingQa) return;
 
-  const currentModoMeta = MODO_TABS.find((m) => m.id === modo) || MODO_TABS[0];
+    setQaError('');
+    setIsAskingQa(true);
+    try {
+      const contextoDocs = [
+        ...batchFiles.map(
+          (f) => `[${f.nomeArquivo}]\n${f.paginas.map((p) => p.texto).join('\n').slice(0, 4500)}`
+        ),
+        pastedText.trim() ? `[Texto Colado]\n${pastedText.trim().slice(0, 4500)}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+        .slice(0, 16000);
+
+      const resumoTri = triagem
+        ? `Estado: ${triagem.faseAtualResumo}\nResumo: ${triagem.resumoSituacao}\nPrazos: ${triagem.analisePrazos}\nPendências: ${(triagem.pendencias || []).map((p) => p.titulo).join('; ')}`
+        : '';
+
+      const resp = await fetch('/api/ai/triagem-autos/perguntar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pergunta: q,
+          contextoDocumentos: contextoDocs,
+          resumoTriagem: resumoTri,
+          preferenciasPrivacidade: {
+            mascararLgpd,
+            priorizarOllamaLocal,
+            somenteLocal,
+          },
+        }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || 'Não foi possível responder à pergunta.');
+      }
+
+      setQaMensagens((prev) => [
+        ...prev,
+        {
+          id: `qa-${Date.now()}`,
+          pergunta: q,
+          resposta: data.resposta,
+          modeloUtilizado: data.modeloUtilizado,
+          latenciaMs: data.latenciaMs,
+        },
+      ]);
+      if (!perguntaDireta) setQaInput('');
+    } catch (err: any) {
+      setQaError(err?.message || 'Erro ao consultar IA sobre os documentos.');
+    } finally {
+      setIsAskingQa(false);
+    }
+  };
 
   const riscoTone =
-    triagemAtual?.nivelRiscoGeral === 'CRITICO'
-      ? 'text-rose-700 dark:text-rose-400'
-      : triagemAtual?.nivelRiscoGeral === 'ATENCAO'
-      ? 'text-amber-700 dark:text-amber-400'
-      : 'text-emerald-700 dark:text-emerald-400';
+    triagem?.nivelRiscoGeral === 'CRITICO'
+      ? 'text-rose-700 dark:text-rose-300'
+      : triagem?.nivelRiscoGeral === 'ATENCAO'
+      ? 'text-amber-700 dark:text-amber-300'
+      : 'text-emerald-700 dark:text-emerald-300';
+
+  const riscoLabel =
+    triagem?.nivelRiscoGeral === 'CRITICO'
+      ? 'Atenção Crítica'
+      : triagem?.nivelRiscoGeral === 'ATENCAO'
+      ? 'Pendências em Aberto'
+      : 'Regular';
+
+  const activeModoMeta = MODO_TABS.find((m) => m.id === modo) || MODO_TABS[0];
 
   return (
     <div className="space-y-5">
-      {/* Cabeçalho e Seletor de Contexto */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
-        <div className="min-w-0">
-          <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            Triagem Inteligente de Autos, Prazos e Pendências
-          </h4>
-          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-relaxed">
-            {currentModoMeta.hint}
-          </p>
-        </div>
-
-        {allowSwitchModo && (
-          <div className="flex items-center flex-wrap gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-700 shrink-0">
+      {/* Seletor de Modo (5 opções com Automático em destaque) */}
+      {allowSwitchModo && (
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-800 pb-2">
             {MODO_TABS.map((tab) => {
               const active = modo === tab.id;
               return (
@@ -587,10 +931,10 @@ export const TriagemAutosPanel: React.FC<TriagemAutosPanelProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setModo(tab.id)}
-                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     active
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                   }`}
                 >
                   {tab.label}
@@ -598,193 +942,188 @@ export const TriagemAutosPanel: React.FC<TriagemAutosPanelProps> = ({
               );
             })}
           </div>
-        )}
-      </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">{activeModoMeta.hint}</p>
+        </div>
+      )}
 
-      {/* Área de Upload em Lote + Leitura 100% Local */}
-      <div
-        onDragOver={(e) => {
-          e.preventDefault();
-          setIsDragging(true);
-        }}
-        onDragLeave={() => setIsDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setIsDragging(false);
-          if (!ocrRunning && e.dataTransfer?.files) {
-            processIncomingFiles(e.dataTransfer.files);
-          }
-        }}
-        className={`rounded-xl border border-dashed p-5 transition-colors ${
-          isDragging
-            ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30'
-            : 'border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/35'
-        }`}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept=".pdf,application/pdf,image/png,image/jpeg,image/webp"
-          className="hidden"
-          onChange={(e) => {
-            if (e.target.files) {
-              processIncomingFiles(e.target.files);
-              e.target.value = '';
-            }
-          }}
-        />
-
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Envie as folhas, portarias, certidões ou o PDF completo dos autos
-            </p>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Arraste vários PDFs ou imagens (PNG/JPG/WebP), cole com Ctrl+V ou selecione do computador · OCR 100% local no navegador (até 30 págs./PDF).
+      {/* Área Unificada de Entrada (Arquivos múltiplos + Texto Colado + Controles LGPD) */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <ScanEye className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              Documentos dos Autos ou Expediente
+            </h4>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Aceita PDFs (nativos ou escaneados), fotos/prints (Ctrl+V), Word/ODT/TXT ou texto colado. Leitura e OCR 100% locais.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              disabled={ocrRunning}
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+              onClick={() => setShowPasteBox((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                showPasteBox || pastedText.trim()
+                  ? 'border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Selecionar PDFs / Folhas</span>
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              {showPasteBox ? 'Ocultar texto colado' : 'Colar texto direto'}
             </button>
+            {(batchFiles.length > 0 || pastedText.trim()) && (
+              <button
+                type="button"
+                onClick={handleClearBatch}
+                disabled={isReadingOcr || isAnalyzing}
+                className="text-xs text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 font-medium cursor-pointer disabled:opacity-40"
+              >
+                Limpar
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={skipAutoOcr}
-              onChange={(e) => setSkipAutoOcr(e.target.checked)}
-              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-            />
-            <span>Pular OCR em páginas escaneadas (mais rápido para PDFs digitais do SEI)</span>
-          </label>
-          <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-            Nenhum arquivo sai do dispositivo durante a leitura OCR
-          </span>
+        {/* Dropzone */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragging(false);
+            if (e.dataTransfer.files?.length) {
+              handleFilesSelected(e.dataTransfer.files);
+            }
+          }}
+          onClick={() => !isReadingOcr && fileInputRef.current?.click()}
+          className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors cursor-pointer ${
+            isDragging
+              ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30'
+              : 'border-slate-300 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 bg-slate-50/60 dark:bg-slate-950/40'
+          }`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.odt,.doc,.rtf,.txt,.html,.csv"
+            className="hidden"
+            onChange={(e) => e.target.files && handleFilesSelected(e.target.files)}
+          />
+          <Upload className="w-6 h-6 text-indigo-600 dark:text-indigo-400 mx-auto mb-1.5" />
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+            Arraste os documentos aqui ou clique para selecionar
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Portarias, atas, oitivas, certidões, requerimentos, ofícios · PDF, JPG/PNG, DOCX, ODT, TXT (até 25 arquivos · 30 págs./PDF)
+          </p>
         </div>
 
-        {/* Barra de Progresso OCR Local */}
-        {ocrRunning && ocrProgress && (
-          <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-700 space-y-2">
+        {/* Entrada opcional de texto colado direto */}
+        {showPasteBox && (
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={pastedTitle}
+                onChange={(e) => setPastedTitle(e.target.value)}
+                placeholder="Identificação opcional (ex.: Ofício MP nº 124/2026 ou Portaria 045/2026)"
+                className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+              />
+            </div>
+            <textarea
+              rows={4}
+              value={pastedText}
+              onChange={(e) => setPastedText(e.target.value)}
+              placeholder="Cole aqui o teor completo do ofício, portaria, despacho, decisão judicial ou requerimento..."
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+            />
+          </div>
+        )}
+
+        {/* Progresso de OCR local */}
+        {isReadingOcr && ocrProgress && (
+          <div className="rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 p-3 space-y-2">
             <div className="flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0 text-slate-800 dark:text-slate-200 font-medium">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 shrink-0" />
-                <span className="truncate">
-                  Arquivo {ocrProgress.fileIndex}/{ocrProgress.fileTotal}: {ocrProgress.fileName} —{' '}
-                  {ocrProgress.detail?.message || 'Processando...'}
-                </span>
-              </div>
+              <span className="font-semibold text-indigo-900 dark:text-indigo-200 flex items-center gap-2 min-w-0">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span className="truncate">{ocrProgress.message}</span>
+              </span>
               <button
                 type="button"
-                onClick={() => ocrAbortRef.current?.abort()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={handleCancelOcr}
+                className="text-rose-600 dark:text-rose-400 hover:underline font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
               >
-                <StopCircle className="w-3 h-3" />
-                <span>Cancelar OCR</span>
+                <StopCircle className="w-3.5 h-3.5" />
+                Interromper
               </button>
             </div>
-            <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+            <div className="w-full h-1.5 bg-indigo-200/70 dark:bg-indigo-900/60 rounded-full overflow-hidden">
               <div
-                className="h-full bg-indigo-600 transition-all"
-                style={{ width: `${Math.min(100, ocrProgress.detail?.percent || 10)}%` }}
+                className="h-full bg-indigo-600 transition-all duration-200"
+                style={{ width: `${Math.max(6, Math.min(100, ocrProgress.percent || 10))}%` }}
               />
             </div>
           </div>
         )}
-      </div>
 
-      {/* Lista de Arquivos Carregados + Controles de Privacidade e Disparo Sob Demanda */}
-      {filesLoaded.length > 0 && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs text-slate-700 dark:text-slate-300 font-medium tabular-nums">
-              <strong className="text-slate-900 dark:text-white">{filesLoaded.length} arquivo(s)</strong>
-              <span className="mx-1.5" aria-hidden="true">·</span>
-              <span>{totalPaginasBatch} página(s)</span>
-              <span className="mx-1.5" aria-hidden="true">·</span>
-              <span>{totalOcrBatch} via OCR local</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setFilesLoaded([])}
-              disabled={analyzing || ocrRunning}
-              className="text-xs font-medium text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer disabled:opacity-50"
-            >
-              Limpar lote
-            </button>
-          </div>
-
-          <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
-            {filesLoaded.map((item) => (
+        {/* Fila de arquivos lidos */}
+        {batchFiles.length > 0 && (
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+            {batchFiles.map((item) => (
               <div
                 key={item.id}
-                className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                className="px-3 py-2.5 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                    {item.nomeArquivo}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                    <span>{item.totalPaginas} pág.</span>
-                    <span className="mx-1.5" aria-hidden="true">·</span>
-                    <span>{item.tamanhoKb} KB</span>
-                    <span className="mx-1.5" aria-hidden="true">·</span>
-                    <span>
-                      {item.paginasViaOcr > 0
-                        ? `${item.paginasViaOcr} OCR local / ${item.paginasTextoNativo} nativo`
-                        : 'Texto digital nativo'}
-                    </span>
-                    {item.arquivadoDrive?.fileUrl && (
-                      <>
-                        <span className="mx-1.5" aria-hidden="true">·</span>
-                        <a
-                          href={item.arquivadoDrive.fileUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-emerald-700 dark:text-emerald-400 underline font-semibold"
-                        >
-                          Salvo no Drive
-                        </a>
-                      </>
-                    )}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      {item.nomeArquivo}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {item.totalPaginas} pág. · {item.tamanhoKb} KB
+                      {item.paginasViaOcr > 0 ? ` · ${item.paginasViaOcr} via OCR local` : ' · texto nativo'}
+                      {item.tarjadoLgpd ? ' · tarjado visualmente (LGPD)' : ''}
+                      {item.arquivadoDrive ? ' · arquivado no Drive' : ''}
+                    </p>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {onArchivePdfToDrive && item.file.name.toLowerCase().endsWith('.pdf') && !item.arquivadoDrive && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {item.localDocResult && (
                     <button
                       type="button"
-                      disabled={archivingFileId === item.id || !driveConfigurado}
+                      onClick={() => setVisualRedactionTargetId(item.id)}
+                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer"
+                      title="Abrir editor visual LGPD com tarja preta ou mosaico irreversível"
+                    >
+                      <EyeOff className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                      Tarjar LGPD
+                    </button>
+                  )}
+                  {onArchivePdfToDrive && driveConfigurado && item.file && !item.arquivadoDrive && (
+                    <button
+                      type="button"
                       onClick={() => handleArquivarNoDrive(item)}
-                      title={
-                        driveConfigurado
-                          ? 'Compactar e salvar PDF na pasta do Dossiê no Google Drive'
-                          : 'Configure a pasta de Dossiês no Google Drive na Central de Integrações'
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer disabled:opacity-45"
+                      disabled={archivingFileId === item.id}
+                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       {archivingFileId === item.id ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <CloudUpload className="w-3 h-3" />
+                        <CloudUpload className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                       )}
-                      <span>Arquivar Drive</span>
+                      Arquivar Drive
                     </button>
                   )}
                   <button
                     type="button"
-                    onClick={() => setFilesLoaded((prev) => prev.filter((x) => x.id !== item.id))}
-                    className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
-                    title="Remover arquivo da triagem"
+                    onClick={() => handleRemoveFile(item.id)}
+                    className="p-1 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                    title="Remover arquivo"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -792,104 +1131,109 @@ export const TriagemAutosPanel: React.FC<TriagemAutosPanelProps> = ({
               </div>
             ))}
           </div>
+        )}
 
-          {/* Barra de Privacidade + Botão Principal Sob Demanda */}
-          <div className="px-4 py-3 bg-slate-50/80 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-700 dark:text-slate-300">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={mascararLgpd}
-                  onChange={(e) => setMascararLgpd(e.target.checked)}
-                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Mascarar dados LGPD</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={priorizarOllamaLocal}
-                  onChange={(e) => setPriorizarOllamaLocal(e.target.checked)}
-                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                />
-                <span>Priorizar Ollama Local (sigilo)</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={somenteLocal}
-                  onChange={(e) => {
-                    setSomenteLocal(e.target.checked);
-                    if (e.target.checked) setPriorizarOllamaLocal(true);
-                  }}
-                  className="rounded border-slate-300 text-slate-700 focus:ring-slate-500"
-                />
-                <span>Somente Local (sem nuvem)</span>
-              </label>
-            </div>
-
-            <button
-              type="button"
-              disabled={analyzing || ocrRunning}
-              onClick={handleExecutarTriagem}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
-            >
-              {analyzing ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Analisando autos e prazos...</span>
-                </>
-              ) : (
-                <>
-                  <ScanEye className="w-3.5 h-3.5" />
-                  <span>Fazer Triagem dos Autos</span>
-                </>
-              )}
-            </button>
+        {/* Barra de privacidade + Botão principal */}
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-700 dark:text-slate-300">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={mascararLgpd}
+                onChange={(e) => setMascararLgpd(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              Mascarar dados LGPD
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={priorizarOllamaLocal}
+                onChange={(e) => setPriorizarOllamaLocal(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <Lock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              Priorizar Ollama Local
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={somenteLocal}
+                onChange={(e) => {
+                  setSomenteLocal(e.target.checked);
+                  if (e.target.checked) setPriorizarOllamaLocal(true);
+                }}
+                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              Somente local (zero nuvem)
+            </label>
           </div>
-        </div>
-      )}
 
-      {analysisError && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-xs text-rose-800 dark:text-rose-200">
-          <strong>Erro na triagem:</strong> {analysisError}
+          <button
+            type="button"
+            onClick={handleExecutarTriagem}
+            disabled={isReadingOcr || isAnalyzing || (batchFiles.length === 0 && pastedText.trim().length < 15)}
+            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+          >
+            {isAnalyzing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Analisando documentos...
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-4 h-4" />
+                {batchFiles.length > 0
+                  ? `Analisar ${batchFiles.length} arq. (${totalPaginasLote} pág.)`
+                  : 'Analisar e Encaminhar'}
+              </>
+            )}
+          </button>
         </div>
-      )}
 
-      {analysisNotice && (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
-          {analysisNotice}
-        </div>
-      )}
+        {errorMsg && (
+          <div className="rounded-lg border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+        {avisoMsg && (
+          <div className="rounded-lg border border-amber-200 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            {avisoMsg}
+          </div>
+        )}
+      </div>
 
-      {appliedSummary && (
-        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-          <span>{appliedSummary}</span>
-        </div>
-      )}
-
-      {/* Resultado Estruturado da Triagem (Salvo ou Recém-Executado) */}
-      {triagemAtual ? (
+      {/* Resultado Estruturado da Triagem */}
+      {triagem ? (
         <div className="space-y-4">
-          {/* Resumo Executivo + Barra de Ações em 1 Clique */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>Última triagem: {formatDateTimeBr(triagemAtual.ultimaTriagemEm)}</span>
-                  <span className="mx-1.5" aria-hidden="true">·</span>
-                  <span>{triagemAtual.totalArquivosLidos} arquivo(s)</span>
-                  <span className="mx-1.5" aria-hidden="true">·</span>
-                  <span>{triagemAtual.totalPaginasLidas} pág.</span>
-                  <span className="mx-1.5" aria-hidden="true">·</span>
-                  <span>{triagemAtual.modeloUtilizado}</span>
-                </div>
-                <h5 className="text-base font-bold text-slate-900 dark:text-white">
-                  {triagemAtual.faseAtualResumo}
-                </h5>
-                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                  {triagemAtual.resumoSituacao}
+          {/* Cartão Focal: Diagnóstico + Próximo Passo Obrigatório */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+              <div className="space-y-1.5 min-w-0">
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span className={riscoTone}>{riscoLabel}</span>
+                  {' · '}
+                  {MODO_RESULTADO_LABEL[triagem.modo] || triagem.modo}
+                  {triagem.modoDetectadoAutomaticamente ? ' (detectado automaticamente)' : ''}
+                  {' · '}
+                  {triagem.totalArquivosLidos} arq. · {triagem.totalPaginasLidas} pág.
+                  {triagem.paginasViaOcr > 0 ? ` (${triagem.paginasViaOcr} OCR)` : ''}
+                </p>
+                <h4 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
+                  {triagem.faseAtualResumo}
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-3xl">
+                  {triagem.resumoSituacao}
+                </p>
+                <p className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                  {formatDateTimeBr(triagem.ultimaTriagemEm)} · {triagem.modeloUtilizado} ·{' '}
+                  {triagem.modoPrivacidade === 'OLLAMA_LOCAL'
+                    ? 'Processado 100% local (Ollama)'
+                    : triagem.modoPrivacidade === 'HEURISTICO_LOCAL'
+                    ? 'Análise estrutural local'
+                    : 'LGPD mascarado reversível'}
                 </p>
               </div>
 
@@ -897,362 +1241,737 @@ export const TriagemAutosPanel: React.FC<TriagemAutosPanelProps> = ({
                 {dossie && onSaveDossie && (
                   <button
                     type="button"
-                    onClick={handleAplicarNoDossie}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                    onClick={handleAplicarNoDossieAtual}
+                    className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <ClipboardCheck className="w-3.5 h-3.5" />
-                    <span>Aplicar ao Dossiê</span>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Aplicar no Dossiê
                   </button>
                 )}
-
                 {dossie && proximaEtapaObj && onGerarEtapaNoRedator && (
                   <button
                     type="button"
                     onClick={() => onGerarEtapaNoRedator(dossie, proximaEtapaObj)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Gerar: {proximaEtapaObj.titulo.slice(0, 28)}</span>
-                  </button>
-                )}
-
-                {triagemAtual.minutaSugerida?.corpoSugerido && onAbrirMinutaNoRedator && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAbrirMinutaNoRedator({
-                        tipoDocumento: triagemAtual.minutaSugerida!.tipoDocumento || 'OFICIO',
-                        destinatario: triagemAtual.minutaSugerida!.destinatario || '',
-                        assunto: triagemAtual.minutaSugerida!.assunto || '',
-                        referencia:
-                          triagemAtual.minutaSugerida!.referencia ||
-                          triagemAtual.dadosExtraidos?.numeroProcesso ||
-                          dossie?.numeroProcesso ||
-                          '',
-                        corpo: triagemAtual.minutaSugerida!.corpoSugerido,
-                        processoSei:
-                          triagemAtual.dadosExtraidos?.numeroProcesso || dossie?.numeroProcesso,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                    className="px-3 py-2 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <FilePen className="w-3.5 h-3.5" />
-                    <span>Abrir Minuta no Redator</span>
+                    Gerar {proximaEtapaObj.modeloId || 'Próxima Peça'}
                   </button>
                 )}
-
+                {!shouldShowDossieRadar && triagem.minutaSugerida && onAbrirMinutaNoRedator && (
+                  <button
+                    type="button"
+                    onClick={handleAbrirMinutaSugerida}
+                    className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <FilePen className="w-3.5 h-3.5" />
+                    Abrir Minuta no Redator
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() =>
-                    exportarRelatorioTriagemHtml(
-                      triagemAtual,
-                      dossie ? `${dossie.titulo} (${dossie.numeroProcesso || dossie.tipo})` : currentModoMeta.label
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  onClick={() => exportRelatorioTriagemHtml(triagem, dossie)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Relatório HTML</span>
+                  Exportar Relatório
                 </button>
               </div>
             </div>
 
-            {/* Faixa de Situação de Prazos, Risco e Próximo Passo */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs">
-              <div>
-                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  Situação de Risco &amp; Privacidade
-                </div>
-                <div className={`text-sm font-bold mt-1 ${riscoTone}`}>
-                  {triagemAtual.nivelRiscoGeral === 'CRITICO'
-                    ? 'Atenção Crítica / Pendências Graves'
-                    : triagemAtual.nivelRiscoGeral === 'ATENCAO'
-                    ? 'Atenção Moderada'
-                    : 'Autos Regulares'}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {triagemAtual.modoPrivacidade === 'OLLAMA_LOCAL'
-                    ? 'Processado 100% no Ollama Local'
-                    : triagemAtual.modoPrivacidade === 'HEURISTICO_LOCAL'
-                    ? 'Análise estrutural local (sem nuvem)'
-                    : 'Dados sensíveis mascarados (LGPD)'}
-                </div>
+            {appliedSummary && (
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{appliedSummary}</span>
               </div>
+            )}
 
-              <div>
-                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  Análise de Prazos &amp; Prorrogações
-                </div>
-                <p className="text-xs text-slate-800 dark:text-slate-200 mt-1 leading-relaxed">
-                  {triagemAtual.analisePrazos}
+            {/* Análise de prazos + Próxima ação imediata */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs">
+              <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 p-3 space-y-1">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Prazos e Validades
                 </p>
-                {triagemAtual.prorrogacoesDetectadas && triagemAtual.prorrogacoesDetectadas.length > 0 && (
-                  <p className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-400 mt-1 tabular-nums">
-                    {triagemAtual.prorrogacoesDetectadas.length} prorrogação(ões) localizada(s) nos autos
-                  </p>
-                )}
+                <p className="text-slate-800 dark:text-slate-200 leading-relaxed">{triagem.analisePrazos}</p>
               </div>
-
-              <div>
-                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  Próxima Providência Recomendada
-                </div>
-                <p className="text-xs text-slate-800 dark:text-slate-200 mt-1 leading-relaxed">
-                  {triagemAtual.proximaAcaoSugerida}
+              <div className="rounded-lg bg-indigo-50/50 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-900/60 p-3 space-y-1">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
+                  Próximo Passo Recomendado
+                </p>
+                <p className="text-slate-900 dark:text-slate-100 font-medium leading-relaxed">
+                  {triagem.proximaAcaoSugerida}
                 </p>
               </div>
             </div>
+
+            {/* Passos ordenados de encaminhamento */}
+            {Array.isArray(triagem.proximosPassosOrdenados) && triagem.proximosPassosOrdenados.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-2">
+                  Sequência Sugerida de Encaminhamento
+                </p>
+                <ol className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {triagem.proximosPassosOrdenados.map((step) => (
+                    <li
+                      key={`${step.ordem}-${step.titulo}`}
+                      className="flex items-start gap-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 px-3 py-2 bg-slate-50/40 dark:bg-slate-950/30"
+                    >
+                      <span className="w-5 h-5 rounded-full bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                        {step.ordem}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white">{step.titulo}</p>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {step.descricao}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
           </div>
 
-          {/* Pendências, Riscos de Nulidade e Checklist */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Pendências */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <h6 className="text-xs font-bold text-slate-900 dark:text-white">
-                  Pendências, Prazos e Riscos de Nulidade ({triagemAtual.pendencias.length})
-                </h6>
-              </div>
-              {triagemAtual.pendencias.length === 0 ? (
-                <div className="p-4 text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Nenhuma pendência crítica detectada nos autos enviados.</span>
+          {/* Radar Automático de "Processos & Dossiês — Sindicância, PAD e Coleções" */}
+          {shouldShowDossieRadar && (
+            <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/70 bg-white dark:bg-slate-900 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <FolderPlus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    Processos &amp; Dossiês — Sindicância, PAD e Coleções
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {dossieMatches.length > 0 && !forceCreateNewDossie
+                      ? 'Localizamos um dossiê compatível já cadastrado no sistema. Atualize os dados com 1 clique ou cadastre como novo.'
+                      : 'Nenhum dossiê correspondente encontrado ainda. Revise os dados extraídos abaixo para lançar no sistema.'}
+                  </p>
                 </div>
-              ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-72 overflow-y-auto">
-                  {triagemAtual.pendencias.map((pend) => {
-                    const etapaPend =
-                      dossie && pend.etapaSugeridaId
-                        ? trilhaDossie.find((e) => e.id === pend.etapaSugeridaId)
-                        : null;
-                    return (
-                      <div key={pend.id} className="p-3.5 space-y-1.5 text-xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="font-semibold text-slate-900 dark:text-slate-100">
-                            {pend.titulo}
+                {dossieMatches.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setForceCreateNewDossie((v) => !v)}
+                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 cursor-pointer"
+                  >
+                    {forceCreateNewDossie
+                      ? 'Voltar para dossiê existente encontrado'
+                      : 'Não é este — criar novo dossiê'}
+                  </button>
+                )}
+              </div>
+
+              {dossieLaunchedMsg && (
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{dossieLaunchedMsg}</span>
+                </div>
+              )}
+
+              {dossieMatches.length > 0 && !forceCreateNewDossie ? (
+                <div className="space-y-3">
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    {dossieMatches.map((cand) => {
+                      const prazo = calcularSituacaoPrazoDossie(cand.dossie);
+                      const isSel = (selectedMatchId || dossieMatches[0].dossie.id) === cand.dossie.id;
+                      return (
+                        <label
+                          key={cand.dossie.id}
+                          className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3.5 py-3 cursor-pointer transition-colors ${
+                            isSel
+                              ? 'bg-indigo-50/60 dark:bg-indigo-950/30'
+                              : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <input
+                              type="radio"
+                              name="dossie-match-select"
+                              checked={isSel}
+                              onChange={() => setSelectedMatchId(cand.dossie.id)}
+                              className="mt-1 text-indigo-600 focus:ring-indigo-500"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {cand.dossie.titulo}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                {TIPO_PROCESSO_META[cand.dossie.tipo].sigla} ·{' '}
+                                {STATUS_PROCESSO_LABELS[cand.dossie.status]} ·{' '}
+                                {prazo.diasRestantes < 0
+                                  ? `Vencido há ${Math.abs(prazo.diasRestantes)} dia(s)`
+                                  : `${prazo.diasRestantes} dia(s) restantes`}
+                                {' · '}
+                                {cand.motivos.join(' · ')}
+                              </p>
+                            </div>
                           </div>
-                          <span
-                            className={`text-[11px] font-bold shrink-0 ${
-                              pend.severidade === 'ALTA'
-                                ? 'text-rose-700 dark:text-rose-400'
-                                : pend.severidade === 'MEDIA'
-                                ? 'text-amber-700 dark:text-amber-400'
-                                : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            {pend.severidade} · {pend.categoria.replace(/_/g, ' ')}
-                          </span>
-                        </div>
-                        <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                          {pend.descricao}
-                        </p>
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          {pend.acaoRecomendada && (
-                            <span className="text-[11px] text-slate-700 dark:text-slate-300 font-medium">
-                              Ação: {pend.acaoRecomendada}
-                            </span>
-                          )}
-                          {dossie && etapaPend && onGerarEtapaNoRedator && (
+                          {onAbrirDossieExistente && (
                             <button
                               type="button"
-                              onClick={() => onGerarEtapaNoRedator(dossie, etapaPend)}
-                              className="text-[11px] font-bold text-indigo-700 dark:text-indigo-400 hover:underline cursor-pointer whitespace-nowrap"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                onAbrirDossieExistente(cand.dossie.id);
+                              }}
+                              className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 inline-flex items-center gap-1 shrink-0 cursor-pointer"
                             >
-                              Gerar peça no Redator →
+                              Abrir sem alterar
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onUpdateAndOpenDossie && (
+                      <button
+                        type="button"
+                        onClick={() => handleAtualizarDossieMatch(false)}
+                        className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Atualizar Dossiê &amp; Abrir
+                      </button>
+                    )}
+                    {onUpdateAndOpenDossie && proximaEtapaObj && (
+                      <button
+                        type="button"
+                        onClick={() => handleAtualizarDossieMatch(true)}
+                        className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <FilePen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                        Atualizar &amp; Gerar {proximaEtapaObj.modeloId || 'Próxima Peça'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Tipo de Procedimento
+                      </label>
+                      <select
+                        value={draftTipo}
+                        onChange={(e) => {
+                          const nextTipo = e.target.value as TipoProcessoDossie;
+                          setDraftTipo(nextTipo);
+                          setDraftPrazoDias(TIPO_PROCESSO_META[nextTipo].prazoPadraoDias);
+                          setDraftSigiloso(nextTipo !== 'PROCESSO_ADM');
+                        }}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
+                      >
+                        <option value="SINDICANCIA">Sindicância Administrativa (30d)</option>
+                        <option value="PAD">PAD — Processo Disciplinar (60d)</option>
+                        <option value="CAC_TAC">CAC / TAC — Ajustamento (30d)</option>
+                        <option value="PROCESSO_ADM">Processo Adm. / Dossiê (30d)</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-2">
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Título do Dossiê
+                      </label>
+                      <input
+                        type="text"
+                        value={draftTitulo}
+                        onChange={(e) => setDraftTitulo(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Nº Processo / SEI
+                      </label>
+                      <input
+                        type="text"
+                        value={draftNumeroProc}
+                        onChange={(e) => setDraftNumeroProc(e.target.value)}
+                        placeholder="Ex.: SEI-200010/000123/2026"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Portaria de Instauração
+                      </label>
+                      <input
+                        type="text"
+                        value={draftPortaria}
+                        onChange={(e) => setDraftPortaria(e.target.value)}
+                        placeholder="Ex.: Portaria nº 045/2026"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Data de Instauração
+                      </label>
+                      <input
+                        type="date"
+                        value={draftDataInst}
+                        onChange={(e) => setDraftDataInst(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-slate-900 dark:text-slate-100 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Prazo Inicial (dias)
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={365}
+                        value={draftPrazoDias}
+                        onChange={(e) => setDraftPrazoDias(Math.max(5, Number(e.target.value) || 30))}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-slate-900 dark:text-slate-100 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Secretaria
+                      </label>
+                      {secretariasDisponiveis.length > 0 ? (
+                        <select
+                          value={draftSecretaria}
+                          onChange={(e) => setDraftSecretaria(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
+                        >
+                          {secretariasDisponiveis.map((sec) => (
+                            <option key={sec} value={sec}>
+                              {sec}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={draftSecretaria}
+                          onChange={(e) => setDraftSecretaria(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-slate-900 dark:text-slate-100"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Prévia dos itens preenchidos automaticamente */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draftSigiloso}
+                          onChange={(e) => setDraftSigiloso(e.target.checked)}
+                          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        Sigiloso (LGPD)
+                      </label>
+                      {triagem.dadosExtraidos?.investigadoNome && (
+                        <span>Investigado: {triagem.dadosExtraidos.investigadoNome}</span>
+                      )}
+                      {(triagem.dadosExtraidos?.comissaoMembros?.length || 0) > 0 && (
+                        <span className="tabular-nums">
+                          {triagem.dadosExtraidos?.comissaoMembros?.length} membro(s) de comissão extraídos
+                        </span>
+                      )}
+                      {(triagem.prorrogacoesDetectadas?.length || 0) > 0 && (
+                        <span className="tabular-nums">
+                          {triagem.prorrogacoesDetectadas?.length} prorrogação(ões) detectada(s)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {onCreateAndOpenDossie && (
+                      <button
+                        type="button"
+                        onClick={() => handleCriarNovoDossieELancar(false)}
+                        className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <FolderPlus className="w-3.5 h-3.5" />
+                        Criar Dossiê e Lançar no Sistema
+                      </button>
+                    )}
+                    {onCreateAndOpenDossie && proximaEtapaObj && (
+                      <button
+                        type="button"
+                        onClick={() => handleCriarNovoDossieELancar(true)}
+                        className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                        Criar &amp; Gerar {proximaEtapaObj.modeloId || 'Próxima Peça'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Abas de Detalhamento (incluindo Perguntar aos Autos) */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+            <div className="flex flex-wrap items-center gap-1 px-3 pt-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40">
+              {[
+                { id: 'pendencias', label: `Pendências (${(triagem.pendencias || []).length})` },
+                { id: 'pecas', label: `Peças (${(triagem.pecasIdentificadas || []).length})` },
+                { id: 'checklist', label: `Checklist (${(triagem.checklistDocumentos || []).length})` },
+                { id: 'dados', label: 'Dados Extraídos' },
+                { id: 'minuta', label: 'Minuta Sugerida' },
+                { id: 'perguntar', label: `Perguntar aos Autos${qaMensagens.length ? ` (${qaMensagens.length})` : ''}` },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveResultTab(t.id as any)}
+                  className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer tabular-nums ${
+                    activeResultTab === t.id
+                      ? 'border-indigo-600 text-indigo-700 dark:text-indigo-300'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="p-4">
+              {activeResultTab === 'pendencias' && (
+                <div className="space-y-2.5">
+                  {(triagem.pendencias || []).length === 0 ? (
+                    <p className="text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4" />
+                      Nenhuma pendência crítica ou risco de nulidade identificado nesta leitura.
+                    </p>
+                  ) : (
+                    (triagem.pendencias || []).map((p) => {
+                      const etapaRef = p.etapaSugeridaId
+                        ? trilhaAtiva.find((e) => e.id === p.etapaSugeridaId)
+                        : undefined;
+                      const sevColor =
+                        p.severidade === 'ALTA'
+                          ? 'text-rose-700 dark:text-rose-300'
+                          : p.severidade === 'MEDIA'
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-slate-600 dark:text-slate-400';
+                      return (
+                        <div
+                          key={p.id}
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <p className="text-[11px] font-semibold">
+                              <span className={sevColor}>{p.severidade}</span>
+                              <span className="text-slate-400"> · </span>
+                              <span className="text-slate-500 dark:text-slate-400">{p.categoria}</span>
+                            </p>
+                            <p className="text-xs font-bold text-slate-900 dark:text-white">{p.titulo}</p>
+                            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                              {p.descricao}
+                            </p>
+                            {p.acaoRecomendada && (
+                              <p className="text-[11px] text-indigo-700 dark:text-indigo-300 font-medium">
+                                Recomendação: {p.acaoRecomendada}
+                              </p>
+                            )}
+                          </div>
+                          {dossie && etapaRef && onGerarEtapaNoRedator && (
+                            <button
+                              type="button"
+                              onClick={() => onGerarEtapaNoRedator(dossie, etapaRef)}
+                              className="px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold shrink-0 cursor-pointer"
+                            >
+                              Gerar {etapaRef.modeloId || 'Peça'}
                             </button>
                           )}
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })
+                  )}
                 </div>
               )}
-            </div>
 
-            {/* Checklist Documental */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <h6 className="text-xs font-bold text-slate-900 dark:text-white">
-                  Checklist de Documentos e Peças Exigidas
-                </h6>
-                {triagemAtual.checklistDocumentos && triagemAtual.checklistDocumentos.length > 0 && (
-                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {triagemAtual.checklistDocumentos.filter((c) => c.presente).length}/
-                    {triagemAtual.checklistDocumentos.length} presentes
-                  </span>
-                )}
-              </div>
-              {!triagemAtual.checklistDocumentos || triagemAtual.checklistDocumentos.length === 0 ? (
-                <div className="p-4 text-xs text-slate-500 dark:text-slate-400">
-                  Nenhum item de checklist estruturado para este tipo de documento.
+              {activeResultTab === 'pecas' && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                        <th className="py-2 pr-3 font-semibold">Peça / Arquivo</th>
+                        <th className="py-2 px-3 font-semibold">Folhas</th>
+                        <th className="py-2 px-3 font-semibold">Número / Data</th>
+                        <th className="py-2 px-3 font-semibold">Situação</th>
+                        <th className="py-2 pl-3 font-semibold">Resumo</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {(triagem.pecasIdentificadas || []).map((peca) => (
+                        <tr key={peca.id}>
+                          <td className="py-2.5 pr-3 align-top">
+                            <p className="font-semibold text-slate-900 dark:text-white">{peca.tipoPeca}</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">{peca.arquivo}</p>
+                          </td>
+                          <td className="py-2.5 px-3 align-top text-slate-600 dark:text-slate-300 whitespace-nowrap tabular-nums">
+                            {peca.folhas}
+                          </td>
+                          <td className="py-2.5 px-3 align-top text-slate-600 dark:text-slate-300 whitespace-nowrap tabular-nums">
+                            {peca.numeroDocumento || '—'}
+                            {peca.dataDocumento ? ` · ${peca.dataDocumento}` : ''}
+                          </td>
+                          <td className="py-2.5 px-3 align-top whitespace-nowrap font-semibold">
+                            <span
+                              className={
+                                peca.situacao === 'VENCIDO'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : peca.situacao === 'ATENCAO' || peca.situacao === 'PENDENTE'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }
+                            >
+                              {peca.situacao}
+                            </span>
+                          </td>
+                          <td className="py-2.5 pl-3 align-top text-slate-600 dark:text-slate-300 max-w-md">
+                            {peca.resumo}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-72 overflow-y-auto">
-                  {triagemAtual.checklistDocumentos.map((chk, idx) => (
-                    <div key={`${chk.item}-${idx}`} className="px-4 py-2.5 flex items-start justify-between gap-3 text-xs">
-                      <div className="flex items-start gap-2 min-w-0">
-                        {chk.presente ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
-                        ) : (
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-900 dark:text-slate-100">{chk.item}</div>
-                          {chk.observacao && (
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {chk.observacao}
-                            </div>
+              )}
+
+              {activeResultTab === 'checklist' && (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {(triagem.checklistDocumentos || []).length === 0 ? (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Nenhum item de checklist disponível para este modo.
+                    </p>
+                  ) : (
+                    (triagem.checklistDocumentos || []).map((c, idx) => (
+                      <div key={idx} className="py-2.5 flex items-start justify-between gap-3 text-xs">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          {c.presente ? (
+                            <FileCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                          ) : (
+                            <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                          )}
+                          <div>
+                            <p className="font-semibold text-slate-800 dark:text-slate-100">{c.item}</p>
+                            {c.observacao && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">{c.observacao}</p>
+                            )}
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[11px] font-semibold shrink-0 ${
+                            c.presente
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {c.presente ? 'Presente' : 'Ausente'}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {activeResultTab === 'dados' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  {[
+                    ['Nº Processo / SEI', triagem.dadosExtraidos?.numeroProcesso],
+                    ['Portaria de Instauração', triagem.dadosExtraidos?.portariaInstauracao],
+                    ['Data de Instauração', triagem.dadosExtraidos?.dataInstauracao],
+                    ['Remetente / Órgão', triagem.remetenteIdentificado],
+                    ['Servidor / Investigado', triagem.dadosExtraidos?.investigadoNome],
+                    ['Matrícula', triagem.dadosExtraidos?.investigadoMatricula],
+                    ['Cargo / Lotação', [triagem.dadosExtraidos?.investigadoCargo, triagem.dadosExtraidos?.investigadoLotacao].filter(Boolean).join(' · ')],
+                    ['Autoridade Instauradora', [triagem.dadosExtraidos?.autoridadeNome, triagem.dadosExtraidos?.autoridadeCargo].filter(Boolean).join(' — ')],
+                    ['Enquadramento Legal', triagem.dadosExtraidos?.enquadramentoLegal],
+                  ].map(([label, val]) => (
+                    <div
+                      key={String(label)}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/50 dark:bg-slate-950/40"
+                    >
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">{label}</p>
+                      <p className="text-slate-900 dark:text-slate-100 font-semibold mt-0.5 break-words">
+                        {val || '—'}
+                      </p>
+                    </div>
+                  ))}
+                  {triagem.dadosExtraidos?.resumoFatos && (
+                    <div className="sm:col-span-2 lg:col-span-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3 bg-slate-50/50 dark:bg-slate-950/40">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Resumo dos Fatos</p>
+                      <p className="text-slate-800 dark:text-slate-200 mt-1 leading-relaxed">
+                        {triagem.dadosExtraidos.resumoFatos}
+                      </p>
+                    </div>
+                  )}
+                  {(triagem.dadosExtraidos?.comissaoMembros?.length || 0) > 0 && (
+                    <div className="sm:col-span-2 lg:col-span-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3 bg-slate-50/50 dark:bg-slate-950/40">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mb-1.5">
+                        Comissão Identificada
+                      </p>
+                      <div className="flex flex-wrap gap-x-5 gap-y-1 text-slate-800 dark:text-slate-200">
+                        {triagem.dadosExtraidos?.comissaoMembros?.map((m, idx) => (
+                          <span key={idx}>
+                            <strong>{m.funcao}:</strong> {m.nome}
+                            {m.matricula ? ` (Mat. ${m.matricula})` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeResultTab === 'minuta' && (
+                <div className="space-y-3 text-xs">
+                  {triagem.minutaSugerida ? (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                          <span className="text-[11px] text-slate-500 block">Tipo</span>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {triagem.minutaSugerida.tipoDocumento}
+                          </span>
+                        </div>
+                        <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                          <span className="text-[11px] text-slate-500 block">Destinatário</span>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {triagem.minutaSugerida.destinatario || '—'}
+                          </span>
+                        </div>
+                        <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                          <span className="text-[11px] text-slate-500 block">Assunto</span>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {triagem.minutaSugerida.assunto || '—'}
+                          </span>
+                        </div>
+                      </div>
+                      <pre className="whitespace-pre-wrap font-sans rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 text-slate-800 dark:text-slate-200 leading-relaxed">
+                        {triagem.minutaSugerida.corpoSugerido}
+                      </pre>
+                      {onAbrirMinutaNoRedator && (
+                        <button
+                          type="button"
+                          onClick={handleAbrirMinutaSugerida}
+                          className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <FilePen className="w-3.5 h-3.5" />
+                          Abrir Minuta no Redator Oficial
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-slate-500">Nenhuma minuta sugerida nesta triagem.</p>
+                  )}
+                </div>
+              )}
+
+              {activeResultTab === 'perguntar' && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      'Quais datas e prazos exatos aparecem nos documentos?',
+                      'Há algum risco de nulidade ou vício formal neste processo?',
+                      'Resuma em tópicos objetivos para despacho da chefia.',
+                    ].map((sug) => (
+                      <button
+                        key={sug}
+                        type="button"
+                        disabled={isAskingQa}
+                        onClick={() => handleEnviarPerguntaQa(sug)}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {sug}
+                      </button>
+                    ))}
+                  </div>
+
+                  {qaMensagens.length > 0 && (
+                    <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                      {qaMensagens.map((msg) => (
+                        <div
+                          key={msg.id}
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 text-xs"
+                        >
+                          <p className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <MessageSquare className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                            {msg.pergunta}
+                          </p>
+                          <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                            {msg.resposta}
+                          </p>
+                          {msg.modeloUtilizado && (
+                            <p className="text-[10px] text-slate-400 tabular-nums">
+                              {msg.modeloUtilizado}
+                              {msg.latenciaMs ? ` · ${(msg.latenciaMs / 1000).toFixed(1)}s` : ''}
+                            </p>
                           )}
                         </div>
-                      </div>
-                      <span
-                        className={`text-[11px] font-semibold shrink-0 ${
-                          chk.presente
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-rose-700 dark:text-rose-400'
-                        }`}
-                      >
-                        {chk.presente ? 'Consta' : 'Faltante'}
-                      </span>
+                      ))}
                     </div>
-                  ))}
+                  )}
+
+                  {qaError && (
+                    <p className="text-xs text-rose-600 dark:text-rose-400">{qaError}</p>
+                  )}
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleEnviarPerguntaQa();
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={qaInput}
+                      onChange={(e) => setQaInput(e.target.value)}
+                      placeholder="Faça uma pergunta específica sobre os autos (sob demanda, com proteção LGPD)..."
+                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isAskingQa || qaInput.trim().length < 3}
+                      className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {isAskingQa ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      Perguntar
+                    </button>
+                  </form>
                 </div>
               )}
             </div>
           </div>
-
-          {/* Tabela Densa: Inventário das Peças Identificadas */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
-              <h6 className="text-xs font-bold text-slate-900 dark:text-white">
-                Inventário das Peças Identificadas nos Autos ({triagemAtual.pecasIdentificadas.length})
-              </h6>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 dark:bg-slate-800/70 text-[11px] text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                    <th className="py-2.5 px-3 font-semibold">Arquivo / Folhas</th>
-                    <th className="py-2.5 px-3 font-semibold">Peça Classificada</th>
-                    <th className="py-2.5 px-3 font-semibold">Nº / Data</th>
-                    <th className="py-2.5 px-3 font-semibold">Situação</th>
-                    <th className="py-2.5 px-3 font-semibold">Síntese Factual</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {triagemAtual.pecasIdentificadas.map((pc) => (
-                    <tr key={pc.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-3 align-top">
-                        <div className="font-medium text-slate-900 dark:text-slate-100 max-w-[200px] truncate" title={pc.arquivo}>
-                          {pc.arquivo}
-                        </div>
-                        <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          {pc.folhas}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 align-top font-semibold text-slate-800 dark:text-slate-200">
-                        {pc.tipoPeca}
-                      </td>
-                      <td className="py-2.5 px-3 align-top font-mono tabular-nums whitespace-nowrap text-slate-600 dark:text-slate-300">
-                        <div>{pc.numeroDocumento || '—'}</div>
-                        {pc.dataDocumento && (
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">{pc.dataDocumento}</div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 align-top whitespace-nowrap font-semibold">
-                        <span
-                          className={
-                            pc.situacao === 'VENCIDO'
-                              ? 'text-rose-700 dark:text-rose-400'
-                              : pc.situacao === 'ATENCAO' || pc.situacao === 'PENDENTE'
-                              ? 'text-amber-700 dark:text-amber-400'
-                              : 'text-emerald-700 dark:text-emerald-400'
-                          }
-                        >
-                          {pc.situacao}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 align-top text-slate-600 dark:text-slate-300 max-w-md">
-                        {pc.resumo}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Dados Extraídos Automaticamente (se houver) */}
-          {triagemAtual.dadosExtraidos &&
-            Object.values(triagemAtual.dadosExtraidos).some((v) =>
-              Array.isArray(v) ? v.length > 0 : Boolean(v)
-            ) && (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <h6 className="font-bold text-slate-900 dark:text-white">
-                    Dados Extraídos dos Autos (prontos para preencher o Dossiê)
-                  </h6>
-                  {dossie && onSaveDossie && (
-                    <button
-                      type="button"
-                      onClick={handleAplicarNoDossie}
-                      className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                    >
-                      Preencher campos vazios no Dossiê
-                    </button>
-                  )}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-2 text-[11px] text-slate-700 dark:text-slate-300">
-                  {triagemAtual.dadosExtraidos.numeroProcesso && (
-                    <div>
-                      <span className="text-slate-500">Processo/SEI: </span>
-                      <strong className="font-mono">{triagemAtual.dadosExtraidos.numeroProcesso}</strong>
-                    </div>
-                  )}
-                  {triagemAtual.dadosExtraidos.portariaInstauracao && (
-                    <div>
-                      <span className="text-slate-500">Portaria: </span>
-                      <strong>{triagemAtual.dadosExtraidos.portariaInstauracao}</strong>
-                    </div>
-                  )}
-                  {triagemAtual.dadosExtraidos.dataInstauracao && (
-                    <div>
-                      <span className="text-slate-500">Data Instauração: </span>
-                      <strong className="font-mono">{triagemAtual.dadosExtraidos.dataInstauracao}</strong>
-                    </div>
-                  )}
-                  {triagemAtual.dadosExtraidos.investigadoNome && (
-                    <div>
-                      <span className="text-slate-500">Servidor/Investigado: </span>
-                      <strong>{triagemAtual.dadosExtraidos.investigadoNome}</strong>
-                    </div>
-                  )}
-                  {triagemAtual.dadosExtraidos.investigadoMatricula && (
-                    <div>
-                      <span className="text-slate-500">Matrícula: </span>
-                      <strong className="font-mono">{triagemAtual.dadosExtraidos.investigadoMatricula}</strong>
-                    </div>
-                  )}
-                  {triagemAtual.dadosExtraidos.enquadramentoLegal && (
-                    <div className="sm:col-span-2 lg:col-span-3">
-                      <span className="text-slate-500">Base Legal / Enquadramento: </span>
-                      <strong>{triagemAtual.dadosExtraidos.enquadramentoLegal}</strong>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
         </div>
       ) : (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center space-y-2">
           <FolderOpen className="w-7 h-7 text-slate-400 mx-auto" />
           <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-            Nenhuma triagem de autos realizada ainda
+            Pronto para ler, triar e encaminhar seus documentos
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto leading-relaxed">
-            Envie os PDFs ou folhas digitalizadas acima para que o OCR local leia o conteúdo e a triagem identifique o estado atual, prazos, certidões vencidas e pendências.
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xl mx-auto leading-relaxed">
+            Suba um ou vários arquivos (PDF, imagem, Word/ODT) ou cole o texto de um ofício. O sistema detecta automaticamente o tipo do caso, confere se já existe Dossiê de Sindicância/PAD/Processo e indica exatamente o próximo passo.
           </p>
         </div>
+      )}
+
+      {/* Modal de Revisão Visual LGPD (Tarja Preta / Mosaico Irreversível) */}
+      {visualRedactionTarget?.localDocResult && (
+        <LgpdVisualRedactionModal
+          isOpen={Boolean(visualRedactionTarget)}
+          onClose={() => setVisualRedactionTargetId(null)}
+          documentData={visualRedactionTarget.localDocResult}
+          onConfirmAndProceed={handleConfirmVisualRedaction}
+        />
       )}
     </div>
   );
@@ -1276,14 +1995,14 @@ export const TriagemAutosModal: React.FC<TriagemAutosModalProps> = ({
         <div className="px-5 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-              <ScanEye className="w-4 h-4" />
+              <ClipboardCheck className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                Central de Triagem Inteligente de Autos &amp; Documentos
+                Central Inteligente — Leitura, Triagem &amp; Encaminhamento
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                OCR 100% local · Proteção LGPD · Sindicâncias, PAD, Processos Administrativos, Requerimentos RH e Ofícios
+                OCR 100% local · Tarja LGPD · Detecção automática de Sindicância, PAD, Processos, RH e Ofícios
               </p>
             </div>
           </div>
@@ -1291,7 +2010,7 @@ export const TriagemAutosModal: React.FC<TriagemAutosModalProps> = ({
             type="button"
             onClick={onClose}
             className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-            title="Fechar Triagem de Autos"
+            title="Fechar Central Inteligente"
           >
             <X className="w-4 h-4" />
           </button>

@@ -133,9 +133,30 @@ export interface TriagemAutosArquivoDrive {
   arquivadoEm: string;
 }
 
+export interface TriagemProximoPasso {
+  ordem: number;
+  titulo: string;
+  descricao: string;
+  acaoTipo?:
+    | 'CRIAR_DOSSIE'
+    | 'ATUALIZAR_DOSSIE'
+    | 'GERAR_PECA'
+    | 'ABRIR_REDATOR'
+    | 'ARQUIVAR_DRIVE'
+    | 'PROVIDENCIA';
+  etapaRitoId?: string;
+}
+
 export interface TriagemAutosSalva {
   ultimaTriagemEm: string;
   modo: ModoTriagemAutos;
+  modoDetectadoAutomaticamente?: boolean;
+  tipoDossieSugerido?: TipoProcessoDossie;
+  tituloSugerido?: string;
+  sigilosoSugerido?: boolean;
+  prazoDiasSugerido?: number;
+  urgencia?: 'ALTA' | 'MEDIA' | 'NORMAL';
+  remetenteIdentificado?: string;
   modeloUtilizado: string;
   modoPrivacidade: 'OLLAMA_LOCAL' | 'LGPD_MASCARADO' | 'HEURISTICO_LOCAL';
   totalArquivosLidos: number;
@@ -148,6 +169,7 @@ export interface TriagemAutosSalva {
   analisePrazos: string;
   proximaEtapaId?: string;
   proximaAcaoSugerida: string;
+  proximosPassosOrdenados?: TriagemProximoPasso[];
   pecasIdentificadas: TriagemAutosPeca[];
   pendencias: TriagemAutosPendencia[];
   checklistDocumentos?: Array<{
@@ -2076,5 +2098,432 @@ export function mesclarTriagemNoDossie(
     variaveisPreenchidas,
   };
 }
+
+export interface DossieMatchCandidato {
+  dossie: DossieProcesso;
+  score: number;
+  confianca: 'ALTA' | 'MEDIA' | 'BAIXA';
+  motivos: string[];
+}
+
+function normalizarTextoComparacao(valor?: string): string {
+  return String(valor || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extrairNumeroPortariaCurto(valor?: string): string {
+  const m = String(valor || '').match(/(\d{1,5})\s*\/\s*(\d{2,4})/);
+  if (!m) return '';
+  return `${Number(m[1])}/${m[2].length === 2 ? `20${m[2]}` : m[2]}`;
+}
+
+/**
+ * Cruza os metadados extraídos pela Central de Triagem com os Dossiês existentes
+ * em "Processos & Dossiês — Sindicância, PAD e Coleções", ranqueando correspondências prováveis.
+ */
+export function localizarDossiesCorrespondentes(
+  triagem: TriagemAutosSalva,
+  dossies: DossieProcesso[]
+): DossieMatchCandidato[] {
+  if (!Array.isArray(dossies) || dossies.length === 0) return [];
+
+  const ex = triagem.dadosExtraidos || {};
+  const procNorm = normalizarNumeroProcesso(ex.numeroProcesso || triagem.minutaSugerida?.referencia);
+  const portariaCurta = extrairNumeroPortariaCurto(ex.portariaInstauracao);
+  const investigadoNorm = normalizarTextoComparacao(ex.investigadoNome);
+  const tituloNorm = normalizarTextoComparacao(triagem.tituloSugerido || triagem.minutaSugerida?.assunto);
+  const comissaoNomes = (ex.comissaoMembros || [])
+    .map((m) => normalizarTextoComparacao(m.nome))
+    .filter((n) => n.length >= 6);
+
+  const candidatos: DossieMatchCandidato[] = [];
+
+  for (const d of dossies) {
+    let score = 0;
+    const motivos: string[] = [];
+
+    const dProcNorm = normalizarNumeroProcesso(d.numeroProcesso);
+    if (procNorm.length >= 5 && dProcNorm.length >= 5) {
+      if (procNorm === dProcNorm) {
+        score += 70;
+        motivos.push(`Mesmo nº de processo (${d.numeroProcesso})`);
+      } else if (procNorm.includes(dProcNorm) || dProcNorm.includes(procNorm)) {
+        score += 48;
+        motivos.push(`Nº de processo compatível (${d.numeroProcesso})`);
+      }
+    }
+
+    const dPortariaCurta = extrairNumeroPortariaCurto(d.portariaInstauracao);
+    if (portariaCurta && dPortariaCurta && portariaCurta === dPortariaCurta) {
+      score += 55;
+      motivos.push(`Mesma Portaria (${d.portariaInstauracao})`);
+    }
+
+    const dInvestigadoNorm = normalizarTextoComparacao(d.variaveisDocumentos?.investigadoNome);
+    if (investigadoNorm.length >= 6 && dInvestigadoNorm.length >= 6) {
+      if (investigadoNorm === dInvestigadoNorm || dInvestigadoNorm.includes(investigadoNorm) || investigadoNorm.includes(dInvestigadoNorm)) {
+        score += 35;
+        motivos.push(`Mesmo servidor investigado/parte`);
+      }
+    }
+
+    if (comissaoNomes.length > 0 && Array.isArray(d.comissao) && d.comissao.length > 0) {
+      const dComissaoNomes = d.comissao.map((m) => normalizarTextoComparacao(m.nome)).filter((n) => n.length >= 6);
+      const coincidencias = comissaoNomes.filter((cn) =>
+        dComissaoNomes.some((dn) => dn === cn || dn.includes(cn) || cn.includes(dn))
+      );
+      if (coincidencias.length >= 2) {
+        score += 25;
+        motivos.push(`${coincidencias.length} membros da comissão coincidem`);
+      }
+    }
+
+    if (tituloNorm.length >= 10) {
+      const dTituloNorm = normalizarTextoComparacao(d.titulo);
+      const tokensTri = tituloNorm.split(' ').filter((t) => t.length >= 4);
+      const tokensDos = new Set(dTituloNorm.split(' ').filter((t) => t.length >= 4));
+      const overlap = tokensTri.filter((t) => tokensDos.has(t)).length;
+      if (overlap >= 3) {
+        score += 20;
+        motivos.push('Assunto/objeto similar ao dossiê');
+      }
+    }
+
+    if (score > 0 && triagem.tipoDossieSugerido && d.tipo === triagem.tipoDossieSugerido) {
+      score += 10;
+    }
+
+    if (score >= 30) {
+      candidatos.push({
+        dossie: d,
+        score,
+        confianca: score >= 65 ? 'ALTA' : score >= 45 ? 'MEDIA' : 'BAIXA',
+        motivos,
+      });
+    }
+  }
+
+  return candidatos.sort((a, b) => b.score - a.score).slice(0, 4);
+}
+
+/**
+ * Constrói um DossieProcesso pronto para lançamento no sistema a partir dos dados
+ * extraídos na Central de Triagem Inteligente (com suporte a ajustes manuais antes de salvar).
+ */
+export function construirNovoDossieDaTriagem(
+  triagem: TriagemAutosSalva,
+  options: {
+    secretaria: string;
+    criadoPor: string;
+    overrides?: {
+      tipo?: TipoProcessoDossie;
+      titulo?: string;
+      numeroProcesso?: string;
+      portariaInstauracao?: string;
+      dataInstauracao?: string;
+      prazoDias?: number;
+      secretaria?: string;
+      sigiloso?: boolean;
+    };
+  }
+): DossieProcesso {
+  const ex = triagem.dadosExtraidos || {};
+  const tipoFinal: TipoProcessoDossie =
+    options.overrides?.tipo ||
+    triagem.tipoDossieSugerido ||
+    (triagem.modo === 'SINDICANCIA_PAD' ? 'SINDICANCIA' : 'PROCESSO_ADM');
+
+  const meta = TIPO_PROCESSO_META[tipoFinal];
+  const hojeIso = new Date().toISOString().slice(0, 10);
+  const nowIso = new Date().toISOString();
+
+  const dataInst =
+    (options.overrides?.dataInstauracao && /^\d{4}-\d{2}-\d{2}$/.test(options.overrides.dataInstauracao)
+      ? options.overrides.dataInstauracao
+      : undefined) ||
+    (ex.dataInstauracao && /^\d{4}-\d{2}-\d{2}$/.test(ex.dataInstauracao) ? ex.dataInstauracao : undefined) ||
+    hojeIso;
+
+  const numeroProc = (
+    options.overrides?.numeroProcesso ??
+    ex.numeroProcesso ??
+    triagem.minutaSugerida?.referencia ??
+    ''
+  ).trim();
+  const portaria = (options.overrides?.portariaInstauracao ?? ex.portariaInstauracao ?? '').trim();
+
+  const tituloPadrao =
+    options.overrides?.titulo?.trim() ||
+    triagem.tituloSugerido?.trim() ||
+    [
+      meta.sigla,
+      portaria || numeroProc || undefined,
+      ex.investigadoNome ? `— ${ex.investigadoNome}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(' ') ||
+    `${meta.label} (${dataInst})`;
+
+  const comissaoBase: MembroComissao[] =
+    tipoFinal === 'SINDICANCIA' || tipoFinal === 'PAD'
+      ? [
+          { id: `mc-pres-${Date.now()}`, funcao: 'Presidente', nome: '', matricula: '', cargoEfetivo: '' },
+          { id: `mc-sec-${Date.now()}`, funcao: 'Secretário(a)', nome: '', matricula: '', cargoEfetivo: '' },
+          { id: `mc-vog-${Date.now()}`, funcao: 'Vogal / Membro', nome: '', matricula: '', cargoEfetivo: '' },
+        ]
+      : [];
+
+  if (comissaoBase.length > 0 && Array.isArray(ex.comissaoMembros)) {
+    ex.comissaoMembros.forEach((m, idx) => {
+      const nome = String(m?.nome || '').trim();
+      if (!nome) return;
+      const fl = String(m?.funcao || '').toLowerCase();
+      let targetIdx = comissaoBase.findIndex((c) => {
+        const cf = c.funcao.toLowerCase();
+        return (
+          (fl.includes('presid') && cf.includes('presid')) ||
+          (fl.includes('secret') && cf.includes('secret')) ||
+          ((fl.includes('vogal') || fl.includes('membro')) && (cf.includes('vogal') || cf.includes('membro')))
+        );
+      });
+      if (targetIdx < 0) targetIdx = idx;
+      if (comissaoBase[targetIdx] && !comissaoBase[targetIdx].nome) {
+        comissaoBase[targetIdx] = {
+          ...comissaoBase[targetIdx],
+          nome,
+          matricula: String(m.matricula || '').trim(),
+          cargoEfetivo: String(m.cargo || '').trim(),
+        };
+      }
+    });
+  }
+
+  const trilhaIdsValidos = new Set(getTrilhaRitoPorTipo(tipoFinal).map((e) => e.id));
+  const etapasConcluidas = Array.from(
+    new Set(
+      (triagem.pecasIdentificadas || [])
+        .map((p) => p.etapaRitoId)
+        .filter((id): id is string => Boolean(id && trilhaIdsValidos.has(id)))
+    )
+  );
+
+  const prorrogacoes: ProrrogacaoDossie[] = (triagem.prorrogacoesDetectadas || [])
+    .filter((p) => Number(p.diasAdicionados) > 0)
+    .map((p, idx) => ({
+      id: `pror-init-${Date.now()}-${idx}`,
+      data: /^\d{4}-\d{2}-\d{2}$/.test(String(p.data || '')) ? String(p.data) : hojeIso,
+      diasAdicionados: Math.max(1, Math.min(180, Number(p.diasAdicionados) || 30)),
+      portaria: p.portaria?.trim() || undefined,
+      motivo: p.motivo?.trim() || 'Detectada automaticamente pela Central de Triagem',
+    }));
+
+  const validStatuses: StatusProcessoDossie[] = [
+    'INSTAURADO',
+    'EM_INSTRUCAO',
+    'DEFESA',
+    'RELATORIO_FINAL',
+    'JULGAMENTO',
+    'ENCERRADO',
+    'ARQUIVADO',
+  ];
+  const statusInicial: StatusProcessoDossie =
+    triagem.statusSugerido && validStatuses.includes(triagem.statusSugerido)
+      ? triagem.statusSugerido
+      : etapasConcluidas.length > 1
+      ? 'EM_INSTRUCAO'
+      : 'INSTAURADO';
+
+  const sigilosoFinal =
+    options.overrides?.sigiloso ??
+    triagem.sigilosoSugerido ??
+    (tipoFinal === 'SINDICANCIA' || tipoFinal === 'PAD' || tipoFinal === 'CAC_TAC');
+
+  return {
+    id: `dos-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    tipo: tipoFinal,
+    status: statusInicial,
+    titulo: tituloPadrao.slice(0, 160),
+    numeroProcesso: numeroProc,
+    portariaInstauracao: portaria,
+    secretaria: (options.overrides?.secretaria || options.secretaria || 'Administração').trim(),
+    dataInstauracao: dataInst,
+    prazoDias: Math.max(
+      1,
+      Math.min(365, Number(options.overrides?.prazoDias || triagem.prazoDiasSugerido || meta.prazoPadraoDias))
+    ),
+    prorrogacoes,
+    sigiloso: sigilosoFinal,
+    comissao: comissaoBase,
+    variaveisDocumentos: {
+      ...DEFAULT_DOSSIE_VARIAVEIS,
+      investigadoNome: ex.investigadoNome || '',
+      investigadoMatricula: ex.investigadoMatricula || '',
+      investigadoCargo: ex.investigadoCargo || '',
+      investigadoLotacao: ex.investigadoLotacao || '',
+      autoridadeNome: ex.autoridadeNome || '',
+      autoridadeCargo: ex.autoridadeCargo || '',
+      resumoFatos: ex.resumoFatos || '',
+      enquadramentoLegal: ex.enquadramentoLegal || '',
+    },
+    observacoes: triagem.resumoSituacao
+      ? `[Criado via Central de Triagem Inteligente em ${new Date().toLocaleDateString('pt-BR')}]\n${triagem.resumoSituacao}`
+      : '',
+    documentosVinculadosKeys: [],
+    etapasConcluidasManuais: etapasConcluidas,
+    triagemAutos: triagem,
+    criadoEm: nowIso,
+    criadoPor: options.criadoPor || 'Servidor',
+    atualizadoEm: nowIso,
+  };
+}
+
+export interface RadarPrazoDossieItem {
+  dossie: DossieProcesso;
+  prazo: SituacaoPrazoDossie;
+  pendenciasCriticas: number;
+  motivoPrincipal: string;
+  severidade: 'CRITICO' | 'ATENCAO';
+  podeProrrogar: boolean;
+}
+
+/**
+ * Calcula localmente (0 requisições de IA) o radar proativo de prazos disciplinares
+ * e pendências críticas para a Central de Início.
+ */
+export function calcularRadarPrazosDossies(dossies: DossieProcesso[]): RadarPrazoDossieItem[] {
+  if (!Array.isArray(dossies) || dossies.length === 0) return [];
+
+  const itens: RadarPrazoDossieItem[] = [];
+  for (const dossie of dossies) {
+    if (dossie.status === 'ENCERRADO' || dossie.status === 'ARQUIVADO') continue;
+
+    const prazo = calcularSituacaoPrazoDossie(dossie);
+    const pendenciasCriticas = (dossie.triagemAutos?.pendencias || []).filter(
+      (p) => p.severidade === 'ALTA' && (p.categoria === 'NULIDADE' || p.categoria === 'PRAZO')
+    ).length;
+
+    const isVencido = prazo.nivelAlerta === 'VENCIDO';
+    const isCritico = prazo.nivelAlerta === 'CRITICO';
+    const isAtencao = prazo.nivelAlerta === 'ATENCAO';
+
+    if (!isVencido && !isCritico && !isAtencao && pendenciasCriticas === 0) {
+      continue;
+    }
+
+    let motivoPrincipal = '';
+    if (isVencido) {
+      motivoPrincipal = `Prazo vencido há ${Math.abs(prazo.diasRestantes)} dia(s) (limite ${prazo.dataLimiteFormatada})`;
+    } else if (isCritico) {
+      motivoPrincipal = `Vence em ${prazo.diasRestantes} dia(s) (${prazo.dataLimiteFormatada})`;
+    } else if (pendenciasCriticas > 0) {
+      motivoPrincipal = `${pendenciasCriticas} alerta(s) crítico(s) de rito/nulidade na última triagem`;
+    } else {
+      motivoPrincipal = `${prazo.diasRestantes} dia(s) restantes (${prazo.percentualConsumido}% do prazo)`;
+    }
+
+    itens.push({
+      dossie,
+      prazo,
+      pendenciasCriticas,
+      motivoPrincipal,
+      severidade: isVencido || isCritico || pendenciasCriticas > 0 ? 'CRITICO' : 'ATENCAO',
+      podeProrrogar: dossie.tipo === 'SINDICANCIA' || dossie.tipo === 'PAD',
+    });
+  }
+
+  return itens.sort((a, b) => {
+    const rank = (x: RadarPrazoDossieItem) =>
+      x.prazo.nivelAlerta === 'VENCIDO'
+        ? 0
+        : x.prazo.nivelAlerta === 'CRITICO'
+        ? 1
+        : x.pendenciasCriticas > 0
+        ? 2
+        : 3;
+    const diff = rank(a) - rank(b);
+    if (diff !== 0) return diff;
+    return a.prazo.diasRestantes - b.prazo.diasRestantes;
+  });
+}
+
+/**
+ * Gera uma minuta formal de Despacho de Remessa / Termo de Encerramento e Índice Cronológico
+ * consolidando todas as peças produzidas no Livro e/ou identificadas na Triagem de Autos.
+ */
+export function gerarMinutaTermoRemessaDossie(
+  dossie: DossieProcesso,
+  docsDossie: RegistroNumeracao[]
+): {
+  tipoDocumento: string;
+  destinatario: string;
+  assunto: string;
+  referencia: string;
+  corpo: string;
+  processoSei: string;
+} {
+  const meta = TIPO_PROCESSO_META[dossie.tipo];
+  const prazo = calcularSituacaoPrazoDossie(dossie);
+  const autoridade =
+    [dossie.variaveisDocumentos?.autoridadeCargo, dossie.variaveisDocumentos?.autoridadeNome]
+      .filter(Boolean)
+      .join(' — ') || 'Autoridade Instauradora / Gabinete Superior';
+
+  const linhasIndice: string[] = [];
+  let seq = 1;
+
+  for (const doc of docsDossie) {
+    const dt = doc.dataHora ? new Date(doc.dataHora).toLocaleDateString('pt-BR') : 's/d';
+    linhasIndice.push(
+      `${String(seq++).padStart(2, '0')}. ${doc.tipoDocumento} nº ${doc.numero} (${dt}) — ${doc.assunto || 'Sem assunto'}`
+    );
+  }
+
+  for (const peca of dossie.triagemAutos?.pecasIdentificadas || []) {
+    linhasIndice.push(
+      `${String(seq++).padStart(2, '0')}. [Autos Triados] ${peca.tipoPeca}${peca.numeroDocumento ? ` (${peca.numeroDocumento})` : ''} — ${peca.arquivo} (${peca.folhas}${peca.dataDocumento ? ` · ${peca.dataDocumento}` : ''})`
+    );
+  }
+
+  const membros = (dossie.comissao || [])
+    .filter((m) => m.nome?.trim())
+    .map((m) => `- ${m.funcao}: ${m.nome}${m.matricula ? ` (Mat. ${m.matricula})` : ''}`)
+    .join('\n');
+
+  const corpo = [
+    `TERMO DE REMESSA E ÍNDICE CRONOLÓGICO DOS AUTOS`,
+    ``,
+    `Referente a: ${meta.label} — ${dossie.titulo}`,
+    `Processo / SEI: ${dossie.numeroProcesso || '[INFORMAR Nº DO PROCESSO]'}`,
+    `Portaria de Instauração: ${dossie.portariaInstauracao || '[INFORMAR PORTARIA]'}`,
+    `Situação Atual: ${STATUS_PROCESSO_LABELS[dossie.status]} · Prazo limite: ${prazo.dataLimiteFormatada} (${prazo.diasDecorridos}/${prazo.prazoTotalDias} dias decorridos)`,
+    ``,
+    `Encaminham-se os presentes autos devidamente instruídos para ciência, análise e deliberação superior, contendo o índice cronológico das peças juntadas até a presente data:`,
+    ``,
+    linhasIndice.length > 0
+      ? linhasIndice.join('\n')
+      : '01. [Listar as peças juntadas aos autos]',
+    ...(membros
+      ? [``, `Composição da Comissão:`, membros]
+      : []),
+    ``,
+    `Certifica-se, para os devidos fins, a regularidade da juntada cronológica acima discriminada, submetendo-se o feito à superior consideração.`,
+  ].join('\n');
+
+  return {
+    tipoDocumento: 'DESPACHO',
+    destinatario: autoridade,
+    assunto: `Remessa e Índice Cronológico dos Autos — ${dossie.titulo}`.slice(0, 180),
+    referencia: dossie.portariaInstauracao || dossie.numeroProcesso || '',
+    corpo,
+    processoSei: dossie.numeroProcesso || '',
+  };
+}
+
+
 
 

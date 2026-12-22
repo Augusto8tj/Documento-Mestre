@@ -63,6 +63,7 @@ import {
   exportarDossieHtmlPortatil,
   exportarDossieJsonBackup,
   exportarDossieWord,
+  gerarMinutaTermoRemessaDossie,
   getDocumentosDaEtapa,
   getRegistroChaveUnica,
   getTrilhaRitoPorTipo,
@@ -1157,6 +1158,21 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                         <ScanEye className="w-3.5 h-3.5" />
                         Triagem PDF/OCR
                       </button>
+                      {onAbrirMinutaDaTriagem && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const minuta = gerarMinutaTermoRemessaDossie(selectedDossie, docsDoDossie);
+                            onAbrirMinutaDaTriagem(minuta);
+                            onClose();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          title="Gerar Despacho de Remessa com índice cronológico automático de todas as peças dos autos no Redator Oficial"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          Termo de Remessa
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handlePedirOrientacaoIA()}
@@ -1271,6 +1287,56 @@ export const ProcessosDossieModal: React.FC<ProcessosDossieModalProps> = ({
                           />
                         </div>
                       </div>
+                    </div>
+                  )}
+
+                  {/* Linha do Tempo Visual das 4 Fases */}
+                  {trilha.length > 0 && (
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                      {([1, 2, 3, 4] as FaseRitoNumero[]).map((faseNum) => {
+                        const etapasFase = trilha.filter((e) => e.fase === faseNum);
+                        const okCount = etapasFase.filter((e) =>
+                          isEtapaConcluidaNoDossie(selectedDossie, e, docsDoDossie)
+                        ).length;
+                        const totalFase = etapasFase.length;
+                        const completa = totalFase > 0 && okCount === totalFase;
+                        const emAndamento = okCount > 0 && okCount < totalFase;
+                        const labelCurto = FASES_RITO_TITULOS[faseNum].replace(/^\d+\.\s*/, '');
+                        return (
+                          <button
+                            key={faseNum}
+                            type="button"
+                            onClick={() => setActiveTab('TRILHA')}
+                            className={`text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
+                              completa
+                                ? 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/60 dark:bg-emerald-950/30'
+                                : emAndamento
+                                ? 'border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/50 dark:bg-indigo-950/25'
+                                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 text-[10px] font-semibold">
+                              <span
+                                className={
+                                  completa
+                                    ? 'text-emerald-700 dark:text-emerald-300'
+                                    : emAndamento
+                                    ? 'text-indigo-700 dark:text-indigo-300'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }
+                              >
+                                Fase {faseNum}
+                              </span>
+                              <span className="tabular-nums text-slate-600 dark:text-slate-300">
+                                {okCount}/{totalFase}
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                              {labelCurto}
+                            </p>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
 

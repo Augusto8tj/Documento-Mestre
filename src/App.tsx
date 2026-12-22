@@ -281,16 +281,18 @@ import {
   ArchiveAutosPdfParams,
   ArchiveAutosPdfResult,
   MinutaTriagemRedatorPayload,
+  ModoTriagemEntrada,
   TriagemAutosModal,
 } from './components/TriagemAutosPanel';
 import {
   DossieBackupPayload,
   DossieProcesso,
   EtapaRitoTemplate,
-  ModoTriagemAutos,
   buildDossieContextoAnonimizadoParaIA,
+  calcularRadarPrazosDossies,
   calcularSituacaoPrazoDossie,
   getRegistroChaveUnica,
+  getTrilhaRitoPorTipo,
   matchDocumentosDoDossie,
   preencherModeloComVariaveisDossie,
 } from './utils/dossiesProcessos';
@@ -1043,6 +1045,19 @@ export default function App() {
     } catch {}
     return false;
   });
+  const [homeViewMode, setHomeViewMode] = useState<'completo' | 'simples'>(() => {
+    try {
+      const saved = localStorage.getItem('pmrc_home_view_mode_v1');
+      if (saved === 'simples' || saved === 'completo') return saved;
+    } catch {}
+    return 'completo';
+  });
+  const handleChangeHomeViewMode = (mode: 'completo' | 'simples') => {
+    setHomeViewMode(mode);
+    try {
+      localStorage.setItem('pmrc_home_view_mode_v1', mode);
+    } catch {}
+  };
   const [draftRefreshTick, setDraftRefreshTick] = useState(0);
 
   // Modals
@@ -1162,7 +1177,7 @@ export default function App() {
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
   const [isLerResponderOpen, setIsLerResponderOpen] = useState(false);
   const [isTriagemAutosOpen, setIsTriagemAutosOpen] = useState(false);
-  const [triagemAutosInitialModo, setTriagemAutosInitialModo] = useState<ModoTriagemAutos>('PROCESSO_ADM');
+  const [triagemAutosInitialModo, setTriagemAutosInitialModo] = useState<ModoTriagemEntrada>('AUTO');
   const [redatorAvisosRevisao, setRedatorAvisosRevisao] = useState<{
     pontos: string[];
     modo: string;
@@ -3486,6 +3501,24 @@ export default function App() {
     }).length;
     return { ativos: ativos.length, alertaPrazo };
   }, [dossiesVisiveisEscopo]);
+
+  const dossiesRadarAlertas = useMemo(
+    () => calcularRadarPrazosDossies(dossiesVisiveisEscopo),
+    [dossiesVisiveisEscopo]
+  );
+
+  const handleGerarProrrogacaoRapidaDossie = (dossie: DossieProcesso) => {
+    const trilha = getTrilhaRitoPorTipo(dossie.tipo);
+    const etapaProrrog = trilha.find(
+      e => e.id === 'pad-oficio-prorrogacao' || e.id === 'sind-oficio-prorrogacao' || e.modeloId === 'MOD-104'
+    );
+    if (etapaProrrog) {
+      handleGerarPecaDoDossie(dossie, etapaProrrog);
+    } else {
+      setSelectedDossieId(dossie.id);
+      setIsProcessosDossieOpen(true);
+    }
+  };
 
   // Módulo Central de Integrações SGEP (Estágio Probatório) & SGRH (Recursos Humanos) — PMRC-BRIDGE v1
   const [isIntegracaoModalOpen, setIsIntegracaoModalOpen] = useState<boolean>(false);
@@ -14637,13 +14670,22 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 }}
                 totalDossiesAtivos={resumoDossiesStats.ativos}
                 totalDossiesAlertaPrazo={resumoDossiesStats.alertaPrazo}
+                dossiesRadarAlertas={dossiesRadarAlertas}
                 onAbrirDossies={() => setIsProcessosDossieOpen(true)}
+                onAbrirDossieEspecifico={(dossieId) => {
+                  setSelectedDossieId(dossieId);
+                  setIsProcessosDossieOpen(true);
+                }}
+                onGerarProrrogacaoDossie={handleGerarProrrogacaoRapidaDossie}
                 onAbrirTriagemAutos={(modo) => {
-                  setTriagemAutosInitialModo(modo || 'PROCESSO_ADM');
+                  setTriagemAutosInitialModo(modo || 'AUTO');
                   setIsTriagemAutosOpen(true);
                 }}
                 totalIntegracaoRecebidos={integracaoCloudInbox.filter(d => d.status === 'RECEBIDO').length}
                 onAbrirIntegracoes={() => setIsIntegracaoModalOpen(true)}
+                homeViewMode={homeViewMode}
+                onChangeHomeViewMode={handleChangeHomeViewMode}
+                onAbrirBuscaRapida={() => setIsGlobalSearchOpen(true)}
                 formatDataHoraExibicao={formatDataHoraExibicao}
               />
             ) : (
@@ -25170,8 +25212,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               setIsGuiaAjudaOpen(true);
             }}
             onAbrirRedatorNovo={() => handleAbrirRedatorComTipo()}
+            onAbrirRedatorTipo={(tipo) => handleAbrirRedatorComTipo(tipo)}
             onAbrirImportacao={() => setIsImportCatalogModalOpen(true)}
             onAbrirLerResponder={() => setIsLerResponderOpen(true)}
+            onAbrirCentralInteligente={() => {
+              setTriagemAutosInitialModo('AUTO');
+              setIsTriagemAutosOpen(true);
+            }}
+            onAbrirDossies={() => setIsProcessosDossieOpen(true)}
+            onAbrirPastaChefia={() => setIsPastaChefiaOpen(true)}
+            onAbrirIntegracoes={() => setIsIntegracaoModalOpen(true)}
+            onAbrirCentralTecnica={() => setShowDevHub(true)}
+            onAlternarModoInicio={() =>
+              handleChangeHomeViewMode(homeViewMode === 'simples' ? 'completo' : 'simples')
+            }
+            homeViewMode={homeViewMode}
           />
         </Suspense>
       )}
@@ -25411,13 +25466,58 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         />
       )}
 
-      {/* Modal Central de Triagem Inteligente de Autos & Documentos (Processos Adm., RH, Ofícios, Sindicâncias) */}
+      {/* Modal Central Inteligente — Leitura, Triagem & Encaminhamento (Autos, Processos, RH, Ofícios + Radar Dossiês) */}
       {currentUser && (
         <TriagemAutosModal
           isOpen={isTriagemAutosOpen}
           onClose={() => setIsTriagemAutosOpen(false)}
           initialModo={triagemAutosInitialModo}
           allowSwitchModo={true}
+          dossiesExistentes={dossiesVisiveisEscopo}
+          activeSecretaria={
+            activeSecretaria !== 'TODAS'
+              ? activeSecretaria
+              : listaSecretariasDoUsuario[0] || currentUser.secretaria || ''
+          }
+          secretariasDisponiveis={
+            currentUser.nivel === 'ADMIN'
+              ? secretarias.map(s => s.nome)
+              : listaSecretariasDoUsuario
+          }
+          currentUserNome={currentUser.nome || 'Servidor'}
+          onCreateAndOpenDossie={(novoDossie, gerarEtapa) => {
+            handleSaveDossie(novoDossie);
+            setSelectedDossieId(novoDossie.id);
+            setIsTriagemAutosOpen(false);
+            if (gerarEtapa) {
+              handleGerarPecaDoDossie(novoDossie, gerarEtapa);
+            } else {
+              setIsProcessosDossieOpen(true);
+            }
+            showToast(
+              `Dossiê "${novoDossie.titulo}" lançado em Processos & Dossiês!`,
+              'Dossiê Criado'
+            );
+          }}
+          onUpdateAndOpenDossie={(dossieAtualizado, gerarEtapa) => {
+            handleSaveDossie(dossieAtualizado);
+            setSelectedDossieId(dossieAtualizado.id);
+            setIsTriagemAutosOpen(false);
+            if (gerarEtapa) {
+              handleGerarPecaDoDossie(dossieAtualizado, gerarEtapa);
+            } else {
+              setIsProcessosDossieOpen(true);
+            }
+            showToast(
+              `Dossiê "${dossieAtualizado.titulo}" atualizado com os dados da triagem!`,
+              'Dossiê Sincronizado'
+            );
+          }}
+          onAbrirDossieExistente={(dossieId) => {
+            setSelectedDossieId(dossieId);
+            setIsTriagemAutosOpen(false);
+            setIsProcessosDossieOpen(true);
+          }}
           onAbrirMinutaNoRedator={handleAbrirMinutaTriagemAutos}
           onArchivePdfToDrive={handleArchiveAutosPdfToDrive}
           driveConfigurado={driveDossiesConfigurado}

@@ -5,6 +5,7 @@ import { isOllamaConfigured, routeTextCompletion } from '../ai/aiModelRouter.ts'
 export const triagemAutosRouter = express.Router();
 
 type ModoTriagem = 'SINDICANCIA_PAD' | 'PROCESSO_ADM' | 'REQUERIMENTO_RH' | 'OFICIO_DEMANDA';
+type TipoDossieSugerido = 'SINDICANCIA' | 'PAD' | 'CAC_TAC' | 'PROCESSO_ADM';
 
 interface PaginaEntrada {
   numero: number;
@@ -37,6 +38,63 @@ interface ContextoDossieEntrada {
   sigiloso?: boolean;
   etapasTrilha?: EtapaTrilhaRef[];
 }
+
+interface ProximoPassoOrdenado {
+  ordem: number;
+  titulo: string;
+  descricao: string;
+  acaoTipo?:
+    | 'CRIAR_DOSSIE'
+    | 'ATUALIZAR_DOSSIE'
+    | 'GERAR_PECA'
+    | 'ABRIR_REDATOR'
+    | 'ARQUIVAR_DRIVE'
+    | 'PROVIDENCIA';
+  etapaRitoId?: string;
+}
+
+const TRILHAS_PADRAO: Record<TipoDossieSugerido, EtapaTrilhaRef[]> = {
+  SINDICANCIA: [
+    { id: 'sind-denuncia', fase: 1, titulo: 'Registro de Ocorrência / Denúncia a Termo', obrigatoria: false, palavrasChaveMatch: ['denúncia', 'ocorrência', 'termo de ocorrência'] },
+    { id: 'sind-representacao', fase: 1, titulo: 'Representação Disciplinar da Chefia', obrigatoria: false, palavrasChaveMatch: ['representação disciplinar', 'representação'] },
+    { id: 'sind-portaria', fase: 1, titulo: 'Portaria de Instauração de Sindicância', obrigatoria: true, palavrasChaveMatch: ['portaria de instauração', 'instaura sindicância', 'comissão sindicante', 'portaria'] },
+    { id: 'sind-ata-instalacao', fase: 1, titulo: 'Ata de Instalação e Deliberações da Comissão', obrigatoria: true, palavrasChaveMatch: ['ata de instalação', 'instalação e deliberações', 'instalação dos trabalhos'] },
+    { id: 'sind-notificacao', fase: 2, titulo: 'Notificação Inicial do Servidor Investigado', obrigatoria: true, palavrasChaveMatch: ['notificação inicial', 'notificação prévia', 'notificação', 'citação'] },
+    { id: 'sind-intimacao-testemunha', fase: 2, titulo: 'Intimação de Testemunha e Comunicação à Chefia', obrigatoria: false, palavrasChaveMatch: ['intimação de testemunha', 'intimação'] },
+    { id: 'sind-oitiva', fase: 2, titulo: 'Termo de Oitiva de Testemunha / Declarante', obrigatoria: false, palavrasChaveMatch: ['termo de oitiva', 'oitiva', 'depoimento', 'declarações'] },
+    { id: 'sind-interrogatorio', fase: 2, titulo: 'Termo de Interrogatório do Investigado', obrigatoria: false, palavrasChaveMatch: ['interrogatório'] },
+    { id: 'sind-oficio-prorrogacao', fase: 3, titulo: 'Ofício de Pedido de Prorrogação de Prazo', obrigatoria: false, palavrasChaveMatch: ['pedido de prorrogação', 'solicitação de prorrogação'] },
+    { id: 'sind-portaria-prorrogacao', fase: 3, titulo: 'Portaria de Prorrogação de Prazo', obrigatoria: false, palavrasChaveMatch: ['portaria de prorrogação', 'prorroga por', 'prorrogação de prazo'] },
+    { id: 'sind-relatorio-final', fase: 4, titulo: 'Relatório Final Conclusivo da Sindicância', obrigatoria: true, palavrasChaveMatch: ['relatório final', 'relatório conclusivo'] },
+    { id: 'sind-decisao', fase: 4, titulo: 'Decisão / Julgamento da Autoridade Superior', obrigatoria: true, palavrasChaveMatch: ['julgamento', 'decisão final', 'despacho decisório'] },
+  ],
+  PAD: [
+    { id: 'pad-denuncia', fase: 1, titulo: 'Registro de Ocorrência / Representação Inicial', obrigatoria: false, palavrasChaveMatch: ['denúncia', 'representação'] },
+    { id: 'pad-portaria', fase: 1, titulo: 'Portaria de Nomeação da Comissão de PAD', obrigatoria: true, palavrasChaveMatch: ['portaria', 'processo administrativo disciplinar', 'comissão processante'] },
+    { id: 'pad-ata-instalacao', fase: 1, titulo: 'Ata de Instalação e Início dos Trabalhos', obrigatoria: true, palavrasChaveMatch: ['ata de instalação', 'instalação dos trabalhos', 'início dos trabalhos'] },
+    { id: 'pad-citacao-inicial', fase: 2, titulo: 'Mandado de Citação Inicial / Notificação Prévia', obrigatoria: true, palavrasChaveMatch: ['citação inicial', 'mandado de citação', 'notificação prévia', 'citação'] },
+    { id: 'pad-intimacao-testemunha', fase: 2, titulo: 'Intimação de Testemunha e Aviso à Chefia', obrigatoria: false, palavrasChaveMatch: ['intimação'] },
+    { id: 'pad-oitiva', fase: 2, titulo: 'Termo de Oitiva de Testemunha / Declarante', obrigatoria: false, palavrasChaveMatch: ['termo de oitiva', 'oitiva', 'depoimento'] },
+    { id: 'pad-interrogatorio', fase: 2, titulo: 'Termo de Interrogatório do(a) Acusado(a)', obrigatoria: true, palavrasChaveMatch: ['interrogatório'] },
+    { id: 'pad-indiciacao', fase: 3, titulo: 'Termo de Indiciação e Citação para Defesa Escrita', obrigatoria: true, palavrasChaveMatch: ['termo de indiciação', 'indiciação', 'defesa escrita'] },
+    { id: 'pad-oficio-prorrogacao', fase: 3, titulo: 'Ofício de Solicitação de Prorrogação de Prazo', obrigatoria: false, palavrasChaveMatch: ['solicitação de prorrogação', 'pedido de prorrogação'] },
+    { id: 'pad-portaria-prorrogacao', fase: 3, titulo: 'Portaria de Prorrogação de Prazo do PAD', obrigatoria: false, palavrasChaveMatch: ['portaria de prorrogação', 'prorrogação de prazo'] },
+    { id: 'pad-relatorio-final', fase: 4, titulo: 'Relatório Final Conclusivo do PAD', obrigatoria: true, palavrasChaveMatch: ['relatório final', 'relatório conclusivo'] },
+    { id: 'pad-decisao', fase: 4, titulo: 'Decisão / Julgamento da Autoridade Superior', obrigatoria: true, palavrasChaveMatch: ['julgamento', 'decisão final'] },
+  ],
+  CAC_TAC: [
+    { id: 'tac-ocorrencia', fase: 1, titulo: 'Registro de Ocorrência / Representação', obrigatoria: true, palavrasChaveMatch: ['ocorrência', 'representação'] },
+    { id: 'tac-juntada', fase: 2, titulo: 'Termo de Juntada (Ficha Funcional e Requisitos)', obrigatoria: true, palavrasChaveMatch: ['juntada', 'ficha funcional'] },
+    { id: 'tac-termo', fase: 3, titulo: 'Termo de Compromisso de Ajustamento de Conduta (CAC/TAC)', obrigatoria: true, palavrasChaveMatch: ['ajustamento de conduta', 'tac', 'cac'] },
+    { id: 'tac-certidao-cumprimento', fase: 4, titulo: 'Certidão de Cumprimento Integral e Encerramento', obrigatoria: true, palavrasChaveMatch: ['certidão de cumprimento', 'cumprimento integral'] },
+  ],
+  PROCESSO_ADM: [
+    { id: 'proc-abertura', fase: 1, titulo: 'Ofício / Memorando de Abertura', obrigatoria: true, palavrasChaveMatch: ['abertura', 'formalização', 'dfd', 'termo de referência'] },
+    { id: 'proc-juntada', fase: 2, titulo: 'Termo de Juntada de Documentos', obrigatoria: false, palavrasChaveMatch: ['juntada', 'certidão', 'cotação', 'pesquisa de preços', 'dotação'] },
+    { id: 'proc-despacho', fase: 3, titulo: 'Despacho de Instrução / Encaminhamento', obrigatoria: false, palavrasChaveMatch: ['despacho', 'parecer jurídico', 'encaminhamento'] },
+    { id: 'proc-decisao', fase: 4, titulo: 'Decisão / Despacho Conclusivo', obrigatoria: true, palavrasChaveMatch: ['decisão', 'homologação', 'ratificação', 'contrato'] },
+  ],
+};
 
 function normalizeStr(v: unknown, max = 300): string {
   return String(v ?? '')
@@ -89,6 +147,72 @@ function extractFirstJsonObject(raw: string): any | null {
   }
 }
 
+function detectarModoETipoAutomatico(documentos: DocumentoEntrada[]): {
+  modo: ModoTriagem;
+  tipoDossieSugerido?: TipoDossieSugerido;
+  prazoDiasSugerido?: number;
+  sigilosoSugerido: boolean;
+} {
+  const amostra = documentos
+    .map((d) => `${d.nomeArquivo}\n${d.paginas.map((p) => p.texto).join('\n')}`)
+    .join('\n')
+    .slice(0, 28000);
+
+  let scorePad = 0;
+  let scoreSind = 0;
+  let scoreTac = 0;
+  let scoreProc = 0;
+  let scoreRh = 0;
+  let scoreOficio = 0;
+
+  if (/processo\s+administrativo\s+disciplinar|\bpad\b|termo\s+de\s+indicia[çc][aã]o|comiss[aã]o\s+processante/i.test(amostra)) scorePad += 8;
+  if (/mandado\s+de\s+cita[çc][aã]o|defensor\s+dativo|revelia|indiciad[oa]/i.test(amostra)) scorePad += 4;
+  if (/sindic[aâ]ncia|comiss[aã]o\s+sindicante|sindicad[oa]/i.test(amostra)) scoreSind += 8;
+  if (/portaria\s+de\s+instaura|ata\s+de\s+instala[çc][aã]o|termo\s+de\s+oitiva|interrogat[oó]rio|apura[çc][aã]o\s+de\s+irregularidade/i.test(amostra)) {
+    scoreSind += 4;
+    scorePad += 3;
+  }
+  if (/ajustamento\s+de\s+conduta|\bcac\b|\btac\b|compromiss[aá]ri[oa]/i.test(amostra)) scoreTac += 9;
+
+  if (/termo\s+de\s+refer[eê]ncia|estudo\s+t[eé]cnico\s+preliminar|\betp\b|\bdfd\b|lei\s*(?:federal\s*)?n[º°.]?\s*14\.133|preg[aã]o|dispensa\s+de\s+licita|dota[çc][aã]o\s+or[çc]ament|nota\s+de\s+empenho|pesquisa\s+de\s+pre[çc]o|certid[aã]o\s+negativa|contrato\s+administrativo|termo\s+aditivo/i.test(amostra)) {
+    scoreProc += 8;
+  }
+
+  if (/requerimento|venho\s+requerer|f[eé]rias\s+regulament|licen[çc]a[\s-]pr[eê]mio|licen[çc]a\s+m[eé]dica|averba[çc][aã]o\s+de\s+tempo|tri[eê]nio|progress[aã]o\s+funcional|adicional\s+por\s+tempo|atestado\s+m[eé]dico|per[ií]cia\s+m[eé]dica|contracheque/i.test(amostra)) {
+    scoreRh += 7;
+  }
+
+  if (/minist[eé]rio\s+p[uú]blico|promotoria\s+de\s+justi[çc]a|tribunal\s+de\s+contas|\btce\b|poder\s+judici[aá]rio|comarca\s+de|c[aâ]mara\s+municipal|of[ií]cio\s+n[º°.]?\s*\d|requisita\s+informa[çc][oõ]es|no\s+prazo\s+de\s+\d+\s*(?:dias|horas)/i.test(amostra)) {
+    scoreOficio += 6;
+  }
+
+  const maxDisc = Math.max(scorePad, scoreSind, scoreTac);
+  if (maxDisc >= 6 && maxDisc >= scoreProc && maxDisc >= scoreRh) {
+    if (scoreTac >= scorePad && scoreTac >= scoreSind) {
+      return { modo: 'SINDICANCIA_PAD', tipoDossieSugerido: 'CAC_TAC', prazoDiasSugerido: 30, sigilosoSugerido: true };
+    }
+    if (scorePad > scoreSind) {
+      return { modo: 'SINDICANCIA_PAD', tipoDossieSugerido: 'PAD', prazoDiasSugerido: 60, sigilosoSugerido: true };
+    }
+    return { modo: 'SINDICANCIA_PAD', tipoDossieSugerido: 'SINDICANCIA', prazoDiasSugerido: 30, sigilosoSugerido: true };
+  }
+
+  if (scoreProc >= 6 && scoreProc >= scoreRh && scoreProc >= scoreOficio) {
+    return { modo: 'PROCESSO_ADM', tipoDossieSugerido: 'PROCESSO_ADM', prazoDiasSugerido: 30, sigilosoSugerido: false };
+  }
+
+  if (scoreRh >= 6 && scoreRh >= scoreOficio) {
+    const sigiloso = /atestado|laudo|cid\b|sa[uú]de|m[eé]dic|cpf|matr[ií]cula/i.test(amostra);
+    return { modo: 'REQUERIMENTO_RH', tipoDossieSugerido: undefined, sigilosoSugerido: sigiloso };
+  }
+
+  return {
+    modo: 'OFICIO_DEMANDA',
+    tipoDossieSugerido: undefined,
+    sigilosoSugerido: /sigilo|segredo\s+de\s+justi[çc]a|cpf|menor|crian[çc]a/i.test(amostra),
+  };
+}
+
 function detectarTipoPecaLocal(texto: string, nomeArquivo: string): {
   tipoPeca: string;
   keywords: string[];
@@ -121,7 +245,7 @@ function detectarTipoPecaLocal(texto: string, nomeArquivo: string): {
       keywords: ['citação', 'mandado'],
     },
     {
-      regex: /notifica[çc][aã]o\s+pr[eé]via|intima[çc][aã]o/i,
+      regex: /notifica[çc][aã]o\s+(inicial|pr[eé]via)|intima[çc][aã]o/i,
       tipoPeca: 'Notificação / Intimação',
       keywords: ['notificação', 'intimação'],
     },
@@ -205,12 +329,132 @@ function detectarTipoPecaLocal(texto: string, nomeArquivo: string): {
   return { tipoPeca: 'Documento / Peça Administrativa', keywords: [] };
 }
 
+function extrairMetadadosRegex(textoGlobal: string) {
+  const procSeiMatch = textoGlobal.match(
+    /SEI[-\s]?\d{4,6}\/\d{4,6}\/\d{4}|Processo(?:\s+Administrativo(?:\s+Disciplinar)?)?\s*n[º°.]?\s*[\d./-]+/i
+  );
+  const portInstMatch = textoGlobal.match(/Portaria\s*n[º°.]?\s*\d{1,5}\/\d{4}/i);
+  const dataInstMatch = textoGlobal.match(/(\d{2}\/\d{2}\/\d{4})/);
+
+  const investigadoMatch = textoGlobal.match(
+    /(?:servidor(?:a)?\s+(?:investigad[oa]|sindicad[oa]|indiciad[oa]|acusad[oa])|investigad[oa]|sindicad[oa]|indiciad[oa]|requerente)\s*[:–-]?\s*([A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç\s]{4,70}?)(?:,|;|\.|matr[ií]cula|cpf|\n|$)/i
+  );
+  const matriculaMatch = textoGlobal.match(/matr[ií]cula\s*(?:n[º°.]?\s*)?[:–-]?\s*([0-9./-]{3,16})/i);
+  const remetenteMatch = textoGlobal.match(
+    /(Minist[eé]rio\s+P[uú]blico[^\n,;]{0,60}|Tribunal\s+de\s+Contas[^\n,;]{0,50}|C[aâ]mara\s+Municipal[^\n,;]{0,50}|Secretaria\s+Municipal\s+de\s+[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç\s]{3,50})/i
+  );
+
+  const comissaoMembros: Array<{ funcao: string; nome: string; matricula?: string; cargo?: string }> = [];
+  const membroRegex =
+    /(Presidente|Secret[aá]ri[oa]|Vogal|Membro)\s*[:–-]\s*([A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç\s]{4,65}?)(?:,|;|\.|matr[ií]cula|\n|$)/gi;
+  let mExec: RegExpExecArray | null;
+  while ((mExec = membroRegex.exec(textoGlobal)) !== null && comissaoMembros.length < 4) {
+    const nome = normalizeStr(mExec[2], 80);
+    if (nome.split(' ').length >= 2) {
+      comissaoMembros.push({
+        funcao: normalizeStr(mExec[1], 30),
+        nome,
+      });
+    }
+  }
+
+  return {
+    numeroProcesso: procSeiMatch ? procSeiMatch[0].trim() : undefined,
+    portariaInstauracao: portInstMatch ? portInstMatch[0].trim() : undefined,
+    dataInstauracao: dataInstMatch ? parseBrDateToIso(dataInstMatch[1]) : undefined,
+    investigadoNome: investigadoMatch ? normalizeStr(investigadoMatch[1], 90) : undefined,
+    investigadoMatricula: matriculaMatch ? normalizeStr(matriculaMatch[1], 30) : undefined,
+    remetenteIdentificado: remetenteMatch ? normalizeStr(remetenteMatch[1], 100) : undefined,
+    comissaoMembros: comissaoMembros.length > 0 ? comissaoMembros : undefined,
+  };
+}
+
+function gerarProximosPassosPadrao(params: {
+  modo: ModoTriagem;
+  tipoDossieSugerido?: TipoDossieSugerido;
+  temContextoDossie: boolean;
+  nextEtapa?: EtapaTrilhaRef;
+  primeiraPendencia?: { titulo: string; acaoRecomendada?: string };
+}): ProximoPassoOrdenado[] {
+  const passos: ProximoPassoOrdenado[] = [];
+  let ordem = 1;
+
+  if (!params.temContextoDossie && (params.modo === 'SINDICANCIA_PAD' || params.modo === 'PROCESSO_ADM')) {
+    passos.push({
+      ordem: ordem++,
+      titulo: 'Vincular ou lançar em Processos & Dossiês',
+      descricao:
+        params.tipoDossieSugerido === 'PAD' || params.tipoDossieSugerido === 'SINDICANCIA'
+          ? 'Confirme no radar abaixo se este procedimento já possui Dossiê aberto ou lance um novo Dossiê pré-preenchido para controlar prazos e a trilha de 4 fases.'
+          : 'Salve ou vincule este expediente em Processos & Dossiês para manter a coleção cronológica e o controle de prazos.',
+      acaoTipo: 'CRIAR_DOSSIE',
+    });
+  } else if (params.temContextoDossie) {
+    passos.push({
+      ordem: ordem++,
+      titulo: 'Aplicar triagem ao Dossiê atual',
+      descricao: 'Sincronize etapas concluídas, variáveis extraídas e prorrogações detectadas sem sobrescrever campos já preenchidos.',
+      acaoTipo: 'ATUALIZAR_DOSSIE',
+    });
+  }
+
+  if (params.nextEtapa) {
+    passos.push({
+      ordem: ordem++,
+      titulo: `Gerar próxima peça: ${params.nextEtapa.titulo}`,
+      descricao: `Peça obrigatória pendente na Fase ${params.nextEtapa.fase} para dar regularidade formal aos autos.`,
+      acaoTipo: 'GERAR_PECA',
+      etapaRitoId: params.nextEtapa.id,
+    });
+  } else if (params.primeiraPendencia) {
+    passos.push({
+      ordem: ordem++,
+      titulo: params.primeiraPendencia.acaoRecomendada || params.primeiraPendencia.titulo,
+      descricao: `Pendência prioritária identificada na análise: ${params.primeiraPendencia.titulo}.`,
+      acaoTipo: 'ABRIR_REDATOR',
+    });
+  }
+
+  passos.push({
+    ordem: ordem++,
+    titulo: 'Revisar e emitir minuta oficial no Redator',
+    descricao: 'Abra a minuta sugerida com numeração oficial, papel timbrado institucional e registro automático no Livro.',
+    acaoTipo: 'ABRIR_REDATOR',
+  });
+
+  passos.push({
+    ordem: ordem++,
+    titulo: 'Arquivar autos no Google Drive (Opcional)',
+    descricao: 'Compacte e envie os documentos originais ou sanitizados para a pasta oficial do processo.',
+    acaoTipo: 'ARQUIVAR_DRIVE',
+  });
+
+  return passos;
+}
+
 function executarTriagemHeuristicaLocal(
   modo: ModoTriagem,
   documentos: DocumentoEntrada[],
-  contexto?: ContextoDossieEntrada
+  contexto?: ContextoDossieEntrada,
+  autoMeta?: {
+    modoDetectadoAutomaticamente: boolean;
+    tipoDossieSugerido?: TipoDossieSugerido;
+    prazoDiasSugerido?: number;
+    sigilosoSugerido: boolean;
+  }
 ) {
-  const etapasTrilha = Array.isArray(contexto?.etapasTrilha) ? contexto!.etapasTrilha! : [];
+  const tipoDossieSugerido: TipoDossieSugerido | undefined =
+    (contexto?.tipo as TipoDossieSugerido | undefined) ||
+    autoMeta?.tipoDossieSugerido ||
+    (modo === 'SINDICANCIA_PAD' ? 'SINDICANCIA' : modo === 'PROCESSO_ADM' ? 'PROCESSO_ADM' : undefined);
+
+  const etapasTrilha =
+    Array.isArray(contexto?.etapasTrilha) && contexto!.etapasTrilha!.length > 0
+      ? contexto!.etapasTrilha!
+      : tipoDossieSugerido
+      ? TRILHAS_PADRAO[tipoDossieSugerido]
+      : [];
+
   const textoGlobal = documentos
     .map((d) => d.paginas.map((p) => p.texto).join('\n'))
     .join('\n\n');
@@ -244,24 +488,25 @@ function executarTriagemHeuristicaLocal(
     const textoDoc = doc.paginas.map((p) => p.texto).join('\n');
     const det = detectarTipoPecaLocal(textoDoc, doc.nomeArquivo);
 
-    const numMatch = textoDoc.match(/(?:Portaria|Of[ií]cio|Memorando|Despacho|Contrato|Processo|Ata)\s*(?:n[º°.]?\s*)?(\d{1,5}(?:\/\d{2,4})?)/i);
+    const numMatch = textoDoc.match(
+      /(?:Portaria|Of[ií]cio|Memorando|Despacho|Contrato|Processo|Ata)\s*(?:n[º°.]?\s*)?(\d{1,5}(?:\/\d{2,4})?)/i
+    );
     const dataMatch = textoDoc.match(/(\d{2}\/\d{2}\/\d{4})/);
     const dataIso = dataMatch ? parseBrDateToIso(dataMatch[1]) : undefined;
 
-    // Tenta vincular à etapa do rito pelo match de palavras-chave
     let etapaMatchId: string | undefined;
     const lowerDoc = `${doc.nomeArquivo}\n${det.tipoPeca}\n${textoDoc.slice(0, 2500)}`.toLowerCase();
     for (const et of etapasTrilha) {
-      const kws = Array.isArray(et.palavrasChaveMatch) && et.palavrasChaveMatch.length > 0
-        ? et.palavrasChaveMatch
-        : [et.titulo.toLowerCase()];
+      const kws =
+        Array.isArray(et.palavrasChaveMatch) && et.palavrasChaveMatch.length > 0
+          ? et.palavrasChaveMatch
+          : [et.titulo.toLowerCase()];
       if (kws.some((kw) => kw && lowerDoc.includes(kw.toLowerCase()))) {
         etapaMatchId = et.id;
         break;
       }
     }
 
-    // Detecta validade vencida em certidões
     let situacao: 'REGULAR' | 'ATENCAO' | 'PENDENTE' | 'VENCIDO' = 'REGULAR';
     const validadeMatch = textoDoc.match(/(?:v[aá]lid[ao]\s+at[eé]|vencimento|validade)\s*:?\s*(\d{2}\/\d{2}\/\d{4})/i);
     if (validadeMatch) {
@@ -271,7 +516,6 @@ function executarTriagemHeuristicaLocal(
       }
     }
 
-    // Detecta prorrogação em portarias
     const prorrogMatch = textoDoc.match(/prorrog[a-zçãõ]*[^\n]{0,120}?(\d{1,3})\s*(?:\([^)]+\)\s*)?dias/i);
     if (prorrogMatch) {
       const dias = Number(prorrogMatch[1]);
@@ -304,10 +548,7 @@ function executarTriagemHeuristicaLocal(
     });
   });
 
-  // Extrai metadados principais via regex
-  const procSeiMatch = textoGlobal.match(/SEI[-\s]?\d{4,6}\/\d{4,6}\/\d{4}|Processo(?:\s+Administrativo)?\s*n[º°.]?\s*[\d./-]+/i);
-  const portInstMatch = textoGlobal.match(/Portaria\s*n[º°.]?\s*\d{1,5}\/\d{4}/i);
-  const dataInstMatch = textoGlobal.match(/(\d{2}\/\d{2}\/\d{4})/);
+  const metaRegex = extrairMetadadosRegex(textoGlobal);
 
   const pendencias: Array<{
     id: string;
@@ -329,13 +570,17 @@ function executarTriagemHeuristicaLocal(
       checklistDocumentos.push({
         item: `Fase ${et.fase} · ${et.titulo}`,
         presente,
-        observacao: presente ? 'Identificada nos autos enviados' : et.obrigatoria ? 'Peça obrigatória não localizada' : 'Opcional conforme o caso',
+        observacao: presente
+          ? 'Identificada nos autos enviados'
+          : et.obrigatoria
+          ? 'Peça obrigatória não localizada'
+          : 'Opcional conforme o caso',
       });
       if (!presente && et.obrigatoria && !proximaEtapaId) {
         proximaEtapaId = et.id;
       }
       if (!presente && et.obrigatoria && pendencias.length < 6) {
-        const riscoNulidade = /instala|cita|notifica|defesa|relat/i.test(et.titulo);
+        const riscoNulidade = /instala|cita|notifica|defesa|relat|indicia/i.test(et.titulo);
         pendencias.push({
           id: `pend-etapa-${et.id}`,
           severidade: riscoNulidade ? 'ALTA' : 'MEDIA',
@@ -367,7 +612,7 @@ function executarTriagemHeuristicaLocal(
           severidade: idx < 4 ? 'ALTA' : 'MEDIA',
           categoria: 'DOCUMENTO_FALTANTE',
           titulo: `Ausente nos autos: ${it.label}`,
-          descricao: `Não foi identificada referência documental a "${it.label}" nos PDFs analisados.`,
+          descricao: `Não foi identificada referência documental a "${it.label}" nos documentos analisados.`,
           acaoRecomendada: `Solicitar juntada de ${it.label}`,
         });
       }
@@ -377,7 +622,10 @@ function executarTriagemHeuristicaLocal(
       { label: 'Requerimento funcional assinado pelo servidor', re: /requerimento|venho\s+requerer|solicito/i },
       { label: 'Identificação funcional (Matrícula / Cargo / Lotação)', re: /matr[ií]cula|cargo|lota[çc][aã]o/i },
       { label: 'Ciência / Anuência da Chefia Imediata', re: /chefia|ciente|de\s+acordo|anu[eê]ncia|secret[aá]ri/i },
-      { label: 'Documento comprobatório anexo (Certidão / Laudo / Portaria)', re: /certid[aã]o|laudo|atestado|portaria|comprovante|contracheque/i },
+      {
+        label: 'Documento comprobatório anexo (Certidão / Laudo / Portaria)',
+        re: /certid[aã]o|laudo|atestado|portaria|comprovante|contracheque/i,
+      },
     ];
     itensRh.forEach((it, idx) => {
       const ok = it.re.test(textoGlobal);
@@ -394,7 +642,6 @@ function executarTriagemHeuristicaLocal(
       }
     });
   } else {
-    // OFICIO_DEMANDA
     const prazoMatch = textoGlobal.match(/prazo\s+de\s+(\d{1,3})\s*(?:\([^)]+\)\s*)?(?:dias|horas)/i);
     if (prazoMatch) {
       pendencias.push({
@@ -408,7 +655,6 @@ function executarTriagemHeuristicaLocal(
     }
   }
 
-  // Adiciona alerta para certidões vencidas
   pecasIdentificadas
     .filter((p) => p.situacao === 'VENCIDO')
     .forEach((p, i) => {
@@ -428,11 +674,42 @@ function executarTriagemHeuristicaLocal(
     ? 'ATENCAO'
     : 'REGULAR';
 
+  const urgencia: 'ALTA' | 'MEDIA' | 'NORMAL' =
+    nivelRiscoGeral === 'CRITICO' || /urgent[eí]|imediato|prazo\s+de\s+[1-5]\s*(?:dias|horas)|minist[eé]rio\s+p[uú]blico|mandado/i.test(textoGlobal)
+      ? 'ALTA'
+      : nivelRiscoGeral === 'ATENCAO'
+      ? 'MEDIA'
+      : 'NORMAL';
+
   const nextEtapaObj = proximaEtapaId ? etapasTrilha.find((e) => e.id === proximaEtapaId) : undefined;
+
+  const tipoLabelCurto =
+    tipoDossieSugerido === 'PAD'
+      ? 'PAD'
+      : tipoDossieSugerido === 'SINDICANCIA'
+      ? 'Sindicância'
+      : tipoDossieSugerido === 'CAC_TAC'
+      ? 'CAC/TAC'
+      : 'Processo Adm.';
+
+  const tituloSugerido = [
+    tipoLabelCurto,
+    metaRegex.portariaInstauracao || metaRegex.numeroProcesso || undefined,
+    metaRegex.investigadoNome ? `— ${metaRegex.investigadoNome}` : undefined,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return {
     ultimaTriagemEm: new Date().toISOString(),
     modo,
+    modoDetectadoAutomaticamente: Boolean(autoMeta?.modoDetectadoAutomaticamente),
+    tipoDossieSugerido,
+    tituloSugerido: tituloSugerido || undefined,
+    sigilosoSugerido: autoMeta?.sigilosoSugerido ?? (modo === 'SINDICANCIA_PAD'),
+    prazoDiasSugerido: autoMeta?.prazoDiasSugerido ?? (tipoDossieSugerido === 'PAD' ? 60 : 30),
+    urgencia,
+    remetenteIdentificado: metaRegex.remetenteIdentificado,
     modeloUtilizado: 'Análise Estrutural Local (OCR + Regras PMRC)',
     modoPrivacidade: 'HEURISTICO_LOCAL' as const,
     totalArquivosLidos: documentos.length,
@@ -456,14 +733,24 @@ function executarTriagemHeuristicaLocal(
     proximaAcaoSugerida: nextEtapaObj
       ? `Elaborar e juntar aos autos: ${nextEtapaObj.titulo}.`
       : pendencias[0]?.acaoRecomendada || 'Revisar o inventário das peças e prosseguir com a instrução.',
+    proximosPassosOrdenados: gerarProximosPassosPadrao({
+      modo,
+      tipoDossieSugerido,
+      temContextoDossie: Boolean(contexto?.titulo || contexto?.numeroProcesso),
+      nextEtapa: nextEtapaObj,
+      primeiraPendencia: pendencias[0],
+    }),
     pecasIdentificadas,
     pendencias,
     checklistDocumentos,
     prorrogacoesDetectadas,
     dadosExtraidos: {
-      numeroProcesso: procSeiMatch ? procSeiMatch[0].trim() : undefined,
-      portariaInstauracao: portInstMatch ? portInstMatch[0].trim() : undefined,
-      dataInstauracao: dataInstMatch ? parseBrDateToIso(dataInstMatch[1]) : undefined,
+      numeroProcesso: metaRegex.numeroProcesso,
+      portariaInstauracao: metaRegex.portariaInstauracao,
+      dataInstauracao: metaRegex.dataInstauracao,
+      investigadoNome: metaRegex.investigadoNome,
+      investigadoMatricula: metaRegex.investigadoMatricula,
+      comissaoMembros: metaRegex.comissaoMembros,
     },
     minutaSugerida: {
       tipoDocumento: modo === 'REQUERIMENTO_RH' ? 'DESPACHO' : 'OFICIO',
@@ -472,14 +759,14 @@ function executarTriagemHeuristicaLocal(
           ? 'Servidor Requerente / Chefia Imediata'
           : modo === 'SINDICANCIA_PAD'
           ? 'Autoridade Instauradora / Comissão Processante'
-          : 'Setor Responsável',
+          : metaRegex.remetenteIdentificado || 'Setor Responsável',
       assunto:
         modo === 'REQUERIMENTO_RH'
           ? 'Solicitação de Complementação Documental — Requerimento Funcional'
           : modo === 'PROCESSO_ADM'
           ? 'Saneamento e Regularização Documental de Processo Administrativo'
           : 'Encaminhamento / Providências Decorrentes da Triagem dos Autos',
-      referencia: procSeiMatch ? procSeiMatch[0].trim() : contexto?.numeroProcesso || '',
+      referencia: metaRegex.numeroProcesso || contexto?.numeroProcesso || '',
       corpoSugerido:
         pendencias.length > 0
           ? `Após análise documental dos autos encaminhados, constataram-se as seguintes pendências para regularização:\n\n${pendencias
@@ -492,17 +779,12 @@ function executarTriagemHeuristicaLocal(
 
 triagemAutosRouter.post('/triagem-autos', async (req, res) => {
   try {
-    const rawModo = String(req.body?.modo || 'SINDICANCIA_PAD').trim().toUpperCase();
-    const modo: ModoTriagem =
-      rawModo === 'PROCESSO_ADM' || rawModo === 'REQUERIMENTO_RH' || rawModo === 'OFICIO_DEMANDA'
-        ? rawModo
-        : 'SINDICANCIA_PAD';
-
+    const rawModo = String(req.body?.modo || 'AUTO').trim().toUpperCase();
     const rawDocs: any[] = Array.isArray(req.body?.documentos) ? req.body.documentos.slice(0, 30) : [];
     if (rawDocs.length === 0) {
       return res.status(400).json({
         success: false,
-        error: 'Envie ao menos um documento (PDF ou imagem já lido por OCR local) para iniciar a triagem.',
+        error: 'Envie ao menos um documento (PDF, imagem, Word/ODT ou texto colado) para iniciar a triagem.',
       });
     }
 
@@ -529,7 +811,15 @@ triagemAutosRouter.post('/triagem-autos', async (req, res) => {
       };
     });
 
-    const contextoDossie: ContextoDossieEntrada | undefined =
+    const isAutoMode = rawModo === 'AUTO' || rawModo === '';
+    const autoDet = detectarModoETipoAutomatico(documentos);
+    const modo: ModoTriagem = isAutoMode
+      ? autoDet.modo
+      : rawModo === 'PROCESSO_ADM' || rawModo === 'REQUERIMENTO_RH' || rawModo === 'OFICIO_DEMANDA'
+      ? rawModo
+      : 'SINDICANCIA_PAD';
+
+    const contextoDossieRaw: ContextoDossieEntrada | undefined =
       req.body?.contextoDossie && typeof req.body.contextoDossie === 'object'
         ? {
             tipo: normalizeStr(req.body.contextoDossie.tipo, 40) || undefined,
@@ -553,25 +843,52 @@ triagemAutosRouter.post('/triagem-autos', async (req, res) => {
           }
         : undefined;
 
+    const tipoDossieEfetivo: TipoDossieSugerido | undefined =
+      (contextoDossieRaw?.tipo as TipoDossieSugerido | undefined) ||
+      (modo === 'SINDICANCIA_PAD'
+        ? autoDet.tipoDossieSugerido && autoDet.tipoDossieSugerido !== 'PROCESSO_ADM'
+          ? autoDet.tipoDossieSugerido
+          : 'SINDICANCIA'
+        : modo === 'PROCESSO_ADM'
+        ? 'PROCESSO_ADM'
+        : undefined);
+
+    const etapasTrilhaEfetiva: EtapaTrilhaRef[] =
+      contextoDossieRaw?.etapasTrilha && contextoDossieRaw.etapasTrilha.length > 0
+        ? contextoDossieRaw.etapasTrilha
+        : tipoDossieEfetivo
+        ? TRILHAS_PADRAO[tipoDossieEfetivo]
+        : [];
+
+    const contextoEfetivo: ContextoDossieEntrada | undefined = contextoDossieRaw
+      ? { ...contextoDossieRaw, etapasTrilha: etapasTrilhaEfetiva }
+      : etapasTrilhaEfetiva.length > 0
+      ? { tipo: tipoDossieEfetivo, etapasTrilha: etapasTrilhaEfetiva }
+      : undefined;
+
     const prefs = req.body?.preferenciasPrivacidade || {};
     const mascararLgpd = prefs.mascararLgpd !== false;
     const somenteLocal = Boolean(prefs.somenteLocal);
     const priorizarOllamaLocal = Boolean(
-      prefs.priorizarOllamaLocal || contextoDossie?.sigiloso || somenteLocal
+      prefs.priorizarOllamaLocal || contextoDossieRaw?.sigiloso || autoDet.sigilosoSugerido || somenteLocal
     );
 
-    // 1. Base determinística imediata (garante resiliência mesmo sem IA ou em modo 100% local sem Ollama)
-    const baseHeuristica = executarTriagemHeuristicaLocal(modo, documentos, contextoDossie);
+    const baseHeuristica = executarTriagemHeuristicaLocal(modo, documentos, contextoEfetivo, {
+      modoDetectadoAutomaticamente: isAutoMode,
+      tipoDossieSugerido: tipoDossieEfetivo,
+      prazoDiasSugerido: autoDet.prazoDiasSugerido,
+      sigilosoSugerido: autoDet.sigilosoSugerido,
+    });
 
     if (somenteLocal && !isOllamaConfigured()) {
       return res.json({
         success: true,
         triagem: baseHeuristica,
-        aviso: 'Modo 100% local sem servidor Ollama configurado: foi aplicada a triagem estrutural determinística no servidor.',
+        aviso:
+          'Modo 100% local sem servidor Ollama configurado: foi aplicada a triagem estrutural determinística no servidor.',
       });
     }
 
-    // 2. Monta corpus compacto preservando nome do arquivo e paginação (máx ~22.000 chars)
     const MAX_CORPUS_CHARS = 22000;
     const perDocBudget = Math.max(1200, Math.floor(MAX_CORPUS_CHARS / Math.max(1, documentos.length)));
     const blocosCorpus: string[] = [];
@@ -600,62 +917,77 @@ triagemAutosRouter.post('/triagem-autos', async (req, res) => {
     const hojeIso = new Date().toISOString().slice(0, 10);
     const instrucoesPorModo: Record<ModoTriagem, string> = {
       SINDICANCIA_PAD: `Você é especialista em Direito Administrativo Disciplinar Municipal (Sindicância, PAD e CAC/TAC — Prefeitura Municipal de Rio Claro – RJ).
-Analise TODAS as folhas/PDFs enviados dos autos e:
-1. Classifique cada peça (Portaria de Instauração, Ata de Instalação, Portaria de Prorrogação, Notificação/Citação, Termo de Oitiva, Indiciação, Defesa Prévia/Escrita, Relatório Final, Julgamento) com folhas e datas.
-2. Vincule cada peça ao "etapaRitoId" exato da lista de etapas fornecida abaixo (se corresponder).
+Analise TODAS as folhas/documentos enviados dos autos e:
+1. Classifique o procedimento em "tipoDossieSugerido" (SINDICANCIA, PAD ou CAC_TAC) e sugira um "tituloSugerido" institucional claro.
+2. Classifique cada peça com folhas e datas e vincule ao "etapaRitoId" exato da lista de etapas fornecida abaixo.
 3. Detecte TODAS as portarias de prorrogação com data (YYYY-MM-DD) e dias adicionados.
-4. Aponte riscos reais de NULIDADE (ex.: ausência de instalação, falta de citação/contraditório, prazo vencido sem prorrogação) e o que falta fazer agora.
+4. Aponte riscos reais de NULIDADE, pendências e ordene os próximos passos obrigatórios em "proximosPassosOrdenados".
 5. Extraia variáveis do processo (investigado, matrícula, cargo, lotação, portaria, data de instauração YYYY-MM-DD, membros da comissão, resumo dos fatos e enquadramento legal).`,
       PROCESSO_ADM: `Você é auditor técnico de Processos Administrativos Municipais (Licitações, Contratos, Convênios e Compras — Lei 14.133/2021).
 Analise todas as peças enviadas e:
-1. Liste cada documento encontrado com folhas e datas.
-2. Verifique o checklist obrigatório (DFD/TR/ETP, Pesquisa de Preços, Dotação Orçamentária, Certidões Fiscais/CNDs/FGTS/CNDT, Parecer Jurídico, Contrato/Aditivos e Vigência).
-3. Identifique certidões vencidas comparando com hoje (${hojeIso}), prazos contratuais próximos do fim e documentos faltantes.
+1. Sugira "tipoDossieSugerido": "PROCESSO_ADM" e um "tituloSugerido" claro para o dossiê.
+2. Liste cada documento encontrado com folhas e datas e verifique o checklist obrigatório (DFD/TR/ETP, Pesquisa de Preços, Dotação Orçamentária, Certidões Fiscais, Parecer Jurídico, Contrato/Aditivos).
+3. Identifique certidões vencidas comparando com hoje (${hojeIso}), prazos e ordene os próximos passos em "proximosPassosOrdenados".
 4. Sugira uma minuta formal de despacho/ofício de saneamento listando exatamente as pendências.`,
       REQUERIMENTO_RH: `Você é analista sênior do Departamento de Gestão de Pessoas (SGEP/SGRH — Prefeitura Municipal de Rio Claro – RJ).
-Analise o requerimento do servidor e anexos (férias, licença prêmio/médica, progressão, triênio, averbação de tempo de serviço, afastamento, etc.) e:
-1. Identifique o pedido principal do servidor e cada comprovante anexado.
+Analise o requerimento do servidor e anexos e:
+1. Identifique o pedido principal do servidor, urgência e cada comprovante anexado.
 2. Monte um checklist objetivo indicando o que está PRESENTE e o que está FALTANDO cobrar do servidor ou da chefia imediata.
-3. Redija uma minuta objetiva de despacho/notificação cobrando exatamente os documentos faltantes (ou atestando regularidade se completo).`,
+3. Ordene os próximos passos em "proximosPassosOrdenados" e redija uma minuta objetiva de despacho/notificação.`,
       OFICIO_DEMANDA: `Você é chefe de gabinete / assessor técnico administrativo da Prefeitura Municipal de Rio Claro – RJ.
 Analise os ofícios/demandas externas recebidas (MP, TCE, Poder Judiciário, Câmara Municipal, Secretarias) e:
-1. Identifique remetente, urgência, prazos expressos, base legal, processo SEI/CNJ e documentos anexos.
-2. Aponte pendências, documentos que precisam ser reunidos e secretaria responsável pela resposta.
+1. Identifique remetente ("remetenteIdentificado"), urgência ("ALTA" | "MEDIA" | "NORMAL"), prazos expressos, base legal, processo SEI/CNJ e documentos anexos.
+2. Aponte pendências, ordene os próximos passos em "proximosPassosOrdenados" e indique providências.
 3. Redija uma minuta formal de Ofício de resposta pronta para revisão no Redator Oficial.`,
     };
 
     const trilhaContextoStr =
-      contextoDossie?.etapasTrilha && contextoDossie.etapasTrilha.length > 0
-        ? `\nETAPAS OFICIAIS DO RITO DESTE DOSSIÊ (use exatamente estes IDs em etapaRitoId, etapaSugeridaId e proximaEtapaId):\n${contextoDossie.etapasTrilha
+      etapasTrilhaEfetiva.length > 0
+        ? `\nETAPAS OFICIAIS DO RITO (use exatamente estes IDs em etapaRitoId, etapaSugeridaId e proximaEtapaId):\n${etapasTrilhaEfetiva
             .map((e) => `- id="${e.id}" | Fase ${e.fase} | ${e.obrigatoria ? 'OBRIGATÓRIA' : 'OPCIONAL'} | ${e.titulo}`)
             .join('\n')}`
         : '';
 
-    const dossieResumoStr = contextoDossie
+    const dossieResumoStr = contextoDossieRaw
       ? `\nCONTEXTO DO DOSSIÊ ATUAL:
-- Tipo: ${contextoDossie.tipo || modo}
-- Título: ${contextoDossie.titulo || 'Não informado'}
-- Processo/SEI: ${contextoDossie.numeroProcesso || 'Não informado'}
-- Portaria de Instauração: ${contextoDossie.portariaInstauracao || 'Não informada'}
-- Data de Instauração: ${contextoDossie.dataInstauracao || 'Não informada'}
-- Prazo inicial: ${contextoDossie.prazoDias || 30} dias
+- Tipo: ${contextoDossieRaw.tipo || modo}
+- Título: ${contextoDossieRaw.titulo || 'Não informado'}
+- Processo/SEI: ${contextoDossieRaw.numeroProcesso || 'Não informado'}
+- Portaria de Instauração: ${contextoDossieRaw.portariaInstauracao || 'Não informada'}
+- Data de Instauração: ${contextoDossieRaw.dataInstauracao || 'Não informada'}
+- Prazo inicial: ${contextoDossieRaw.prazoDias || 30} dias
 - Data de hoje: ${hojeIso}`
-      : `\nData de hoje: ${hojeIso}`;
+      : `\nModo detectado: ${modo}${tipoDossieEfetivo ? ` (Tipo provável: ${tipoDossieEfetivo})` : ''}\nData de hoje: ${hojeIso}`;
 
     const promptFinal = `${dossieResumoStr}${trilhaContextoStr}
 
-DOCUMENTOS EXTRAÍDOS DOS AUTOS (OCR 100% local):
+DOCUMENTOS EXTRAÍDOS DOS AUTOS (leitura 100% local):
 ${piiGuard.masked}
 
 RETORNE EXCLUSIVAMENTE UM JSON VÁLIDO (sem markdown fora do JSON) seguindo EXATAMENTE esta estrutura:
 {
-  "faseAtualResumo": "Texto curto com o estado atual (ex: Fase 2 — Instrução em andamento, 4 de 9 peças obrigatórias localizadas)",
+  "tipoDossieSugerido": "SINDICANCIA | PAD | CAC_TAC | PROCESSO_ADM ou vazio",
+  "tituloSugerido": "Título objetivo do dossiê/expediente (ex: Sindicância — Portaria nº 045/2026)",
+  "sigilosoSugerido": true,
+  "prazoDiasSugerido": 30,
+  "urgencia": "ALTA | MEDIA | NORMAL",
+  "remetenteIdentificado": "Órgão/setor remetente se aplicável",
+  "faseAtualResumo": "Texto curto com o estado atual",
   "statusSugerido": "INSTAURADO | EM_INSTRUCAO | DEFESA | RELATORIO_FINAL | JULGAMENTO | ENCERRADO | ARQUIVADO",
   "nivelRiscoGeral": "REGULAR | ATENCAO | CRITICO",
-  "resumoSituacao": "Síntese clara em 2 a 4 frases para a comissão/gestor sobre a situação real dos autos.",
+  "resumoSituacao": "Síntese clara em 2 a 4 frases sobre a situação real dos autos.",
   "analisePrazos": "Análise objetiva de prazos, datas, validade de certidões ou necessidade de prorrogação.",
   "proximaEtapaId": "ID exato da próxima etapa obrigatória pendente (ou vazio)",
   "proximaAcaoSugerida": "Ação concreta e imediata recomendada.",
+  "proximosPassosOrdenados": [
+    {
+      "ordem": 1,
+      "titulo": "Título curto do passo",
+      "descricao": "Explicação prática em 1 frase",
+      "acaoTipo": "CRIAR_DOSSIE | ATUALIZAR_DOSSIE | GERAR_PECA | ABRIR_REDATOR | ARQUIVAR_DRIVE | PROVIDENCIA",
+      "etapaRitoId": "ID da etapa se acaoTipo=GERAR_PECA"
+    }
+  ],
   "pecasIdentificadas": [
     {
       "arquivo": "nome do arquivo",
@@ -712,7 +1044,7 @@ RETORNE EXCLUSIVAMENTE UM JSON VÁLIDO (sem markdown fora do JSON) seguindo EXAT
       prompt: promptFinal,
       systemInstruction: instrucoesPorModo[modo],
       temperature: 0.2,
-      maxTokens: 2400,
+      maxTokens: 2600,
       responseFormatJson: true,
       preferLocalOllama: priorizarOllamaLocal,
       localOnly: somenteLocal,
@@ -744,6 +1076,12 @@ RETORNE EXCLUSIVAMENTE UM JSON VÁLIDO (sem markdown fora do JSON) seguindo EXAT
 
     const parsed = restoreDeep(parsedRaw, piiGuard.restore);
 
+    const validTiposDossie: TipoDossieSugerido[] = ['SINDICANCIA', 'PAD', 'CAC_TAC', 'PROCESSO_ADM'];
+    const tipoDossieParsed = String(parsed.tipoDossieSugerido || '').toUpperCase().trim() as TipoDossieSugerido;
+    const tipoDossieFinal: TipoDossieSugerido | undefined = validTiposDossie.includes(tipoDossieParsed)
+      ? tipoDossieParsed
+      : baseHeuristica.tipoDossieSugerido;
+
     const pecasFinais =
       Array.isArray(parsed.pecasIdentificadas) && parsed.pecasIdentificadas.length > 0
         ? parsed.pecasIdentificadas.slice(0, 40).map((p: any, idx: number) => ({
@@ -753,7 +1091,7 @@ RETORNE EXCLUSIVAMENTE UM JSON VÁLIDO (sem markdown fora do JSON) seguindo EXAT
             tipoPeca: normalizeStr(p?.tipoPeca || 'Peça Administrativa', 120),
             numeroDocumento: normalizeStr(p?.numeroDocumento, 80) || undefined,
             dataDocumento: normalizeStr(p?.dataDocumento, 30) || undefined,
-            etapaRitoId: normalizeStr(p?.etapaRitoId, 60) || undefined,
+            etapaRitoId: normalizeStr(p?.etapaRitoId, 60) || baseHeuristica.pecasIdentificadas[idx]?.etapaRitoId || undefined,
             resumo: normalizeStr(p?.resumo || '', 260),
             situacao: (['REGULAR', 'ATENCAO', 'PENDENTE', 'VENCIDO'].includes(String(p?.situacao || '').toUpperCase())
               ? String(p.situacao).toUpperCase()
@@ -809,6 +1147,30 @@ RETORNE EXCLUSIVAMENTE UM JSON VÁLIDO (sem markdown fora do JSON) seguindo EXAT
             }))
         : baseHeuristica.prorrogacoesDetectadas;
 
+    const validAcaoTipos = new Set([
+      'CRIAR_DOSSIE',
+      'ATUALIZAR_DOSSIE',
+      'GERAR_PECA',
+      'ABRIR_REDATOR',
+      'ARQUIVAR_DRIVE',
+      'PROVIDENCIA',
+    ]);
+    const passosFinais: ProximoPassoOrdenado[] =
+      Array.isArray(parsed.proximosPassosOrdenados) && parsed.proximosPassosOrdenados.length > 0
+        ? parsed.proximosPassosOrdenados
+            .slice(0, 5)
+            .map((st: any, i: number) => ({
+              ordem: Number(st?.ordem) || i + 1,
+              titulo: normalizeStr(st?.titulo || '', 120),
+              descricao: normalizeStr(st?.descricao || '', 240),
+              acaoTipo: validAcaoTipos.has(String(st?.acaoTipo || '').toUpperCase())
+                ? (String(st.acaoTipo).toUpperCase() as ProximoPassoOrdenado['acaoTipo'])
+                : 'PROVIDENCIA',
+              etapaRitoId: normalizeStr(st?.etapaRitoId, 60) || undefined,
+            }))
+            .filter((st: ProximoPassoOrdenado) => Boolean(st.titulo))
+        : baseHeuristica.proximosPassosOrdenados || [];
+
     const ex = parsed.dadosExtraidos && typeof parsed.dadosExtraidos === 'object' ? parsed.dadosExtraidos : {};
     const validStatuses = [
       'INSTAURADO',
@@ -823,9 +1185,37 @@ RETORNE EXCLUSIVAMENTE UM JSON VÁLIDO (sem markdown fora do JSON) seguindo EXAT
       ? String(parsed.statusSugerido).toUpperCase()
       : baseHeuristica.statusSugerido;
 
+    const comissaoAi = Array.isArray(ex.comissaoMembros)
+      ? ex.comissaoMembros
+          .slice(0, 5)
+          .map((m: any) => ({
+            funcao: normalizeStr(m?.funcao || 'Membro', 40),
+            nome: normalizeStr(m?.nome || '', 120),
+            matricula: normalizeStr(m?.matricula, 30) || undefined,
+            cargo: normalizeStr(m?.cargo, 80) || undefined,
+          }))
+          .filter((m: any) => Boolean(m.nome))
+      : [];
+
     const triagemConsolidada = {
       ultimaTriagemEm: new Date().toISOString(),
       modo,
+      modoDetectadoAutomaticamente: isAutoMode,
+      tipoDossieSugerido: tipoDossieFinal,
+      tituloSugerido: normalizeStr(parsed.tituloSugerido || baseHeuristica.tituloSugerido, 160) || undefined,
+      sigilosoSugerido:
+        typeof parsed.sigilosoSugerido === 'boolean' ? parsed.sigilosoSugerido : baseHeuristica.sigilosoSugerido,
+      prazoDiasSugerido:
+        Number(parsed.prazoDiasSugerido) >= 5 && Number(parsed.prazoDiasSugerido) <= 365
+          ? Number(parsed.prazoDiasSugerido)
+          : tipoDossieFinal === 'PAD'
+          ? 60
+          : baseHeuristica.prazoDiasSugerido,
+      urgencia: (['ALTA', 'MEDIA', 'NORMAL'].includes(String(parsed.urgencia || '').toUpperCase())
+        ? String(parsed.urgencia).toUpperCase()
+        : baseHeuristica.urgencia) as 'ALTA' | 'MEDIA' | 'NORMAL',
+      remetenteIdentificado:
+        normalizeStr(parsed.remetenteIdentificado || baseHeuristica.remetenteIdentificado, 120) || undefined,
       modeloUtilizado: `${aiRes.displayName || aiRes.modelId}${aiRes.custoZero ? ' (Custo Zero)' : ''}`,
       modoPrivacidade: aiRes.provider === 'ollama' ? 'OLLAMA_LOCAL' : 'LGPD_MASCARADO',
       totalArquivosLidos: baseHeuristica.totalArquivosLidos,
@@ -840,6 +1230,7 @@ RETORNE EXCLUSIVAMENTE UM JSON VÁLIDO (sem markdown fora do JSON) seguindo EXAT
       analisePrazos: normalizeStr(parsed.analisePrazos || baseHeuristica.analisePrazos, 600),
       proximaEtapaId: normalizeStr(parsed.proximaEtapaId || baseHeuristica.proximaEtapaId, 60) || undefined,
       proximaAcaoSugerida: normalizeStr(parsed.proximaAcaoSugerida || baseHeuristica.proximaAcaoSugerida, 260),
+      proximosPassosOrdenados: passosFinais,
       pecasIdentificadas: pecasFinais,
       pendencias: pendenciasFinais,
       checklistDocumentos: checklistFinal,
@@ -853,25 +1244,18 @@ RETORNE EXCLUSIVAMENTE UM JSON VÁLIDO (sem markdown fora do JSON) seguindo EXAT
             ? String(ex.dataInstauracao)
             : parseBrDateToIso(String(ex.dataInstauracao || '')) || baseHeuristica.dadosExtraidos?.dataInstauracao) ||
           undefined,
-        investigadoNome: normalizeStr(ex.investigadoNome, 140) || undefined,
-        investigadoMatricula: normalizeStr(ex.investigadoMatricula, 40) || undefined,
+        investigadoNome:
+          normalizeStr(ex.investigadoNome || baseHeuristica.dadosExtraidos?.investigadoNome, 140) || undefined,
+        investigadoMatricula:
+          normalizeStr(ex.investigadoMatricula || baseHeuristica.dadosExtraidos?.investigadoMatricula, 40) || undefined,
         investigadoCargo: normalizeStr(ex.investigadoCargo, 100) || undefined,
         investigadoLotacao: normalizeStr(ex.investigadoLotacao, 120) || undefined,
         autoridadeNome: normalizeStr(ex.autoridadeNome, 140) || undefined,
         autoridadeCargo: normalizeStr(ex.autoridadeCargo, 100) || undefined,
         resumoFatos: normalizeStr(ex.resumoFatos, 700) || undefined,
         enquadramentoLegal: normalizeStr(ex.enquadramentoLegal, 220) || undefined,
-        comissaoMembros: Array.isArray(ex.comissaoMembros)
-          ? ex.comissaoMembros
-              .slice(0, 5)
-              .map((m: any) => ({
-                funcao: normalizeStr(m?.funcao || 'Membro', 40),
-                nome: normalizeStr(m?.nome || '', 120),
-                matricula: normalizeStr(m?.matricula, 30) || undefined,
-                cargo: normalizeStr(m?.cargo, 80) || undefined,
-              }))
-              .filter((m: any) => Boolean(m.nome))
-          : undefined,
+        comissaoMembros:
+          comissaoAi.length > 0 ? comissaoAi : baseHeuristica.dadosExtraidos?.comissaoMembros || undefined,
       },
       minutaSugerida:
         parsed.minutaSugerida && typeof parsed.minutaSugerida === 'object'
@@ -897,6 +1281,79 @@ RETORNE EXCLUSIVAMENTE UM JSON VÁLIDO (sem markdown fora do JSON) seguindo EXAT
     return res.status(500).json({
       success: false,
       error: err?.message || 'Erro interno ao executar a triagem inteligente dos autos.',
+    });
+  }
+});
+
+/**
+ * Perguntas sob demanda (follow-up Q&A) sobre os documentos já carregados na Central de Triagem,
+ * mantendo blindagem LGPD reversível e roteamento IA custo zero.
+ */
+triagemAutosRouter.post('/triagem-autos/perguntar', async (req, res) => {
+  try {
+    const pergunta = normalizeStr(req.body?.pergunta, 600);
+    if (!pergunta || pergunta.length < 3) {
+      return res.status(400).json({ success: false, error: 'Digite uma pergunta objetiva sobre os documentos.' });
+    }
+
+    const contextoDocumentos = String(req.body?.contextoDocumentos || '').slice(0, 18000);
+    const resumoTriagem = String(req.body?.resumoTriagem || '').slice(0, 3000);
+    if (!contextoDocumentos && !resumoTriagem) {
+      return res.status(400).json({
+        success: false,
+        error: 'Nenhum documento ou resultado de triagem disponível para consulta.',
+      });
+    }
+
+    const prefs = req.body?.preferenciasPrivacidade || {};
+    const mascararLgpd = prefs.mascararLgpd !== false;
+    const somenteLocal = Boolean(prefs.somenteLocal);
+    const priorizarOllamaLocal = Boolean(prefs.priorizarOllamaLocal || somenteLocal);
+
+    const blocoCompleto = `${resumoTriagem ? `RESUMO DA TRIAGEM:\n${resumoTriagem}\n\n` : ''}TRECHOS DOS DOCUMENTOS:\n${contextoDocumentos}\n\nPERGUNTA DO SERVIDOR:\n${pergunta}`;
+    const piiGuard = mascararLgpd
+      ? maskPIIReversible(blocoCompleto)
+      : { masked: blocoCompleto, restore: (s: string) => s, maskedCount: 0 };
+
+    if (somenteLocal && !isOllamaConfigured()) {
+      return res.status(503).json({
+        success: false,
+        error: 'Modo somente local ativo, mas nenhum servidor Ollama está configurado no momento.',
+      });
+    }
+
+    const aiRes = await routeTextCompletion({
+      task: 'triagem_autos:perguntar',
+      prompt: piiGuard.masked,
+      systemInstruction:
+        'Você é um consultor técnico administrativo da Prefeitura Municipal de Rio Claro – RJ. Responda de forma objetiva, clara e fundamentada EXCLUSIVAMENTE nos documentos e na triagem fornecidos. Se uma informação não constar nos autos, informe claramente que não consta nos documentos enviados. Responda em português formal e conciso (máximo 2 parágrafos ou lista curta).',
+      temperature: 0.2,
+      maxTokens: 900,
+      preferLocalOllama: priorizarOllamaLocal,
+      localOnly: somenteLocal,
+      timeoutMs: priorizarOllamaLocal ? 45000 : 25000,
+    });
+
+    if (!aiRes.success || !aiRes.text) {
+      return res.status(503).json({
+        success: false,
+        error: aiRes.error || 'Nenhum modelo de IA respondeu à consulta no momento.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      resposta: piiGuard.restore(aiRes.text.trim()),
+      modeloUtilizado: `${aiRes.displayName || aiRes.modelId}${aiRes.custoZero ? ' (Custo Zero)' : ''}`,
+      modoPrivacidade: aiRes.provider === 'ollama' ? 'OLLAMA_LOCAL' : 'LGPD_MASCARADO',
+      latenciaMs: aiRes.latencyMs,
+      piiProtegidos: piiGuard.maskedCount || 0,
+    });
+  } catch (err: any) {
+    console.error('[Triagem Autos / Perguntar] Erro:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Erro interno ao responder pergunta sobre os autos.',
     });
   }
 });

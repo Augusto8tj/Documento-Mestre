@@ -498,9 +498,9 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     const telaLower = telaAtual.toLowerCase();
     if (telaLower.includes('triagem inteligente')) {
       return [
-        'Passo a passo: como subir vários PDFs/folhas, revisar pendências e aplicar a triagem ao Dossiê ou Redator?',
-        'Como escolher entre Mascarar LGPD, Priorizar Ollama Local e Modo Somente Local?',
-        'Como exportar o relatório HTML ou arquivar o PDF compactado no Google Drive?',
+        'Passo a passo: como subir PDFs/DOCX ou colar texto na Central Inteligente e lançar ou atualizar um Dossiê automaticamente?',
+        'Como usar a Tarja Visual LGPD, o modo Somente Local e fazer perguntas aos autos?',
+        'Como gerar a próxima peça obrigatória, exportar o relatório HTML ou arquivar no Google Drive?',
       ];
     }
     if (telaLower.includes('central técnica')) {
@@ -513,9 +513,9 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     if (contextoTela.dossie) {
       const d = contextoTela.dossie;
       return [
-        'Passo a passo: como usar a Triagem PDF/OCR neste dossiê para ler portarias, detectar prorrogações e preencher prazos?',
+        'Passo a passo: como gerar o Termo de Remessa / Índice Cronológico em 1 clique e acompanhar a Linha do Tempo das 4 Fases?',
         `Estou na ${d.faseAtualTitulo} (${d.tipoLabel}). Qual a próxima peça obrigatória agora?`,
-        'Revise meu checklist do processo: existe algum risco de nulidade ou prazo crítico?',
+        'Passo a passo: como usar a Triagem PDF/OCR neste dossiê para detectar prorrogações, prazos e riscos de nulidade?',
       ];
     }
     if (contextoTela.redator && escudoRedator) {
@@ -560,14 +560,14 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
     }
 
     const baseSugs = [
-      'Passo a passo: como fazer a Triagem de Autos & RH (PDF/OCR local) para ver prazos, certidões vencidas e pendências?',
-      'Passo a passo: como ocultar dados sensíveis no Editor Visual LGPD (PDF ou print Ctrl+V) antes de responder com IA?',
-      'Passo a passo: como montar uma Sindicância ou PAD completa nos Dossiês sem risco de nulidade?',
+      'Passo a passo: como usar a Central Inteligente (PDF/OCR/Word/print) com Tarja Visual LGPD e lançar um Dossiê automaticamente?',
+      'Passo a passo: como alternar entre Modo Simples e Completo e executar comandos rápidos no Ctrl+K?',
+      'Passo a passo: como conduzir uma Sindicância/PAD na Linha do Tempo das 4 Fases e gerar o Termo de Remessa em 1 clique?',
     ];
     if (userRole === 'ADMIN') {
       baseSugs.push('Passo a passo: como configurar modelos gratuitos NVIDIA NIM e Ollama local na Central Técnica?');
     } else {
-      baseSugs.push('Passo a passo: como enviar uma minuta para a Pasta da Chefia sem queimar número oficial?');
+      baseSugs.push('Passo a passo: como imprimir o Manual Oficial (A4) de capacitação e usar a Pasta da Chefia?');
     }
     return baseSugs;
   }, [contextoTela, escudoRedator, telaAtual, userRole]);

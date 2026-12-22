@@ -3,11 +3,58 @@
 **Prefeitura Municipal de Rio Claro – RJ**  
 Secretaria Municipal de Administração (SMA) • Departamento de Recursos Humanos (DRH)
 
-Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estão registradas cronologicamente neste documento, desde a primeira versão institucional até a **v4.0 Oficial**.
+Todas as evoluções relevantes do **Docs PMRC — Gerador de Documentos** estão registradas cronologicamente neste documento, desde a primeira versão institucional até a **v4.5 Oficial**.
 
 ---
 
-## [4.0.0] — v4.0 Oficial (Atual • GAS v5.0)
+## [4.5.0] — v4.5 Oficial (Atual • GAS v5.2)
+
+### Central Inteligente Unificada — Leitura, Triagem & Encaminhamento (OCR 100% Local + Tarja Visual LGPD)
+- **Ferramenta Única e Poderosa com Detecção Automática (`Modo Automático`):**
+  - Unificação dos fluxos de triagem de autos e leitura/resposta de expedientes em uma central única capaz de ingerir múltiplos **PDFs multipáginas** (até 30 págs./arquivo), **imagens e prints via `Ctrl+V`**, arquivos **Word (`.docx`) / LibreOffice (`.odt`) / `.txt`** e **texto colado direto**.
+  - Extração híbrida **100% local no navegador** (`pdfjs-dist` + OCR `tesseract.js` em português apenas nas páginas escaneadas), classificando automaticamente o rito/assunto (**Sindicância**, **PAD**, **CAC/TAC**, **Processo Administrativo — Lei 14.133/2021**, **Requerimento de RH** ou **Ofício/Demanda Externa**).
+- **Editor Visual de Revisão LGPD (Destruição Irreversível de Pixels):**
+  - Integração direta do botão **Tarjar LGPD** em cada página/imagem carregada: detecção cirúrgica automática de dados pessoais sensíveis (CPF, CNPJ, RG, CNS/SUS, PIS, e-mail, telefone, CEP, matrícula, dados bancários e blocos após *Interessado:*, *Paciente:*, *Assinado por*), preservando números de leis públicas (`13.709/2018`, `12.527/2011`, `14.133/2021`).
+  - Ferramentas de **Pincel (P/M/G)**, **Retângulo**, **Ajustar/Mover/Redimensionar**, margem fina, `Ctrl+Z` e escolha entre **Tarja Preta ("LGPD")** ou **Mosaico**, com destruição irreversível no `ImageData` do `<canvas>` (sem EXIF) + **Modo 100% Local (Sem Nuvem)** para Segredo de Justiça.
+- **Sequência Sugerida de Encaminhamento & "Perguntar aos Autos":**
+  - Exibe lista numerada do passo a passo exato de tramitação, botão **Abrir Minuta no Redator**, relatório exportável em HTML e aba interativa **Perguntar aos Autos** (`POST /api/ai/triagem-autos/perguntar`) para tirar dúvidas pontuais sobre as peças lidas com Escudo LGPD ativo.
+
+### Radar Automático de Processos & Dossiês, Linha do Tempo das 4 Fases & Termo de Remessa (`GAS v5.2`)
+- **Identificação e Lançamento Automático de Sindicâncias, PADs e Processos:**
+  - Ao triar autos disciplinares ou administrativos na Central Inteligente, o sistema cruza automaticamente nº do processo/SEI, portaria, investigado e comissão com os **Processos & Dossiês** cadastrados:
+    - **Se já existir dossiê:** oferece **Atualizar Dossiê & Abrir** (mescla não-destrutiva preservando tudo que já foi preenchido) e **Atualizar & Gerar Próxima Peça**.
+    - **Se ainda não existir:** exibe formulário já pré-preenchido (Tipo, Título, Processo/SEI, Portaria, Data, Prazo, Secretaria, Sigilo LGPD, Comissão e Prorrogações) com lançamento em 1 clique (**Criar Dossiê e Lançar no Sistema**).
+- **Linha do Tempo Visual das 4 Fases & Termo de Remessa em 1 Clique:**
+  - Novo indicador horizontal de progresso das **4 Fases** (`Fase 1..4` com contagem `ok/total` em `tabular-nums`) dentro de cada dossiê.
+  - Novo botão **Termo de Remessa** em 1 clique que gera automaticamente um **DESPACHO DE REMESSA E ÍNDICE CRONOLÓGICO DOS AUTOS** consolidando todas as peças vinculadas e folhas triadas em PDF, abrindo pronto no Redator Oficial.
+- **Radar Proativo de Prazos (Zero IA) & Arquivamento no Google Drive (`GAS v5.2`):**
+  - Alerta automático no topo da Central de Início para Sindicâncias/PAD vencidos, vencendo em até 7 dias ou com risco crítico de nulidade, oferecendo atalhos imediatos para **Pedir Prorrogação (`MOD-104`)** e **Abrir Dossiê** sem consumir nenhuma requisição de IA.
+  - Suporte no backend **`GAS v5.2`** para arquivamento opcional de PDFs compactados dos autos diretamente no Google Drive institucional.
+
+### Nova Central de Início Enxuta, Modo Simples vs. Completo & Paleta de Comandos (`Ctrl+K`)
+- **Central de Início Reorganizada (Hierarquia Limpa):**
+  - Substituição de banners empilhados por **2 ações focais principais** lado a lado (*Redigir Documento Oficial* com atalhos diretos e *Central Inteligente — Ler, Triar & Encaminhar*), seguidas por uma grade uniforme de módulos.
+- **Alternância 1-Clique "Modo Simples" vs. "Modo Completo":**
+  - Permite que servidores da rotina administrativa ocultem módulos especializados (*Processos & Dossiês*, *Integrações* e *Importar/OCR*) mantendo a tela inicial ultra limpa — com preferência persistida por navegador (exibindo *Processos & Dossiês* automaticamente caso haja alerta de prazo crítico).
+- **Paleta de Comandos Rápida no `Ctrl+K`:**
+  - Evolução da Busca Global para **Paleta de Comandos**: além de pesquisar Livro, Modelos, Servidores e Guia, agora executa ações imediatas pelo teclado (`↑↓` + `Enter`) ao digitar comandos como *"novo ofício"*, *"memorando"*, *"despacho"*, *"portaria"*, *"triar pdf"*, *"dossiê"*, *"pasta da chefia"*, *"modo simples"*, *"manual a4"* ou *"central técnica"*.
+
+### Roteador de IA Custo Zero (Ollama Local + NVIDIA NIM Free) & Modo Econômico Sob Demanda
+- **Descoberta Automática de Modelos Ollama Local & Ranking Justo com Desconto de Aquecimento VRAM:**
+  - Correção completa do acesso ao servidor Ollama local na **Central Técnica**, listando todos os modelos instalados (tamanho, parâmetros, quantização e selo `Na VRAM`) com botões funcionais **Testar** e **Usar como Principal**.
+  - Novo algoritmo de ranking que mede e **desconta o tempo de carregamento inicial na VRAM (`load_duration`)** da latência real de resposta aquecida (`warmLatencyMs`), exibindo ambos os tempos junto da velocidade real em `tok/s` para que modelos locais não sejam penalizados pelo aquecimento a frio.
+- **Prioridade 100% Gratuita com Fallback Automático & Modo Econômico:**
+  - Cascata gratuita configurável (**Ollama Local → NVIDIA NIM Free → OpenRouter Free → Gemini opcional**) com fallback automático instantâneo e **Modo Econômico Sob Demanda** no widget **Ajuda IA** (leitura de tela pausada por padrão, zero requisições automáticas em segundo plano).
+
+### Capacitação Institucional: Ajuda IA Atualizada & Manual Oficial (A4) v4.5
+- **Manual Impresso de Capacitação (A4) Expandido para 15 Seções + Roteiro Prático de Curso:**
+  - Atualização completa do **Manual Oficial A4** (`Imprimir Manual (A4)`) com todas as evoluções da v4.5, novo glossário institucional e a nova **Seção 14 — Roteiro Prático de Capacitação (5 Exercícios Guiados)** pronta para distribuição em cursos e oficinas aos servidores municipais.
+- **Ajuda IA com Passo a Passo Guiado v4.5:**
+  - Base de conhecimento, sugestões contextuais e balões piscantes guiados atualizados com todos os recursos da v4.5 (*Central Inteligente*, *Tarja Visual LGPD*, *Linha do Tempo 4 Fases*, *Termo de Remessa*, *Modo Simples/Completo*, *Paleta `Ctrl+K`* e *Roteador IA Custo Zero*).
+
+---
+
+## [4.0.0] — v4.0 Oficial (GAS v5.0)
 
 ### Auditoria de Salvamento na Nuvem (GAS v5.0), Desfazer/Refazer de Alta Capacidade & Versões Provisórias (60s)
 - **Histórico de Desfazer e Refazer de Alta Capacidade (até 1.000 ações / 25 MB):**

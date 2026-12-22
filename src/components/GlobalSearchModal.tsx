@@ -17,8 +17,17 @@ import {
   Bot,
   Upload,
   ShieldCheck,
+  ScanEye,
+  Gavel,
+  Briefcase,
+  ArrowLeftRight,
+  Printer,
+  Code2,
+  SlidersHorizontal,
+  Zap,
 } from 'lucide-react';
 import { isUsuarioCriadorDocumento, type ModeloDocumental, type RegistroNumeracao, type UsuarioSistema } from '../mockData';
+import type { RedatorTipoDocumento } from '../documentTypes';
 import type { GuiaAbaId } from './GuiaAjudaModal';
 import { extractProcessoSeiFromText } from '../utils/seiIntegration';
 
@@ -40,11 +49,30 @@ export interface GlobalSearchModalProps {
   onAbrirServidorNaGestao: (servidor: UsuarioSistema) => void;
   onAbrirGuiaNaAba: (aba: GuiaAbaId, perguntaIa?: string) => void;
   onAbrirRedatorNovo: () => void;
+  onAbrirRedatorTipo?: (tipo: RedatorTipoDocumento) => void;
   onAbrirImportacao: () => void;
   onAbrirLerResponder?: () => void;
+  onAbrirCentralInteligente?: () => void;
+  onAbrirDossies?: () => void;
+  onAbrirPastaChefia?: () => void;
+  onAbrirIntegracoes?: () => void;
+  onAbrirCentralTecnica?: () => void;
+  onAlternarModoInicio?: () => void;
+  homeViewMode?: 'completo' | 'simples';
 }
 
-type SearchCategoryFilter = 'TODOS' | 'LIVRO' | 'MODELOS' | 'SERVIDORES' | 'GUIA';
+type SearchCategoryFilter = 'TODOS' | 'ACOES' | 'LIVRO' | 'MODELOS' | 'SERVIDORES' | 'GUIA';
+
+interface QuickActionCommand {
+  id: string;
+  titulo: string;
+  subtitulo: string;
+  grupo: string;
+  keywords: string;
+  tone: 'sky' | 'teal' | 'amber' | 'indigo' | 'emerald' | 'slate';
+  icon: 'redator' | 'central' | 'dossie' | 'chefia' | 'livro' | 'integracao' | 'importar' | 'manual' | 'modo' | 'tecnica';
+  run: () => void;
+}
 
 interface GuiaTopicItem {
   id: string;
@@ -106,10 +134,10 @@ const GUIA_TOPICS: GuiaTopicItem[] = [
   },
   {
     id: 'guia-comissoes',
-    titulo: 'Comissões de PAD, Sindicância e Ajuste de Conduta (TAC/CAC)',
-    resumo: 'Modelos da Categoria 8, assinaturas em trio e sincronização de [PRESIDENTE]/[SECRETÁRIO]/[VOGAL].',
+    titulo: 'Processos & Dossiês (Sindicância, PAD, CAC/TAC), Linha do Tempo & Termo de Remessa',
+    resumo: 'Gestão completa de autos, Linha do Tempo visual das 4 Fases, Termo de Remessa em 1 clique, Radar Proativo de Prazos e modelos MOD-087 a MOD-108.',
     aba: 'comissoes',
-    keywords: 'pad sindicancia comissao tac cac ajuste conduta trio presidente secretario vogal',
+    keywords: 'pad sindicancia comissao tac cac ajuste conduta trio presidente secretario vogal dossie processo autos prazo radar prorrogacao linha do tempo 4 fases termo de remessa indice cronologico drive',
   },
   {
     id: 'guia-senha',
@@ -120,17 +148,17 @@ const GUIA_TOPICS: GuiaTopicItem[] = [
   },
   {
     id: 'guia-app',
-    titulo: 'Instalar Aplicativo (PWA), Tema Escuro e Celular',
-    resumo: 'Instalação no computador e smartphone com ícone Docs PMRC, 6 paletas (incl. Rosa Romântico) e toque ampliado.',
+    titulo: 'Instalar Aplicativo (PWA), Modo Simples vs. Completo, Tema Escuro e Celular',
+    resumo: 'Alternância entre Modo Simples e Completo na Central de Início, Paleta Ctrl+K, instalação PWA no PC/celular e 6 paletas de cores.',
     aba: 'app',
-    keywords: 'pwa instalar aplicativo celular android iphone tema escuro claro paleta cores rosa romantico feminino toque ampliado',
+    keywords: 'pwa instalar aplicativo celular android iphone tema escuro claro paleta cores rosa romantico feminino toque ampliado modo simples completo central inicio atalho ctrl+k',
   },
   {
     id: 'guia-admin',
-    titulo: 'Painel de Gestão Municipal, Vínculo de Assessoria e Cargos (Admin)',
-    resumo: 'Aprovação de servidores, Vínculo de Assessoria (Chefias), Anexos I/II (CC/FG), cargos efetivos e departamentos.',
+    titulo: 'Painel de Gestão Municipal, Roteador IA Custo Zero & Modo Econômico (Admin)',
+    resumo: 'Aprovação de servidores, Vínculo de Assessoria, Anexos I/II (CC/FG), Roteador IA (Ollama Local + NVIDIA NIM Free) e Modo Econômico Sob Demanda.',
     aba: 'admin',
-    keywords: 'admin gestao autorizacoes vinculo assessoria delegacao cargos funcoes gratificadas anexo secretarias departamentos',
+    keywords: 'admin gestao autorizacoes vinculo assessoria delegacao cargos funcoes gratificadas anexo secretarias departamentos roteador ia custo zero ollama nvidia nim openrouter modo economico ranking vram central tecnica',
   },
   {
     id: 'guia-sei',
@@ -141,17 +169,17 @@ const GUIA_TOPICS: GuiaTopicItem[] = [
   },
   {
     id: 'guia-ler-responder',
-    titulo: 'Ler, Entender & Responder com IA + Escudo LGPD e Pop-up Suporte',
-    resumo: 'Triagem de despachos, ofícios e decisões judiciais com anonimização LGPD, Modo 100% Local (Segredo de Justiça) e chat flutuante.',
+    titulo: 'Central Inteligente — Leitura, Triagem & Encaminhamento + Tarja Visual LGPD',
+    resumo: 'Ferramenta unificada com Modo Automático, upload múltiplo (PDF/OCR, prints Ctrl+V, Word/ODT), Tarja Visual LGPD, Radar de Dossiês e Perguntar aos Autos.',
     aba: 'ler_responder',
-    keywords: 'ler responder triagem ia decisao judicial despacho oficio lgpd escudo sigilo segredo de justica local sem nuvem popup chat suporte',
+    keywords: 'central inteligente ler responder triagem autos ia decisao judicial despacho oficio lgpd escudo tarja visual redacao sigilo segredo de justica local sem nuvem perguntar aos autos pdf ocr print ctrl+v popup chat suporte',
   },
   {
     id: 'guia-faq',
-    titulo: 'Perguntas Frequentes (FAQ) e Solução de Problemas',
-    resumo: 'Respostas rápidas sobre sessão, sincronização, asteriscos de cargos e suporte DRH Ramal 407.',
+    titulo: 'Perguntas Frequentes (FAQ), Manual Impresso (A4) e Solução de Problemas',
+    resumo: 'Respostas rápidas, Manual Oficial A4 para curso de capacitação e suporte DRH Ramal 407.',
     aba: 'faq',
-    keywords: 'faq perguntas frequentes erro travado ramal 407 drh suporte',
+    keywords: 'faq perguntas frequentes manual a4 imprimir curso treinamento capacitacao erro travado ramal 407 drh suporte',
   },
 ];
 
@@ -170,6 +198,7 @@ function matchesAllTokens(haystack: string, tokens: string[]): boolean {
 }
 
 type SearchResultItem =
+  | { kind: 'ACAO'; id: string; acao: QuickActionCommand }
   | { kind: 'LIVRO'; id: string; doc: RegistroNumeracao }
   | { kind: 'MODELO'; id: string; modelo: ModeloDocumental }
   | { kind: 'SERVIDOR'; id: string; servidor: UsuarioSistema }
@@ -194,8 +223,16 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   onAbrirServidorNaGestao,
   onAbrirGuiaNaAba,
   onAbrirRedatorNovo,
+  onAbrirRedatorTipo,
   onAbrirImportacao,
   onAbrirLerResponder,
+  onAbrirCentralInteligente,
+  onAbrirDossies,
+  onAbrirPastaChefia,
+  onAbrirIntegracoes,
+  onAbrirCentralTecnica,
+  onAlternarModoInicio,
+  homeViewMode = 'completo',
 }) => {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<SearchCategoryFilter>('TODOS');
@@ -217,8 +254,207 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     [query]
   );
 
+  const quickActions = useMemo<QuickActionCommand[]>(() => {
+    const abrirTipo = (tipo: RedatorTipoDocumento) => {
+      if (onAbrirRedatorTipo) onAbrirRedatorTipo(tipo);
+      else onAbrirRedatorNovo();
+    };
+    const list: QuickActionCommand[] = [
+      {
+        id: 'cmd-novo-oficio',
+        titulo: 'Novo Ofício Oficial',
+        subtitulo: 'Abre o Redator Timbrado A4 já configurado como Ofício',
+        grupo: 'Redação',
+        keywords: 'novo oficio redigir escrever documento externo redator criar',
+        tone: 'sky',
+        icon: 'redator',
+        run: () => abrirTipo('OFICIO'),
+      },
+      {
+        id: 'cmd-novo-memorando',
+        titulo: 'Novo Memorando Interno',
+        subtitulo: 'Abre o Redator Timbrado A4 já configurado como Memorando',
+        grupo: 'Redação',
+        keywords: 'novo memorando interno setor secretaria redigir escrever criar',
+        tone: 'sky',
+        icon: 'redator',
+        run: () => abrirTipo('MEMORANDO'),
+      },
+      {
+        id: 'cmd-novo-despacho',
+        titulo: 'Novo Despacho / Encaminhamento',
+        subtitulo: 'Abre o Redator para instrução ou encaminhamento processual',
+        grupo: 'Redação',
+        keywords: 'novo despacho encaminhamento decisorio processo redigir criar',
+        tone: 'sky',
+        icon: 'redator',
+        run: () => abrirTipo('DESPACHO'),
+      },
+      {
+        id: 'cmd-nova-portaria',
+        titulo: 'Nova Portaria Municipal',
+        subtitulo: 'Abre o Redator com sequência normativa global de Portaria',
+        grupo: 'Redação',
+        keywords: 'nova portaria nomeacao comissao instauracao ato normativo criar',
+        tone: 'sky',
+        icon: 'redator',
+        run: () => abrirTipo('PORTARIA'),
+      },
+    ];
+
+    if (onAbrirCentralInteligente || onAbrirLerResponder) {
+      list.push({
+        id: 'cmd-central-inteligente',
+        titulo: 'Abrir Central Inteligente (Ler, Triar & Encaminhar)',
+        subtitulo: 'Subir PDFs, prints (Ctrl+V), Word/ODT, Tarja Visual LGPD e Perguntar aos Autos',
+        grupo: 'IA & Triagem',
+        keywords: 'central inteligente triar triagem pdf autos ler responder ocr lgpd tarja visual print imagem perguntar autos',
+        tone: 'teal',
+        icon: 'central',
+        run: () => {
+          if (onAbrirCentralInteligente) onAbrirCentralInteligente();
+          else onAbrirLerResponder?.();
+        },
+      });
+    }
+
+    if (onAbrirDossies) {
+      list.push({
+        id: 'cmd-dossies',
+        titulo: 'Processos & Dossiês — Sindicância, PAD e Coleções',
+        subtitulo: 'Prazos, Linha do Tempo 4 Fases, Termo de Remessa e peças vinculadas',
+        grupo: 'Processos',
+        keywords: 'dossie dossies processos sindicancia pad comissao prazo prorrogacao linha do tempo termo remessa colecao',
+        tone: 'amber',
+        icon: 'dossie',
+        run: onAbrirDossies,
+      });
+    }
+
+    if (onAbrirPastaChefia) {
+      list.push({
+        id: 'cmd-pasta-chefia',
+        titulo: 'Abrir Pasta da Chefia & Delegações',
+        subtitulo: 'Minutas aguardando aprovação, devolvidas ou enviadas para chefia',
+        grupo: 'Fluxo',
+        keywords: 'pasta chefia aprovar devolver minuta delegacao assessoria gabinete chefe prefeito',
+        tone: 'amber',
+        icon: 'chefia',
+        run: onAbrirPastaChefia,
+      });
+    }
+
+    list.push({
+      id: 'cmd-livro',
+      titulo: 'Abrir Livro de Numeração Oficial',
+      subtitulo: 'Consultar atos emitidos, filtrar por espécie, editar com auditoria ou responder',
+      grupo: 'Arquivo',
+      keywords: 'livro numeracao protocolo historico emitidos planilha consulta',
+      tone: 'indigo',
+      icon: 'livro',
+      run: () => onAbrirLivroComBusca(''),
+    });
+
+    if (onAbrirIntegracoes) {
+      list.push({
+        id: 'cmd-integracoes',
+        titulo: 'Integrações (SGEP / SGRH)',
+        subtitulo: 'Caixa de entrada de documentos vindos de outros sistemas municipais',
+        grupo: 'Integrações',
+        keywords: 'integracao integracoes sgep sgrh ponte recebidos sistemas',
+        tone: 'indigo',
+        icon: 'integracao',
+        run: onAbrirIntegracoes,
+      });
+    }
+
+    list.push({
+      id: 'cmd-importar-ocr',
+      titulo: 'Importar & Catalogar Arquivo (OCR)',
+      subtitulo: 'Catalogar PDF, DOCX, ODT ou foto preservando assinatura digital SHA-256',
+      grupo: 'Arquivo',
+      keywords: 'importar ocr catalogar arquivo pdf docx odt foto assinatura digital',
+      tone: 'emerald',
+      icon: 'importar',
+      run: onAbrirImportacao,
+    });
+
+    list.push({
+      id: 'cmd-guia-manual',
+      titulo: 'Abrir Guia Oficial & Imprimir Manual (A4)',
+      subtitulo: 'Manual de capacitação v4.5 em A4, passo a passo e Assistente IA',
+      grupo: 'Ajuda',
+      keywords: 'guia ajuda manual a4 imprimir curso treinamento capacitacao tutorial',
+      tone: 'slate',
+      icon: 'manual',
+      run: () => onAbrirGuiaNaAba('ia'),
+    });
+
+    if (onAlternarModoInicio) {
+      list.push({
+        id: 'cmd-modo-inicio',
+        titulo:
+          homeViewMode === 'simples'
+            ? 'Mudar Central de Início para Modo Completo'
+            : 'Mudar Central de Início para Modo Simples',
+        subtitulo:
+          homeViewMode === 'simples'
+            ? 'Exibir também Processos & Dossiês, Integrações e Importar/OCR'
+            : 'Tela mais limpa com apenas os módulos essenciais do dia a dia',
+        grupo: 'Preferência',
+        keywords: 'modo simples completo enxuto inicio central tela limpar simplificar',
+        tone: 'slate',
+        icon: 'modo',
+        run: onAlternarModoInicio,
+      });
+    }
+
+    if (isAdmin && onAbrirCentralTecnica) {
+      list.push({
+        id: 'cmd-central-tecnica',
+        titulo: 'Abrir Central Técnica (Roteador IA & GAS)',
+        subtitulo: 'Ranking Ollama/NVIDIA NIM, Modo Econômico Sob Demanda e script GAS',
+        grupo: 'Admin',
+        keywords: 'central tecnica roteador ia ollama nvidia nim ranking gas script planilha admin economico',
+        tone: 'indigo',
+        icon: 'tecnica',
+        run: onAbrirCentralTecnica,
+      });
+    }
+
+    return list;
+  }, [
+    isAdmin,
+    homeViewMode,
+    onAbrirRedatorTipo,
+    onAbrirRedatorNovo,
+    onAbrirCentralInteligente,
+    onAbrirLerResponder,
+    onAbrirDossies,
+    onAbrirPastaChefia,
+    onAbrirLivroComBusca,
+    onAbrirIntegracoes,
+    onAbrirImportacao,
+    onAbrirGuiaNaAba,
+    onAlternarModoInicio,
+    onAbrirCentralTecnica,
+  ]);
+
   const grouped = useMemo(() => {
     const limitPerGroup = category === 'TODOS' ? 5 : 15;
+
+    const acaoMatches =
+      category === 'ACOES'
+        ? quickActions.filter(a =>
+            matchesAllTokens(`${a.titulo} ${a.subtitulo} ${a.grupo} ${a.keywords}`, tokens)
+          )
+        : category === 'TODOS' && tokens.length > 0
+        ? quickActions
+            .filter(a =>
+              matchesAllTokens(`${a.titulo} ${a.subtitulo} ${a.grupo} ${a.keywords}`, tokens)
+            )
+            .slice(0, 4)
+        : [];
 
     const livroMatches =
       category === 'TODOS' || category === 'LIVRO'
@@ -263,11 +499,14 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           ).slice(0, category === 'TODOS' ? 4 : 12)
         : [];
 
-    return { livroMatches, modeloMatches, servidorMatches, guiaMatches };
-  }, [numeracoes, modelos, usuarios, tokens, category]);
+    return { acaoMatches, livroMatches, modeloMatches, servidorMatches, guiaMatches };
+  }, [quickActions, numeracoes, modelos, usuarios, tokens, category]);
 
   const flatItems = useMemo<SearchResultItem[]>(() => {
     const list: SearchResultItem[] = [];
+    grouped.acaoMatches.forEach(acao =>
+      list.push({ kind: 'ACAO', id: acao.id, acao })
+    );
     grouped.livroMatches.forEach((doc, idx) =>
       list.push({ kind: 'LIVRO', id: `livro-${doc.numero}-${idx}`, doc })
     );
@@ -292,7 +531,9 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   const executeItem = (item: SearchResultItem) => {
     onClose();
-    if (item.kind === 'LIVRO') {
+    if (item.kind === 'ACAO') {
+      item.acao.run();
+    } else if (item.kind === 'LIVRO') {
       onUsarDocumentoComoBase(item.doc);
     } else if (item.kind === 'MODELO') {
       onAbrirModelo(item.modelo);
@@ -336,12 +577,38 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   const hasQuery = query.trim().length > 0;
   const totalResults =
+    grouped.acaoMatches.length +
     grouped.livroMatches.length +
     grouped.modeloMatches.length +
     grouped.servidorMatches.length +
     grouped.guiaMatches.length;
 
   let runningIndex = -1;
+
+  const renderActionIcon = (icon: QuickActionCommand['icon']) => {
+    switch (icon) {
+      case 'redator':
+        return <FilePen className="w-4 h-4" />;
+      case 'central':
+        return <ScanEye className="w-4 h-4" />;
+      case 'dossie':
+        return <Gavel className="w-4 h-4" />;
+      case 'chefia':
+        return <Briefcase className="w-4 h-4" />;
+      case 'livro':
+        return <ListOrdered className="w-4 h-4" />;
+      case 'integracao':
+        return <ArrowLeftRight className="w-4 h-4" />;
+      case 'importar':
+        return <Upload className="w-4 h-4" />;
+      case 'manual':
+        return <Printer className="w-4 h-4" />;
+      case 'modo':
+        return <SlidersHorizontal className="w-4 h-4" />;
+      case 'tecnica':
+        return <Code2 className="w-4 h-4" />;
+    }
+  };
 
   return (
     <div
@@ -351,7 +618,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       }}
       role="dialog"
       aria-modal="true"
-      aria-label="Busca Global Instantânea"
+      aria-label="Paleta de Comandos e Busca Global"
     >
       <div className="w-full max-w-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[86dvh] animate-in fade-in zoom-in-95 duration-150">
         {/* Campo de Busca Principal */}
@@ -362,7 +629,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             type="text"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="Buscar documentos do Livro, modelos setoriais, servidores/matrículas ou ajuda..."
+            placeholder="Digite um comando (ex.: novo ofício, triar PDF, dossiê, manual) ou busque no Livro, modelos e servidores..."
             className="flex-1 bg-transparent text-sm sm:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
           />
           {query && (
@@ -396,6 +663,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           {(
             [
               { id: 'TODOS', label: 'Tudo' },
+              { id: 'ACOES', label: `Ações Rápidas (${quickActions.length})` },
               { id: 'LIVRO', label: `Livro (${numeracoes.length})` },
               { id: 'MODELOS', label: `Modelos (${modelos.length})` },
               { id: 'SERVIDORES', label: `Servidores (${usuarios.length})` },
@@ -421,77 +689,189 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-4">
           {/* Atalhos Rápidos quando a busca está vazia */}
           {!hasQuery && category === 'TODOS' && (
-            <div className={`grid grid-cols-1 sm:grid-cols-2 ${onAbrirLerResponder ? 'lg:grid-cols-4' : 'sm:grid-cols-3'} gap-2`}>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onAbrirRedatorNovo();
-                }}
-                className="flex items-center gap-2.5 p-2.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70 text-left transition-colors cursor-pointer"
-              >
-                <div className="w-8 h-8 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0">
-                  <FilePen className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Novo Documento</p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Abrir Redator Oficial</p>
-                </div>
-              </button>
-
-              {onAbrirLerResponder && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Atalhos de Comando Rápido</span>
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setCategory('ACOES')}
+                  className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                >
+                  Ver todos ({quickActions.length})
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     onClose();
-                    onAbrirLerResponder();
+                    onAbrirRedatorNovo();
                   }}
-                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-teal-50/80 dark:bg-teal-950/30 hover:bg-teal-100 dark:hover:bg-teal-950/60 border border-teal-200 dark:border-teal-800/70 text-left transition-colors cursor-pointer"
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-950/60 border border-sky-200 dark:border-sky-800/70 text-left transition-colors cursor-pointer"
                 >
-                  <div className="w-8 h-8 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-4 h-4" />
+                  <div className="w-8 h-8 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0">
+                    <FilePen className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Ler &amp; Responder</p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">IA com Escudo LGPD</p>
+                    <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Novo Documento</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Ofício, Memorando, Ato</p>
                   </div>
                 </button>
-              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onAbrirImportacao();
-                }}
-                className="flex items-center gap-2.5 p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-left transition-colors cursor-pointer"
-              >
-                <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                  <Upload className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Importar / OCR</p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">PDF, DOCX, ODT ou foto</p>
-                </div>
-              </button>
+                {(onAbrirCentralInteligente || onAbrirLerResponder) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      if (onAbrirCentralInteligente) onAbrirCentralInteligente();
+                      else onAbrirLerResponder?.();
+                    }}
+                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-teal-50/80 dark:bg-teal-950/30 hover:bg-teal-100 dark:hover:bg-teal-950/60 border border-teal-200 dark:border-teal-800/70 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
+                      <ScanEye className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Central Inteligente</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Ler, Triar &amp; LGPD</p>
+                    </div>
+                  </button>
+                )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onAbrirGuiaNaAba('ia');
-                }}
-                className="flex items-center gap-2.5 p-2.5 rounded-xl bg-violet-50/80 dark:bg-violet-950/30 hover:bg-violet-100 dark:hover:bg-violet-950/60 border border-violet-200 dark:border-violet-800/70 text-left transition-colors cursor-pointer"
-              >
-                <div className="w-8 h-8 rounded-lg bg-violet-600 text-white flex items-center justify-center shrink-0">
-                  <Bot className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Perguntar à IA</p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Tira-dúvidas do sistema</p>
-                </div>
-              </button>
+                {onAbrirDossies ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onAbrirDossies();
+                    }}
+                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0">
+                      <Gavel className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Processos &amp; Dossiês</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Sindicância, PAD, Remessa</p>
+                    </div>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onAbrirImportacao();
+                    }}
+                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-left transition-colors cursor-pointer"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                      <Upload className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Importar / OCR</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">PDF, DOCX, ODT ou foto</p>
+                    </div>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onAbrirGuiaNaAba('ia');
+                  }}
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-violet-50/80 dark:bg-violet-950/30 hover:bg-violet-100 dark:hover:bg-violet-950/60 border border-violet-200 dark:border-violet-800/70 text-left transition-colors cursor-pointer"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-violet-600 text-white flex items-center justify-center shrink-0">
+                    <Bot className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Ajuda IA / Manual</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Passo a passo guiado</p>
+                  </div>
+                </button>
+              </div>
             </div>
+          )}
+
+          {/* 0. Ações Rápidas (Paleta de Comandos) */}
+          {grouped.acaoMatches.length > 0 && (
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between px-1">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Ações Rápidas (Executar com Enter)</span>
+                </h4>
+                {category === 'TODOS' && (
+                  <button
+                    type="button"
+                    onClick={() => setCategory('ACOES')}
+                    className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    Ver todos os comandos
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                {grouped.acaoMatches.map(acao => {
+                  runningIndex += 1;
+                  const itemIdx = runningIndex;
+                  const isActive = activeIndex === itemIdx;
+                  const toneIconBg =
+                    acao.tone === 'sky'
+                      ? 'bg-sky-600 text-white'
+                      : acao.tone === 'teal'
+                      ? 'bg-teal-600 text-white'
+                      : acao.tone === 'amber'
+                      ? 'bg-amber-600 text-white'
+                      : acao.tone === 'indigo'
+                      ? 'bg-indigo-600 text-white'
+                      : acao.tone === 'emerald'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-700 text-white';
+                  return (
+                    <button
+                      key={acao.id}
+                      type="button"
+                      onMouseEnter={() => setActiveIndex(itemIdx)}
+                      onClick={() => {
+                        onClose();
+                        acao.run();
+                      }}
+                      className={`w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-2.5 ${
+                        isActive
+                          ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-300 dark:border-sky-700'
+                          : 'bg-white dark:bg-slate-900/60 border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${toneIconBg}`}>
+                          {renderActionIcon(acao.icon)}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                              {acao.titulo}
+                            </p>
+                            <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500 shrink-0">
+                              {acao.grupo}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {acao.subtitulo}
+                          </p>
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
           )}
 
           {/* 1. Livro de Numeração */}

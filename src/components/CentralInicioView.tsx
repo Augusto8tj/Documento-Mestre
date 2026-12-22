@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   FilePen,
   FileCheck2,
@@ -26,7 +26,12 @@ import {
 } from 'lucide-react';
 import { RegistroNumeracao, UsuarioSistema, isUsuarioCriadorDocumento } from '../mockData';
 import type { RedatorTipoDocumento } from '../documentTypes';
-import type { ModoTriagemAutos } from '../utils/dossiesProcessos';
+import {
+  DossieProcesso,
+  RadarPrazoDossieItem,
+  TIPO_PROCESSO_META,
+} from '../utils/dossiesProcessos';
+import type { ModoTriagemEntrada } from './TriagemAutosPanel';
 import type { PastaChefiaTab } from './PastaChefiaModal';
 import { AjudaAssistenteIA } from './AjudaAssistenteIA';
 
@@ -74,10 +79,16 @@ interface CentralInicioViewProps {
   onAbrirPastaChefia?: (tab?: PastaChefiaTab) => void;
   totalDossiesAtivos?: number;
   totalDossiesAlertaPrazo?: number;
+  dossiesRadarAlertas?: RadarPrazoDossieItem[];
   onAbrirDossies?: () => void;
-  onAbrirTriagemAutos?: (modo?: ModoTriagemAutos) => void;
+  onAbrirDossieEspecifico?: (dossieId: string) => void;
+  onGerarProrrogacaoDossie?: (dossie: DossieProcesso) => void;
+  onAbrirTriagemAutos?: (modo?: ModoTriagemEntrada) => void;
   totalIntegracaoRecebidos?: number;
   onAbrirIntegracoes?: () => void;
+  homeViewMode?: 'completo' | 'simples';
+  onChangeHomeViewMode?: (mode: 'completo' | 'simples') => void;
+  onAbrirBuscaRapida?: () => void;
   formatDataHoraExibicao: (val: string, withTime?: boolean) => string;
 }
 
@@ -145,15 +156,39 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
   onAbrirPastaChefia,
   totalDossiesAtivos = 0,
   totalDossiesAlertaPrazo = 0,
+  dossiesRadarAlertas = [],
   onAbrirDossies,
+  onAbrirDossieEspecifico,
+  onGerarProrrogacaoDossie,
   onAbrirTriagemAutos,
   totalIntegracaoRecebidos = 0,
   onAbrirIntegracoes,
+  homeViewMode: controlledHomeViewMode,
+  onChangeHomeViewMode,
+  onAbrirBuscaRapida,
   formatDataHoraExibicao,
 }) => {
   const isAdmin = currentUser.nivel === 'ADMIN';
   const saudacao = getSaudacaoPeriodo();
   const primeiroNome = (currentUser.nome || 'Servidor').trim().split(/\s+/)[0];
+
+  const [internalHomeMode, setInternalHomeMode] = useState<'completo' | 'simples'>(() => {
+    try {
+      const saved = localStorage.getItem('pmrc_home_view_mode_v1');
+      if (saved === 'simples' || saved === 'completo') return saved;
+    } catch {}
+    return 'completo';
+  });
+
+  const homeMode = controlledHomeViewMode ?? internalHomeMode;
+  const setHomeMode = (next: 'completo' | 'simples') => {
+    setInternalHomeMode(next);
+    try {
+      localStorage.setItem('pmrc_home_view_mode_v1', next);
+    } catch {}
+    onChangeHomeViewMode?.(next);
+  };
+  const isSimpleMode = homeMode === 'simples';
 
   const emitidosNoMes = useMemo(
     () => numeracoesFiltradas.filter(n => isRegistroNoMesAtual(n.dataHora)).length,
@@ -272,9 +307,88 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
           />
         </section>
 
-        {/* Faixa Condicional: Pasta da Chefia, Rascunho Pendente e/ou Pendências Administrativas */}
-        {(savedDraft || (isAdmin && totalAdminPendencias > 0) || totalMinutasAguardandoChefia > 0 || totalMinutasDevolvidas > 0) && (
+        {/* Faixa Condicional: Radar de Prazos Disciplinares, Pasta da Chefia, Rascunho e Pendências */}
+        {(dossiesRadarAlertas.length > 0 || savedDraft || (isAdmin && totalAdminPendencias > 0) || totalMinutasAguardandoChefia > 0 || totalMinutasDevolvidas > 0) && (
           <section className="space-y-3" aria-label="Avisos prioritários">
+            {dossiesRadarAlertas.length > 0 && (
+              <div className="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/70 rounded-xl p-4 sm:p-5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Scale className="w-4 h-4 text-rose-600 dark:text-rose-400 mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">
+                        Radar de Prazos &amp; Rito ({dossiesRadarAlertas.length}{' '}
+                        {dossiesRadarAlertas.length === 1 ? 'processo exige atenção' : 'processos exigem atenção'})
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Monitoramento 100% local de prazos disciplinares, vencimentos próximos e pendências críticas de triagem.
+                      </p>
+                    </div>
+                  </div>
+                  {onAbrirDossies && (
+                    <button
+                      type="button"
+                      onClick={onAbrirDossies}
+                      className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 cursor-pointer"
+                    >
+                      Ver todos os dossiês
+                    </button>
+                  )}
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  {dossiesRadarAlertas.slice(0, 3).map((item) => (
+                    <div
+                      key={item.dossie.id}
+                      className="px-3.5 py-2.5 bg-slate-50/50 dark:bg-slate-950/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 dark:text-white truncate">
+                          {TIPO_PROCESSO_META[item.dossie.tipo].sigla} · {item.dossie.titulo}
+                        </p>
+                        <p className="text-[11px] tabular-nums mt-0.5">
+                          <span
+                            className={
+                              item.severidade === 'CRITICO'
+                                ? 'font-semibold text-rose-700 dark:text-rose-300'
+                                : 'font-semibold text-amber-700 dark:text-amber-300'
+                            }
+                          >
+                            {item.motivoPrincipal}
+                          </span>
+                          {item.dossie.numeroProcesso && (
+                            <span className="text-slate-500 dark:text-slate-400">
+                              {' · '}
+                              {item.dossie.numeroProcesso}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {item.podeProrrogar && onGerarProrrogacaoDossie && (
+                          <button
+                            type="button"
+                            onClick={() => onGerarProrrogacaoDossie(item.dossie)}
+                            className="px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Pedir Prorrogação (MOD-104)
+                          </button>
+                        )}
+                        {onAbrirDossieEspecifico && (
+                          <button
+                            type="button"
+                            onClick={() => onAbrirDossieEspecifico(item.dossie.id)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Abrir Dossiê
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {totalMinutasAguardandoChefia > 0 && onAbrirPastaChefia && (
               <div className="bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700 rounded-xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
@@ -398,43 +512,93 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
           </section>
         )}
 
-        {/* Faixa Destaque: Ler, Entender & Responder com IA (Escudo LGPD) */}
-        <section
-          aria-label="Ler, Entender e Responder Documentos com IA e Escudo LGPD"
-          className="rounded-2xl border border-emerald-200 dark:border-emerald-800/70 bg-gradient-to-r from-emerald-50/90 via-white to-sky-50/80 dark:from-emerald-950/30 dark:via-slate-900 dark:to-sky-950/25 p-4 sm:p-5 shadow-xs"
-        >
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start gap-3.5 min-w-0">
-              <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
-                <Sparkles className="w-5 h-5" />
-              </div>
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
-                    Ler, Entender &amp; Responder com IA
-                  </h3>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/70 text-emerald-800 dark:text-emerald-200 text-[10px] font-extrabold border border-emerald-300 dark:border-emerald-700">
-                    <ShieldCheck className="w-3 h-3" />
-                    Escudo LGPD Interativo
-                  </span>
+        {/* Faixa Principal: 2 Pontos de Entrada em Destaque (Redigir + Central Inteligente) */}
+        <section aria-label="Ações principais" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Entrada 1: Redigir Documento Oficial */}
+          <article className="sgep-themed-surface border rounded-2xl p-5 flex flex-col justify-between gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="w-10 h-10 rounded-xl sgep-accent-soft border flex items-center justify-center shrink-0">
+                  <FilePen className="w-5 h-5" />
                 </div>
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-3xl">
-                  Cole ou envie um despacho, memorando, ofício, requerimento ou decisão judicial (PDF digital, DOCX ou ODT). O sistema mascara dados pessoais localmente, detecta gatilhos de <b>Segredo de Justiça</b> (com opção <b>100% Local sem nuvem</b>), antecipa o plano de providências do seu órgão e abre a resposta revisável direto no <b>Redator Oficial</b>.
-                </p>
+                <span className="text-[11px] font-semibold sgep-accent-text">
+                  Timbrado A4 · Modo SEI-RJ · Word &amp; PDF
+                </span>
+              </div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Redigir Documento Oficial
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Crie Memorandos, Ofícios, Despachos, Portarias ou Circulares com numeração sequencial automática e envio seguro à Pasta da Chefia.
+              </p>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => onAbrirRedator('MEMORANDO')}
+                className="sgep-btn-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer"
+              >
+                <span>Novo documento</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => onAbrirRedator('OFICIO')}
+                  className="font-semibold sgep-accent-text hover:underline cursor-pointer"
+                >
+                  Ofício
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAbrirRedator('DESPACHO')}
+                  className="font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                >
+                  Despacho
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAbrirRedator('PORTARIA')}
+                  className="font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                >
+                  Portaria
+                </button>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+          </article>
+
+          {/* Entrada 2: Central Inteligente — Ler, Triar & Encaminhar */}
+          <article className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <ScanEye className="w-5 h-5" />
+                </div>
+                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  OCR 100% local · Escudo LGPD · Automático
+                </span>
+              </div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Central Inteligente — Ler, Triar &amp; Encaminhar
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Envie PDFs, fotos/prints (Ctrl+V), Word/ODT ou cole um texto. Detecta o tipo do expediente, cruza com <b>Processos &amp; Dossiês</b> e aponta o próximo passo.
+              </p>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
               {onAbrirTriagemAutos && (
                 <button
                   id="btn-triagem-autos-inicio"
                   data-tip="triagemautos"
                   type="button"
-                  onClick={() => onAbrirTriagemAutos('PROCESSO_ADM')}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
-                  title="Subir vários PDFs ou folhas digitalizadas (Autos, Processos Administrativos, Requerimentos RH ou Ofícios) para triagem OCR + prazos e pendências"
+                  onClick={() => onAbrirTriagemAutos('AUTO')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors cursor-pointer"
                 >
-                  <ScanEye className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                  <span>Triagem de Autos &amp; RH</span>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Abrir Central Inteligente</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
               <button
@@ -442,392 +606,330 @@ export const CentralInicioView: React.FC<CentralInicioViewProps> = ({
                 data-tip="lerresponder"
                 type="button"
                 onClick={onAbrirLerResponder}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
+                title="Abrir fluxo direto para revisão visual LGPD (tarja/mosaico) de documento único"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Ler &amp; Responder agora</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Editor Visual LGPD</span>
+              </button>
+            </div>
+          </article>
+        </section>
+
+        {/* Faixa 2: Grade Uniforme de Módulos + Alternância Modo Simples vs. Completo */}
+        <section aria-labelledby="heading-acesso-rapido" className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3
+                id="heading-acesso-rapido"
+                className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+              >
+                Módulos do sistema
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {isSimpleMode
+                  ? 'Exibindo apenas os módulos essenciais do dia a dia.'
+                  : 'Exibindo todos os módulos institucionais.'}
+                {onAbrirBuscaRapida && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      onClick={onAbrirBuscaRapida}
+                      className="text-indigo-600 dark:text-indigo-400 font-semibold hover:underline cursor-pointer"
+                    >
+                      Pressione Ctrl+K para ações rápidas
+                    </button>
+                  </>
+                )}
+              </p>
+            </div>
+            <div
+              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 self-start sm:self-auto"
+              role="group"
+              aria-label="Densidade da Central de Início"
+            >
+              <button
+                type="button"
+                onClick={() => setHomeMode('simples')}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  isSimpleMode
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Modo Simples
+              </button>
+              <button
+                type="button"
+                onClick={() => setHomeMode('completo')}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  !isSimpleMode
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Modo Completo
               </button>
             </div>
           </div>
-        </section>
 
-        {/* Faixa Destaque: Processos & Dossiês (Sindicância, PAD, CAC/TAC e Coleções Multiplataforma) */}
-        {onAbrirDossies && (
-          <section
-            aria-label="Processos e Dossiês Disciplinares (Sindicância e PAD)"
-            className="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-gradient-to-r from-indigo-50/90 via-white to-amber-50/70 dark:from-indigo-950/35 dark:via-slate-900 dark:to-amber-950/20 p-4 sm:p-5 shadow-xs"
-          >
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-indigo-700 text-amber-200 flex items-center justify-center shadow-sm shrink-0">
-                  <Gavel className="w-5 h-5" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {/* Livro de Numeração */}
+            <article className="sgep-themed-surface border rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <ListOrdered className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {numeracoesFiltradas.length} registros · {emitidosNoMes} no mês
+                  </span>
                 </div>
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
-                      Processos &amp; Dossiês — Sindicância, PAD e Coleções
-                    </h3>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/70 text-indigo-800 dark:text-indigo-200 text-[10px] font-extrabold border border-indigo-300 dark:border-indigo-700 tabular-nums">
-                      {totalDossiesAtivos} processo{totalDossiesAtivos === 1 ? '' : 's'} ativo{totalDossiesAtivos === 1 ? '' : 's'}
+                <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Livro de Numeração
+                </h4>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Consulte, edite, responda ou reaproveite documentos oficiais emitidos pela secretaria.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onAbrirLivro}
+                className="self-start inline-flex items-center gap-1 text-xs font-semibold sgep-accent-text hover:underline cursor-pointer"
+              >
+                <span>Abrir Livro</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </article>
+
+            {/* Banco de Modelos */}
+            <article className="sgep-themed-surface border rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {totalModelos} minutas · {totalFavoritos} fav.
+                  </span>
+                </div>
+                <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Banco de Modelos
+                </h4>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Minutas padronizadas por tema, pareceres, checklists e atos de Comissões PAD/CAC.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => onIrParaModelos({ tipo: 'TODOS', categoria: null })}
+                  className="inline-flex items-center gap-1 font-semibold sgep-accent-text hover:underline cursor-pointer"
+                >
+                  <span>Explorar</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onIrParaModelos({ tipo: 'FAVORITOS', categoria: null })}
+                  className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                >
+                  <Star className="w-3 h-3 text-amber-500" />
+                  <span>Favoritos</span>
+                </button>
+                {!isSimpleMode && categoriaComissoes && (
+                  <button
+                    type="button"
+                    onClick={() => onIrParaModelos({ tipo: 'TODOS', categoria: categoriaComissoes })}
+                    className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                    title={`${totalComissoesModelos} modelos de Comissões`}
+                  >
+                    <Scale className="w-3 h-3" />
+                    <span>PAD/CAC</span>
+                  </button>
+                )}
+              </div>
+            </article>
+
+            {/* Pasta da Chefia */}
+            {onAbrirPastaChefia && (
+              <article className="sgep-themed-surface border rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <Briefcase className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {totalMinutasAguardandoChefia > 0
+                        ? `${totalMinutasAguardandoChefia} p/ conferir`
+                        : `${totalDelegadosEnviados} enviada(s)`}
                     </span>
-                    {totalDossiesAlertaPrazo > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-200 text-[10px] font-extrabold border border-rose-300 dark:border-rose-700">
-                        {totalDossiesAlertaPrazo} prazo(s) em alerta
-                      </span>
-                    )}
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-3xl">
-                    Agrupe todas as peças de uma <b>Sindicância</b>, <b>PAD</b> ou <b>CAC/TAC</b> em um dossiê único com trilha guiada em 4 fases (22 modelos oficiais), alerta de prazos, orientação processual da <b>Ajuda IA</b> (LGPD) e exportação multiplataforma em <b>PDF, Word e HTML portátil</b>.
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Pasta da Chefia &amp; Assessoria
+                  </h4>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Envie minutas para revisão da autoridade ou aprove documentos sem queimar numeração.
                   </p>
                 </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onAbrirPastaChefia(totalMinutasAguardandoChefia > 0 ? 'conferencia' : 'enviados')}
+                  className="self-start inline-flex items-center gap-1 text-xs font-semibold sgep-accent-text hover:underline cursor-pointer"
+                >
+                  <span>Abrir Pasta da Chefia</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </article>
+            )}
+
+            {/* Processos & Dossiês (Modo Completo ou se houver alerta de prazo!) */}
+            {onAbrirDossies && (!isSimpleMode || totalDossiesAlertaPrazo > 0) && (
+              <article className="sgep-themed-surface border rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <Gavel className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {totalDossiesAtivos} ativo(s)
+                      {totalDossiesAlertaPrazo > 0 && (
+                        <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                          {' · '}
+                          {totalDossiesAlertaPrazo} em alerta
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Processos &amp; Dossiês (Sindicância / PAD)
+                  </h4>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Trilha guiada em 4 fases (22 modelos), prazos, prevenção de nulidades e exportação completa.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={onAbrirDossies}
-                  className="w-full lg:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+                  className="self-start inline-flex items-center gap-1 text-xs font-semibold sgep-accent-text hover:underline cursor-pointer"
                 >
-                  <Gavel className="w-3.5 h-3.5" />
                   <span>Abrir Processos &amp; Dossiês</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
-              </div>
-            </div>
-          </section>
-        )}
+              </article>
+            )}
 
-        {/* Faixa Destaque: Central de Integrações SGEP & SGRH (Protocolo PMRC-BRIDGE v1) */}
-        {onAbrirIntegracoes && (
-          <section
-            aria-label="Central de Integrações SGEP e SGRH"
-            className="rounded-2xl border border-teal-200 dark:border-teal-800/70 bg-gradient-to-r from-teal-50/90 via-white to-cyan-50/80 dark:from-teal-950/35 dark:via-slate-900 dark:to-cyan-950/20 p-4 sm:p-5 shadow-xs"
-          >
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-teal-700 text-cyan-100 flex items-center justify-center shadow-sm shrink-0">
-                  <ArrowLeftRight className="w-5 h-5" />
-                </div>
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
-                      Central de Integrações — SGEP &amp; SGRH
-                    </h3>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-100 dark:bg-teal-900/70 text-teal-800 dark:text-teal-200 text-[10px] font-extrabold border border-teal-300 dark:border-teal-700">
+            {/* Central de Integrações SGEP & SGRH (Modo Completo) */}
+            {onAbrirIntegracoes && !isSimpleMode && (
+              <article className="sgep-themed-surface border rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <ArrowLeftRight className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                       PMRC-BRIDGE v1
+                      {totalIntegracaoRecebidos > 0 ? ` · ${totalIntegracaoRecebidos} na caixa` : ''}
                     </span>
-                    {totalIntegracaoRecebidos > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 text-[10px] font-extrabold border border-amber-300 dark:border-amber-700 tabular-nums">
-                        {totalIntegracaoRecebidos} documento{totalIntegracaoRecebidos === 1 ? '' : 's'} na caixa
-                      </span>
-                    )}
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-3xl">
-                    Recepcione PDFs do <b>SGEP</b> (Estágio Probatório) e do <b>SGRH</b> (Recursos Humanos), armazene no Livro com integridade SHA-256, <b>recrie no Redator Oficial</b> respeitando as características de cada sistema e emita o <b>Memorando + Prompt técnico</b> pronto para os outros editores no Google AI Studio.
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Integrações SGEP &amp; SGRH
+                  </h4>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Recepcione PDFs do SGEP e SGRH, catalogue com SHA-256 ou recrie no Redator Oficial.
                   </p>
                 </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={onAbrirIntegracoes}
                   data-tip="integracoes"
-                  className="w-full lg:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+                  className="self-start inline-flex items-center gap-1 text-xs font-semibold sgep-accent-text hover:underline cursor-pointer"
                 >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
                   <span>Abrir Integrações</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
-              </div>
-            </div>
-          </section>
-        )}
+              </article>
+            )}
 
-        {/* Faixa 2: Grade Principal de Acesso Direto (6 Módulos por Tarefa) */}
-        <section aria-labelledby="heading-acesso-rapido" className="space-y-3">
-          <div className="flex items-baseline justify-between gap-4">
-            <h3
-              id="heading-acesso-rapido"
-              className="text-sm font-semibold text-slate-900 dark:text-slate-100"
-            >
-              Acesso direto aos módulos
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 hidden sm:block">
-              Escolha a tarefa para iniciar sem etapas desnecessárias
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {/* Cartão 1: Redator Oficial (Focal Anchor — CTA Primário seguindo a Paleta) */}
-            <article className="sgep-themed-surface border rounded-xl p-5 flex flex-col justify-between transition-all hover:shadow-md">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <div className="w-9 h-9 rounded-lg sgep-accent-soft border flex items-center justify-center shrink-0">
-                    <FilePen className="w-4 h-4" />
+            {/* Importar & OCR (Modo Completo) */}
+            {!isSimpleMode && (
+              <article className="sgep-themed-surface border rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <Upload className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      PDF · ODT · DOCX · CSV
+                    </span>
                   </div>
-                  <span className="text-xs font-semibold sgep-accent-text">
-                    Emissão oficial
-                  </span>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Importar &amp; Catalogar (OCR)
+                  </h4>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Importe arquivos antigos ou em lote com preservação de assinatura digital SHA-256.
+                  </p>
                 </div>
-                <h4 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Redator Oficial
-                </h4>
-                <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Redija Memorandos, Ofícios, Portarias, Circulares ou E-mails com numeração sequencial e exportação em PDF A4 timbrado ou Word.
-                </p>
-              </div>
-
-              <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onAbrirRedator('MEMORANDO')}
-                  className="sgep-btn-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border text-xs font-semibold shadow-xs whitespace-nowrap cursor-pointer"
-                >
-                  <span>Novo documento</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onAbrirRedator('OFICIO')}
-                  className="text-xs font-semibold sgep-accent-text hover:underline whitespace-nowrap cursor-pointer py-1.5 px-1"
-                >
-                  Novo Ofício
-                </button>
-              </div>
-            </article>
-
-            {/* Cartão 2: Despachos */}
-            <article className="sgep-themed-surface border rounded-xl p-5 flex flex-col justify-between transition-all hover:shadow-md">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <FileCheck2 className="w-4 h-4" />
-                  </div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {totalDespachosModelos} modelos
-                  </span>
-                </div>
-                <h4 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Despachos
-                </h4>
-                <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Abra o Redator já configurado como Despacho Administrativo para encaminhamentos e decisões, ou escolha uma minuta padronizada.
-                </p>
-              </div>
-
-              <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onAbrirRedator('DESPACHO')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg sgep-accent-soft border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <span>Novo Despacho</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onIrParaModelos({ tipo: 'DESPACHO' })}
-                  className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-400 hover:underline whitespace-nowrap cursor-pointer py-1.5 px-1"
-                >
-                  Ver modelos
-                </button>
-              </div>
-            </article>
-
-            {/* Cartão 3: Livro de Numeração */}
-            <article className="sgep-themed-surface border rounded-xl p-5 flex flex-col justify-between transition-all hover:shadow-md">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <ListOrdered className="w-4 h-4" />
-                  </div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {numeracoesFiltradas.length} registros
-                  </span>
-                </div>
-                <h4 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Livro de Numeração
-                </h4>
-                <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Consulte o registro oficial de expedição da pasta, filtre por período ou servidor, responda atos ou reaproveite como base.
-                </p>
-              </div>
-
-              <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={onAbrirLivro}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg sgep-accent-soft border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <span>Abrir Livro</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {emitidosNoMes} no mês
-                </span>
-              </div>
-            </article>
-
-            {/* Cartão 4: Banco de Modelos */}
-            <article className="sgep-themed-surface border rounded-xl p-5 flex flex-col justify-between transition-all hover:shadow-md">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <BookOpen className="w-4 h-4" />
-                  </div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {totalModelos} minutas
-                  </span>
-                </div>
-                <h4 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Banco de Modelos
-                </h4>
-                <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Pesquise no Índice Temático completo por categoria, pareceres, ofícios, checklists e atos de Comissões de PAD e Sindicância.
-                </p>
-              </div>
-
-              <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onIrParaModelos({ tipo: 'TODOS', categoria: null })}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg sgep-accent-soft border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <span>Explorar modelos</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-                <div className="flex items-center gap-3 text-xs">
-                  {categoriaComissoes && (
-                    <button
-                      type="button"
-                      onClick={() => onIrParaModelos({ tipo: 'TODOS', categoria: categoriaComissoes })}
-                      className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline whitespace-nowrap cursor-pointer"
-                      title={`Abrir ${totalComissoesModelos} modelos de Comissões PAD/CAC`}
-                    >
-                      <Scale className="w-3 h-3" />
-                      <span>PAD/CAC</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onIrParaModelos({ tipo: 'FAVORITOS', categoria: null })}
-                    className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-amber-600 dark:hover:text-amber-400 hover:underline whitespace-nowrap cursor-pointer tabular-nums"
-                  >
-                    <Star className="w-3 h-3" />
-                    <span>Favoritos ({totalFavoritos})</span>
-                  </button>
-                </div>
-              </div>
-            </article>
-
-            {/* Cartão 5: Importar Documentos & OCR */}
-            <article className="sgep-themed-surface border rounded-xl p-5 flex flex-col justify-between transition-all hover:shadow-md">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <Upload className="w-4 h-4" />
-                  </div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    Individual ou lote
-                  </span>
-                </div>
-                <h4 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Importar Documentos &amp; OCR
-                </h4>
-                <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Leia PDF, ODT (LibreOffice), DOC/DOCX, RTF, CSV e fotos com OCR, catalogação automática e proteção de assinaturas digitais.
-                </p>
-              </div>
-
-              <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={onAbrirImportacao}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg sgep-accent-soft border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  className="self-start inline-flex items-center gap-1 text-xs font-semibold sgep-accent-text hover:underline cursor-pointer"
                 >
                   <span>Importar arquivos</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
-                <span className="text-xs text-slate-500 dark:text-slate-400">
-                  PDF/ODT/DOC/CSV
-                </span>
-              </div>
-            </article>
+              </article>
+            )}
 
-            {/* Cartão 6: Gestão Administrativa (ADMIN) ou Guia de Orientações (Demais Perfis) */}
+            {/* Gestão Administrativa (ADMIN) ou Guia & Manual A4 (Servidor) */}
             {isAdmin ? (
-              <article className="sgep-themed-surface border rounded-xl p-5 flex flex-col justify-between transition-all hover:shadow-md">
+              <article className="sgep-themed-surface border rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
-                      <ShieldCheck className="w-4 h-4" />
-                    </div>
-                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                       {totalUsuarios} servidores
+                      {totalAdminPendencias > 0 ? ` · ${totalAdminPendencias} pendente(s)` : ''}
                     </span>
                   </div>
-                  <h4 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                    Gestão Administrativa
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Gestão Administrativa &amp; Guia
                   </h4>
-                  <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Autorize novos cadastros, atenda pedidos de senha, configure secretarias, departamentos e permissões de acesso ao Livro.
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Aprove cadastros, configure vínculos de chefia, Marco Zero e acesse o Manual A4 de treinamento.
                   </p>
                 </div>
-
-                <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-3 text-xs">
                   <button
                     type="button"
                     onClick={onAbrirAdmin}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg sgep-accent-soft border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-1 font-semibold sgep-accent-text hover:underline cursor-pointer"
                   >
                     <span>Abrir Gestão</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
-                  <span
-                    className={`text-xs font-medium tabular-nums ${
-                      totalAdminPendencias > 0
-                        ? 'text-amber-700 dark:text-amber-400'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {totalAdminPendencias > 0
-                      ? `${totalAdminPendencias} pendente(s)`
-                      : 'Sem pendências'}
-                  </span>
-                </div>
-              </article>
-            ) : (
-              <article className="sgep-themed-surface border rounded-xl p-5 flex flex-col justify-between transition-all hover:shadow-md">
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
-                      <HelpCircle className="w-4 h-4" />
-                    </div>
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
-                      Passo a passo
-                    </span>
-                  </div>
-                  <h4 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                    Guia de Orientações
-                  </h4>
-                  <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Consulte instruções práticas sobre redação, numeração sequencial, importação de PDFs, Comissões PAD/CAC e respostas rápidas.
-                  </p>
-                </div>
-
-                <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={onAbrirGuia}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg sgep-accent-soft border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                    className="font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
                   >
-                    <span>Abrir Guia</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    Manual (A4)
                   </button>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    Ramal 407 · DRH
-                  </span>
                 </div>
+              </article>
+            ) : (
+              <article className="sgep-themed-surface border rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <HelpCircle className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Curso &amp; Passo a passo
+                    </span>
+                  </div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Guia &amp; Manual Oficial (A4)
+                  </h4>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Manual completo imprimível para capacitação, FAQ e suporte institucional (DRH · Ramal 407).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onAbrirGuia}
+                  className="self-start inline-flex items-center gap-1 text-xs font-semibold sgep-accent-text hover:underline cursor-pointer"
+                >
+                  <span>Abrir Guia e Manual A4</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </article>
             )}
           </div>
