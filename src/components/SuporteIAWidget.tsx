@@ -522,9 +522,9 @@ export const SuporteIAWidget: React.FC<SuporteIAWidgetProps> = ({
       const r = contextoTela.redator;
       const sugs: string[] = [];
       if (escudoRedator.pendingBrackets.length > 0 || !r.temDestinatario || !r.temAssunto) {
-        sugs.push('O que ainda falta preencher neste documento antes de finalizar?');
+        sugs.push('O que ainda falta preencher neste documento? Como usar a Etapa 05 (Conferência da IA)?');
       } else {
-        sugs.push('Confira minha tela atual: o documento está pronto para emitir ou enviar ao SEI-RJ?');
+        sugs.push('Passo a passo: como usar a Etapa 05 (Conferência da IA) e os balões de revisão antes de emitir?');
       }
       if (r.processoSeiStatus === 'FORMATO_INVALIDO') {
         sugs.push('Por que o Nº Processo SEI-RJ está marcando formato inválido?');

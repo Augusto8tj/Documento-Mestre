@@ -679,6 +679,215 @@ app.post('/api/ai/corretor-contexto', async (req, res) => {
   }
 });
 
+// Etapa 05 — Conferência da IA: Auditoria Completa do Documento Oficial (Ortografia, Redação, Coerência, Cabeçalho, Fecho, Assinatura & LGPD)
+app.post('/api/ai/auditar-documento', async (req, res) => {
+  const doc = req.body || {};
+  const tipoDocumento = String(doc.tipoDocumento || 'OFICIO').trim().slice(0, 60);
+  const tipoLabel = String(doc.tipoLabel || tipoDocumento).trim().slice(0, 80);
+  const numero = String(doc.numero || '').trim().slice(0, 80);
+  const data = String(doc.data || '').trim().slice(0, 120);
+  const secretaria = String(doc.secretaria || '').trim().slice(0, 180);
+  const departamento = String(doc.departamento || '').trim().slice(0, 180);
+  const destinatario = String(doc.destinatario || '').trim().slice(0, 400);
+  const assunto = String(doc.assunto || '').trim().slice(0, 300);
+  const referenciaDoc = String(doc.referenciaDoc || '').trim().slice(0, 200);
+  const vocativo = String(doc.vocativo || '').trim().slice(0, 160);
+  const textoBruto = String(doc.texto || '').slice(0, 26000);
+  const fecho = String(doc.fecho || '').trim().slice(0, 160);
+  const modoAssinatura = String(doc.modoAssinatura || 'INDIVIDUAL').trim().slice(0, 60);
+  const signatario = String(doc.signatario || '').trim().slice(0, 160);
+  const cargo = String(doc.cargo || '').trim().slice(0, 180);
+  const matricula = String(doc.matricula || '').trim().slice(0, 40);
+  const signatario2 = String(doc.signatario2 || '').trim().slice(0, 160);
+  const cargo2 = String(doc.cargo2 || '').trim().slice(0, 180);
+  const modoSeiAtivo = Boolean(doc.modoSeiAtivo);
+  const processoSei = String(doc.processoSei || '').trim().slice(0, 80);
+
+  const textoLimpo = textoBruto
+    .replace(/\{\{p:[^}]*\}\}/g, '')
+    .trim();
+
+  if (!textoLimpo && !assunto && !destinatario) {
+    return res.status(400).json({
+      success: false,
+      error: 'Preencha ao menos parte do documento antes de executar a Conferência da IA.',
+    });
+  }
+
+  const documentoEstruturado = [
+    `ESPÉCIE DOCUMENTAL: ${tipoLabel} (${tipoDocumento})`,
+    `NÚMERO: ${numero || '(ainda não numerado)'}`,
+    `LOCAL E DATA: ${data || '(em branco)'}`,
+    `SECRETARIA EMISSORA: ${secretaria || '(não informada)'}${departamento ? ` / ${departamento}` : ''}`,
+    `DESTINATÁRIO(S): ${destinatario || '(em branco)'}`,
+    `ASSUNTO / EMENTA: ${assunto || '(em branco)'}`,
+    referenciaDoc ? `REFERÊNCIA: ${referenciaDoc}` : '',
+    modoSeiAtivo || processoSei ? `MODO SEI-RJ: ${modoSeiAtivo ? 'ATIVO' : 'INATIVO'} | PROCESSO SEI: ${processoSei || '(não informado)'}` : '',
+    `VOCATIVO: ${vocativo || '(em branco)'}`,
+    `--- CORPO DO TEXTO ---\n${textoLimpo || '(vazio)'}\n--- FIM DO CORPO ---`,
+    `FECHO OFICIAL: ${fecho || '(em branco)'}`,
+    `ASSINATURA (${modoAssinatura}): ${signatario || '(em branco)'}${cargo ? ` — ${cargo}` : ''}${matricula ? ` (Mat. ${matricula})` : ''}${signatario2 ? ` | 2º Signatário: ${signatario2}${cargo2 ? ` — ${cargo2}` : ''}` : ''}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const piiGuard = maskPIIReversible(documentoEstruturado);
+
+  const systemInstruction = `Você é o Auditor-Chefe de Redação Oficial e Revisão Técnica da Prefeitura Municipal de Rio Claro – RJ, especialista no Manual de Redação da Presidência da República (MRPR), gramática normativa do português do Brasil, Direito Administrativo e LGPD (Lei 13.709/2018).
+
+Sua tarefa é auditar COMPLETAMENTE o documento oficial fornecido — verificando:
+1. Ortografia, acentuação, crase, concordância verbal/nominal, regência e pontuação ("ortografia").
+2. Padrão de redação oficial: clareza, impessoalidade, concisão, formalidade, ausência de coloquialismos/gerundismos ("redacao").
+3. Compreensão do texto e coerência lógica: se o pedido/encaminhamento fica claro, se o corpo responde ao assunto, se datas/prazos/valores/referências são consistentes e sem ambiguidades ("coerencia").
+4. Cabeçalho e identificação: adequação da espécie (Memorando interno vs. Ofício externo), destinatário, assunto/ementa, data e Processo SEI-RJ ("cabecalho").
+5. Vocativo, fecho oficial ("Atenciosamente," vs. "Respeitosamente,") e assinatura (signatário, cargo, matrícula, dupla assinatura/comissão) ("assinatura").
+6. Conformidade: campos [ENTRE_COLCHETES] esquecidos, falta de fundamentação/prazo quando necessário ou exposição desnecessária de dados pessoais LGPD ("conformidade").
+
+REGRAS OBRIGATÓRIAS DE SAÍDA:
+- Responda EXCLUSIVAMENTE com um objeto JSON válido (sem markdown, sem comentários fora do JSON).
+- Formato EXATO do JSON:
+{
+  "veredito": "APROVADO" | "AJUSTES_RECOMENDADOS" | "REVISAO_NECESSARIA",
+  "resumoExecutivo": "2 a 3 frases diretas avaliando o documento como um todo em português claro.",
+  "pontosFortes": ["até 3 pontos objetivos que estão bem feitos no documento"],
+  "apontamentos": [
+    {
+      "secao": "cabecalho" | "destinatario" | "assunto" | "vocativo" | "corpo" | "fecho" | "assinatura",
+      "categoria": "ortografia" | "redacao" | "coerencia" | "cabecalho" | "assinatura" | "conformidade",
+      "severidade": "erro" | "atencao" | "sugestao",
+      "titulo": "Título curto de até 60 caracteres",
+      "trechoOriginal": "Cópia EXATA e curta (1 a 10 palavras) do trecho tal como aparece no texto ou campo, para destacar e ancorar o balão no documento (ou string vazia se for ausência de campo)",
+      "sugestaoCorrecao": "Texto corrigido pronto para substituir o trechoOriginal (ou string vazia se exigir decisão manual do servidor)",
+      "explicacao": "Explicação objetiva de 1 a 2 frases do erro ou da melhoria sugerida."
+    }
+  ]
+}
+- Preserve intactos marcadores como [CPF_MASCARADO_1], [EMAIL_MASCARADO_1] ou [CAMPOS].
+- Em "trechoOriginal", copie LITERALMENTE o trecho do documento (com a mesma grafia) para que o sistema consiga grifá-lo e posicionar o balão exatamente no ponto certo do texto!
+- Nunca inclua apontamento onde "trechoOriginal" e "sugestaoCorrecao" sejam idênticos.
+- Seja criterioso, prático e útil: retorne no máximo 14 apontamentos reais (sem inventar erros onde o texto está correto).`;
+
+  const extractJsonObject = (raw: string): any | null => {
+    const cleaned = String(raw || '')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start !== -1 && end > start) {
+        try {
+          return JSON.parse(cleaned.slice(start, end + 1));
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+  };
+
+  try {
+    const routed = await routeTextCompletion({
+      task: `auditoria_redator:${tipoDocumento}`,
+      prompt: `AUDITE O DOCUMENTO OFICIAL ABAIXO E RETORNE O JSON ESTRUTURADO:\n\n${piiGuard.masked}`,
+      systemInstruction,
+      temperature: 0.15,
+      maxTokens: 2048,
+    });
+
+    if (!routed.success || !routed.text) {
+      return res.status(503).json({
+        success: false,
+        error: routed.error || 'Nenhum modelo de IA respondeu no momento. A auditoria local permanece ativa.',
+      });
+    }
+
+    const parsed = extractJsonObject(routed.text);
+    if (!parsed || typeof parsed !== 'object') {
+      return res.status(502).json({
+        success: false,
+        error: 'A resposta do modelo de IA não veio em formato estruturado válido. Tente novamente ou use o Modo 100% Local.',
+      });
+    }
+
+    const validSecoes = new Set(['cabecalho', 'destinatario', 'assunto', 'vocativo', 'corpo', 'fecho', 'assinatura']);
+    const validCategorias = new Set(['ortografia', 'redacao', 'coerencia', 'cabecalho', 'assinatura', 'conformidade']);
+    const validSeveridades = new Set(['erro', 'atencao', 'sugestao']);
+
+    const rawApontamentos = Array.isArray(parsed.apontamentos) ? parsed.apontamentos : [];
+    const apontamentos = rawApontamentos
+      .slice(0, 14)
+      .map((item: any, idx: number) => {
+        const rawSecao = String(item?.secao || 'corpo').toLowerCase().trim();
+        const secao = validSecoes.has(rawSecao) ? rawSecao : 'corpo';
+        const rawCat = String(item?.categoria || 'redacao').toLowerCase().trim();
+        const categoria = validCategorias.has(rawCat) ? rawCat : 'redacao';
+        const rawSev = String(item?.severidade || 'sugestao').toLowerCase().trim();
+        const severidade = validSeveridades.has(rawSev) ? rawSev : 'sugestao';
+        const titulo = piiGuard.restore(String(item?.titulo || '').trim()).slice(0, 90);
+        const trechoOriginal = piiGuard.restore(String(item?.trechoOriginal || '').trim()).slice(0, 220);
+        const sugestaoCorrecao = piiGuard.restore(String(item?.sugestaoCorrecao || '').trim()).slice(0, 280);
+        const explicacao = piiGuard.restore(String(item?.explicacao || '').trim()).slice(0, 320);
+
+        return {
+          id: `ia_aud_${Date.now()}_${idx}`,
+          secao,
+          categoria,
+          severidade,
+          titulo,
+          trechoOriginal: trechoOriginal || undefined,
+          sugestaoCorrecao: sugestaoCorrecao || undefined,
+          explicacao,
+          origem: 'ia' as const,
+        };
+      })
+      .filter((a: any) => a.titulo && a.explicacao && (!a.trechoOriginal || a.trechoOriginal !== a.sugestaoCorrecao));
+
+    const rawVeredito = String(parsed.veredito || '').toUpperCase().trim();
+    const veredito =
+      rawVeredito === 'APROVADO' || rawVeredito === 'AJUSTES_RECOMENDADOS' || rawVeredito === 'REVISAO_NECESSARIA'
+        ? rawVeredito
+        : apontamentos.some((a: any) => a.severidade === 'erro')
+          ? 'REVISAO_NECESSARIA'
+          : apontamentos.length > 0
+            ? 'AJUSTES_RECOMENDADOS'
+            : 'APROVADO';
+
+    const resumoExecutivo = piiGuard
+      .restore(String(parsed.resumoExecutivo || '').trim())
+      .slice(0, 500) ||
+      (apontamentos.length === 0
+        ? 'O documento apresenta boa redação oficial, coerência e estrutura adequada para emissão.'
+        : `Foram identificados ${apontamentos.length} ponto(s) de revisão para aprimorar a redação, coerência ou formalidade do documento.`);
+
+    const pontosFortes = (Array.isArray(parsed.pontosFortes) ? parsed.pontosFortes : [])
+      .map((p: any) => piiGuard.restore(String(p || '').trim()).slice(0, 140))
+      .filter(Boolean)
+      .slice(0, 3);
+
+    return res.json({
+      success: true,
+      veredito,
+      resumoExecutivo,
+      pontosFortes,
+      apontamentos,
+      fonte: routed.modelId || routed.displayName || 'ia-roteada',
+      provedor: routed.provider,
+      custoZero: routed.custoZero,
+      piiProtegido: piiGuard.maskedCount > 0,
+    });
+  } catch (error: any) {
+    console.error('Erro em /api/ai/auditar-documento:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Erro interno ao auditar o documento pela IA. A auditoria local permanece ativa.',
+    });
+  }
+});
+
 // Endpoint dedicado de preenchimento inteligente de peças da trilha de Processos & Dossiês (Sindicância, PAD, CAC/TAC)
 app.post('/api/ai/preencher-peca-dossie', async (req, res) => {
   const textoBaseSafe = String(req.body?.textoModeloPrePreenchido || '').trim().slice(0, 32000);
@@ -1920,13 +2129,14 @@ CONHECIMENTO OFICIAL COMPLETO DO SISTEMA v4.5 (ALINHADO AO MANUAL OFICIAL DE CAP
    - **Paleta de Comandos & Busca Global (atalho Ctrl+K / Cmd+K ou botão "Buscar"):** além de pesquisar documentos do Livro (inclusive Nº Processo SEI-RJ), modelos setoriais, servidores/matrículas e tópicos do Guia, possui a aba **Ações Rápidas** para executar comandos imediatamente com \`Enter\` (ex.: digitar *"novo ofício"*, *"memorando"*, *"triar pdf"*, *"dossiê"*, *"pasta da chefia"*, *"manual a4"*, *"modo simples"* ou *"central técnica"*).
    - Sincronização silenciosa em segundo plano preserva a tela atual do usuário sem redirecionar para o início.
 
-2. REDATOR OFICIAL (WORKSPACE EM 4 BLOCOS TEMÁTICOS, MODO SIMPLES/AVANÇADO & FERRAMENTAS EDITORIAIS):
-   - **Arquitetura em 4 Blocos Temáticos Recolhíveis + Navegação Rápida:** para evitar excesso de campos na tela, o Redator Oficial organiza todas as opções em 4 blocos numerados com resumo ao vivo e barra de navegação fixa no topo:
+2. REDATOR OFICIAL (WORKSPACE EM 5 ETAPAS TEMÁTICAS, MODO SIMPLES/AVANÇADO, CONFERÊNCIA DA IA COM BALÕES & FERRAMENTAS EDITORIAIS):
+   - **Arquitetura em 5 Blocos Temáticos Recolhíveis + Navegação Rápida:** para evitar excesso de campos na tela, o Redator Oficial organiza todo o trabalho em 5 etapas numeradas com resumo ao vivo e barra de navegação fixa no topo:
      * **01. Identificação, Destino e Numeração:** delegação de assessoria (*Elaborando para*), espécie documental (+20 tipos), destinatário único ou múltiplos destinatários, secretaria de origem, local/data e prévia/geração do número oficial.
      * **02. Redação Oficial:** assunto/ementa, vocativo (chamamento inicial) editável, editor visual WYSIWYG, **Cláusulas Rápidas (1 clique)** e **Assistente IA**.
      * **03. Assinatura e Fecho:** fecho oficial, assinatura individual, dupla/referendo ou comissões (PAD/Sindicância/TAC), matrícula e rodapé de gabinete.
      * **04. Timbrado, Aparência e SEI-RJ** *(recolhido por padrão com resumo ao vivo do estilo, fonte e margens)*: seletor de Modelo Visual, botão "Personalizar Timbrado & Assinatura", Clonagem PDF/DOCX, Modo SEI-RJ, Nº Processo SEI-RJ e Vínculo com Referência/Anexos.
-   - **Modos "Ver Tudo" vs. "Por Etapa" (Foco):** na barra temática do Redator, o servidor pode ver os 4 blocos empilhados (recolhendo o que não precisa) ou alternar para **"Por Etapa"**, trabalhando em um único bloco por vez com botões **Anterior / Próximo** sem perder o cursor ou o texto.
+     * **05. Conferência da IA (Auditoria Completa do Documento):** audita o documento pronto em 2 camadas (verificação determinística local + Roteador de IA Custo Zero com Escudo LGPD, ou **Modo 100% Local**), revisando ortografia, redação oficial (MRPR), compreensão/coerência, cabeçalho, vocativo, fecho, assinatura e LGPD. Mapeia cada erro ou sugestão diretamente na **Prévia A4** com trechos destacados e **balões interativos numerados** apontando o ponto exato no documento, permitindo clicar em **"Aplicar correção"** em 1 clique (com backup automático no Desfazer \`Ctrl+Z\` e Versões) ou **"Aplicar todas as correções"**.
+   - **Modos "Ver Tudo" vs. "Por Etapa" (Foco):** na barra temática do Redator, o servidor pode ver os 5 blocos empilhados (recolhendo o que não precisa) ou alternar para **"Por Etapa"**, trabalhando em um único bloco por vez com botões **Anterior / Próximo** sem perder o cursor ou o texto.
    - **Cláusulas e Frases Oficiais (Inserção em 1 Clique):** botão **"Cláusulas Rápidas"** no cabeçalho do editor (Bloco 02) abre um painel por categoria (**Abertura**, **Instrução e Prazo**, **Fundamentação Legal** — Lei 14.133/2021, LGPD, Estatuto — e **Encerramento**) que insere redação administrativa padronizada direto no texto em 1 clique.
    - **Histórico de Versões da Sessão (\`Versões\`) & Botão \`Novo\` Seguro:** na barra superior temática, o botão **Versões** permite salvar pontos de restauração nomeados durante a edição e restaurar qualquer versão anterior (guardando automaticamente um backup da versão atual). O botão **Novo** limpa o Redator para um novo documento salvando antes um backup automático na lista de versões.
    - **Conferência Pré-Emissão (Checklist ao Vivo) & Zoom da Prévia A4 (\`85%\` / \`100%\` / \`115%\`):** logo acima da folha A4 ao vivo, uma faixa de conferência verifica em tempo real **Destinatário**, **Assunto**, **Texto**, marcadores **\`[CAMPOS]\`** ainda não preenchidos e **Signatário** — clicar em qualquer pendência salta direto para o bloco correspondente. A barra da prévia também traz zoom rápido (\`85%\`, \`100%\`, \`115%\`) e estimativa limpa de páginas A4.

@@ -266,6 +266,19 @@ import {
   RedatorSnapshotsDrawer,
   RedatorSnippetsDrawer
 } from './components/RedatorStudioHelpers';
+import { RedatorConferenciaIAPanel } from './components/RedatorConferenciaIAPanel';
+import { RedatorAuditBalloon, SectionAuditMarkers } from './components/RedatorAuditBalloon';
+import {
+  ApontamentoAuditoria,
+  AuditoriaSecaoId,
+  DocumentoAuditoriaPayload,
+  DocumentoAuditoriaResultado,
+  aplicarCorrecaoNoTextoBruto,
+  executarAuditoriaLocalDocumento,
+  injectAuditHighlightsIntoHtml,
+  mapSecaoParaBlocoRedator,
+  mesclarApontamentosAuditoria,
+} from './utils/documentAudit';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton';
 import { BRASAO_RIO_CLARO } from './brasaoBase64';
 import { FloatingTips } from './components/FloatingTips';
@@ -2604,6 +2617,7 @@ export default function App() {
     redacao: true,
     assinatura: true,
     estilo: false,
+    conferencia: false,
   });
   const toggleRedatorBlock = (block: RedatorBlockId) => {
     setRedatorOpenBlocks(prev => ({ ...prev, [block]: !prev[block] }));
@@ -2619,6 +2633,16 @@ export default function App() {
       }, 60);
     }
   };
+
+  // Etapa 05 — Conferência da IA (Auditoria Completa + Balões Mapeados na Prévia A4)
+  const [redatorAuditoriaResultado, setRedatorAuditoriaResultado] =
+    useState<DocumentoAuditoriaResultado | null>(null);
+  const [isAuditingDocument, setIsAuditingDocument] = useState<boolean>(false);
+  const [redatorAuditoriaError, setRedatorAuditoriaError] = useState<string>('');
+  const [redatorActiveAuditId, setRedatorActiveAuditId] = useState<string | null>(null);
+  const [showAuditBalloonsInPreview, setShowAuditBalloonsInPreview] = useState<boolean>(true);
+  const redatorPreviewContainerRef = useRef<HTMLDivElement | null>(null);
+  const redatorFloatingPreviewContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [redatorPreviewZoom, setRedatorPreviewZoom] = useState<85 | 100 | 115>(100);
   const [isRedatorSnippetsOpen, setIsRedatorSnippetsOpen] = useState<boolean>(false);
@@ -13540,6 +13564,415 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
   ];
   const redatorPendingChecksCount = redatorReadinessItems.filter(i => !i.ok).length;
 
+  // ===========================================================================
+  // ETAPA 05 — CONFERÊNCIA DA IA (AUDITORIA DOCUMENTAL + BALÕES NA PRÉVIA A4)
+  // ===========================================================================
+  const activeAuditEntries = useMemo(() => {
+    const lista = redatorAuditoriaResultado?.apontamentos || [];
+    const result: Array<{ item: ApontamentoAuditoria; numero: number }> = [];
+    let num = 0;
+    for (const item of lista) {
+      if (!item.resolvido && !item.ignorado) {
+        num += 1;
+        result.push({ item, numero: num });
+      }
+    }
+    return result;
+  }, [redatorAuditoriaResultado]);
+
+  const auditEntriesBySecao = useMemo(() => {
+    const grouped: Record<AuditoriaSecaoId, Array<{ item: ApontamentoAuditoria; numero: number }>> = {
+      cabecalho: [],
+      destinatario: [],
+      assunto: [],
+      vocativo: [],
+      corpo: [],
+      fecho: [],
+      assinatura: [],
+    };
+    for (const entry of activeAuditEntries) {
+      grouped[entry.item.secao].push(entry);
+    }
+    return grouped;
+  }, [activeAuditEntries]);
+
+  const activeAuditEntry = useMemo(() => {
+    if (!redatorActiveAuditId) return null;
+    const idx = activeAuditEntries.findIndex(e => e.item.id === redatorActiveAuditId);
+    if (idx === -1) return null;
+    return {
+      ...activeAuditEntries[idx],
+      posicaoAtual: idx + 1,
+    };
+  }, [activeAuditEntries, redatorActiveAuditId]);
+
+  const canApplyAuditItem = (item: ApontamentoAuditoria): boolean => {
+    if (item.resolvido || item.ignorado) return false;
+    const sug = (item.sugestaoCorrecao || '').trim();
+    if (!sug) return false;
+    if (item.secao === 'assunto' || item.secao === 'vocativo' || item.secao === 'fecho') {
+      return true;
+    }
+    if (item.secao === 'corpo') {
+      const orig = (item.trechoOriginal || '').trim();
+      if (!orig) return false;
+      return aplicarCorrecaoNoTextoBruto(redatorTexto, orig, sug).aplicado;
+    }
+    return false;
+  };
+
+  const scrollPreviewToAuditId = (auditId: string) => {
+    window.setTimeout(() => {
+      const safeId = auditId.replace(/["\\]/g, '\\$&');
+      const selector = `[data-audit-id="${safeId}"]`;
+      const container = isFloatingPreview
+        ? redatorFloatingPreviewContainerRef.current
+        : redatorPreviewContainerRef.current;
+      const target =
+        container?.querySelector<HTMLElement>(selector) ||
+        document.querySelector<HTMLElement>(selector);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 70);
+  };
+
+  const handleSelecionarApontamentoAuditoria = (itemOrId: ApontamentoAuditoria | string) => {
+    const id = typeof itemOrId === 'string' ? itemOrId : itemOrId.id;
+    setRedatorActiveAuditId(id);
+    setShowAuditBalloonsInPreview(true);
+    scrollPreviewToAuditId(id);
+  };
+
+  const handleNavegarApontamentoAuditoria = (delta: -1 | 1) => {
+    if (activeAuditEntries.length === 0) return;
+    const currentIdx = activeAuditEntries.findIndex(e => e.item.id === redatorActiveAuditId);
+    const nextIdx =
+      currentIdx === -1
+        ? 0
+        : (currentIdx + delta + activeAuditEntries.length) % activeAuditEntries.length;
+    const nextId = activeAuditEntries[nextIdx].item.id;
+    setRedatorActiveAuditId(nextId);
+    scrollPreviewToAuditId(nextId);
+  };
+
+  const handleLimparAuditoriaDocumento = () => {
+    setRedatorAuditoriaResultado(null);
+    setRedatorActiveAuditId(null);
+    setRedatorAuditoriaError('');
+  };
+
+  const handleExecutarAuditoriaDocumento = async (somenteLocal: boolean = false) => {
+    setRedatorAuditoriaError('');
+    setShowAuditBalloonsInPreview(true);
+
+    const def = getDocumentTypeDefinition(redatorTipo);
+    const payload: DocumentoAuditoriaPayload = {
+      tipoDocumento: redatorTipo,
+      tipoLabel: def.label,
+      numero: redatorNumero,
+      data: redatorData,
+      secretaria: redatorSecretaria,
+      departamento:
+        (redatorPersonalizacao.setorCabecalhoCustom || '').trim() ||
+        currentUser?.departamento ||
+        '',
+      destinatario: destinatarioCombinadoTexto || redatorDestinatario,
+      totalDestinatarios: listaDestinatariosAtivos.length,
+      assunto: redatorAssunto,
+      referenciaDoc: redatorReferenciaDoc,
+      vocativo: redatorVocativo,
+      texto: redatorTexto,
+      fecho: redatorFecho,
+      modoAssinatura: redatorModoAssinatura,
+      signatario: redatorSignatario,
+      cargo: redatorCargo,
+      matricula: redatorMatricula,
+      signatario2:
+        redatorModoAssinatura === 'DUPLA_REFERENDO' ? redatorSegundoSignatario : undefined,
+      cargo2: redatorModoAssinatura === 'DUPLA_REFERENDO' ? redatorSegundoCargo : undefined,
+      membrosComissaoCount: redatorMembrosComissao.length,
+      membrosComissaoPreenchidos: redatorMembrosComissao.filter(m => m.nome.trim()).length,
+      modoSeiAtivo: redatorModoSei,
+      processoSei: redatorProcessoSei,
+      processoSeiValido: isValidProcessoSei(redatorProcessoSei),
+      somenteLocal,
+    };
+
+    const achadosLocais = executarAuditoriaLocalDocumento(payload);
+    const auditadoEm = new Date().toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const calcularVeredito = (lista: ApontamentoAuditoria[]) => {
+      if (lista.some(a => a.severidade === 'erro')) return 'REVISAO_NECESSARIA' as const;
+      if (lista.some(a => a.severidade === 'atencao')) return 'AJUSTES_RECOMENDADOS' as const;
+      return 'APROVADO' as const;
+    };
+
+    if (somenteLocal) {
+      const ordenados = mesclarApontamentosAuditoria(achadosLocais, []);
+      const vereditoLocal = calcularVeredito(ordenados);
+      const pontosFortesLocais: string[] = [];
+      if (redatorAssunto.trim().length >= 10) pontosFortesLocais.push('Assunto objetivo preenchido');
+      if (redatorSignatario.trim() && redatorCargo.trim()) {
+        pontosFortesLocais.push('Signatário e cargo identificados');
+      }
+      if (!redatorTexto.includes('[') && redatorTextoLimpoContagem.length >= 40) {
+        pontosFortesLocais.push('Sem campos pendentes entre colchetes');
+      }
+
+      setRedatorAuditoriaResultado({
+        veredito: vereditoLocal,
+        resumoExecutivo:
+          ordenados.length === 0
+            ? 'Conferência local concluída sem apontamentos estruturais, de redação oficial ou conformidade LGPD.'
+            : `Conferência local identificou ${ordenados.length} apontamento(s) mapeado(s) diretamente na prévia do documento.`,
+        pontosFortes: pontosFortesLocais,
+        apontamentos: ordenados,
+        auditadoEm,
+        fonte: 'Auditoria Local Instantânea (MRPR / LGPD)',
+        piiProtegido: true,
+        somenteLocal: true,
+      });
+      if (ordenados.length > 0) {
+        setRedatorActiveAuditId(ordenados[0].id);
+        scrollPreviewToAuditId(ordenados[0].id);
+      } else {
+        setRedatorActiveAuditId(null);
+      }
+      showToast(
+        ordenados.length === 0
+          ? 'Conferência local concluída: nenhum erro detectado.'
+          : `Conferência local mapeou ${ordenados.length} ponto(s) no documento.`
+      );
+      return;
+    }
+
+    setIsAuditingDocument(true);
+    try {
+      const resp = await fetch('/api/ai/auditar-documento', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json().catch(() => null);
+
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || `Falha na conferência da IA (HTTP ${resp.status})`);
+      }
+
+      const achadosIa: ApontamentoAuditoria[] = Array.isArray(data.apontamentos)
+        ? data.apontamentos
+        : [];
+      const mesclados = mesclarApontamentosAuditoria(achadosLocais, achadosIa);
+      const vereditoLocal = calcularVeredito(mesclados);
+      const vereditoFinal =
+        vereditoLocal === 'REVISAO_NECESSARIA'
+          ? 'REVISAO_NECESSARIA'
+          : data.veredito === 'REVISAO_NECESSARIA'
+          ? 'REVISAO_NECESSARIA'
+          : vereditoLocal === 'AJUSTES_RECOMENDADOS' || data.veredito === 'AJUSTES_RECOMENDADOS'
+          ? 'AJUSTES_RECOMENDADOS'
+          : 'APROVADO';
+
+      setRedatorAuditoriaResultado({
+        veredito: vereditoFinal,
+        resumoExecutivo:
+          data.resumoExecutivo ||
+          (mesclados.length === 0
+            ? 'Documento conferido pela IA sem erros ou pendências relevantes.'
+            : `Auditoria concluída com ${mesclados.length} apontamento(s) mapeado(s) no documento.`),
+        pontosFortes: Array.isArray(data.pontosFortes) ? data.pontosFortes : [],
+        apontamentos: mesclados,
+        auditadoEm,
+        fonte: data.fonte || 'IA Institucional (Custo Zero)',
+        provedor: data.provedor,
+        piiProtegido: Boolean(data.piiProtegido),
+        somenteLocal: false,
+      });
+
+      if (mesclados.length > 0) {
+        setRedatorActiveAuditId(mesclados[0].id);
+        scrollPreviewToAuditId(mesclados[0].id);
+        showToast(
+          `Conferência da IA mapeou ${mesclados.length} apontamento(s) com balões na prévia A4.`
+        );
+      } else {
+        setRedatorActiveAuditId(null);
+        showToast('Conferência da IA concluída: documento pronto para emissão.');
+      }
+    } catch (err: any) {
+      const ordenados = mesclarApontamentosAuditoria(achadosLocais, []);
+      setRedatorAuditoriaError(
+        `${err?.message || 'Provedor de IA indisponível no momento.'} Os resultados da auditoria local instantânea foram carregados abaixo.`
+      );
+      setRedatorAuditoriaResultado({
+        veredito: calcularVeredito(ordenados),
+        resumoExecutivo:
+          ordenados.length === 0
+            ? 'Auditoria local concluída sem apontamentos estruturais (IA indisponível nesta tentativa).'
+            : `Auditoria local identificou ${ordenados.length} apontamento(s) enquanto a IA esteve indisponível.`,
+        pontosFortes: [],
+        apontamentos: ordenados,
+        auditadoEm,
+        fonte: 'Auditoria Local (Fallback)',
+        piiProtegido: true,
+        somenteLocal: true,
+      });
+      if (ordenados.length > 0) {
+        setRedatorActiveAuditId(ordenados[0].id);
+        scrollPreviewToAuditId(ordenados[0].id);
+      }
+    } finally {
+      setIsAuditingDocument(false);
+    }
+  };
+
+  const handleAplicarApontamentoAuditoria = (item: ApontamentoAuditoria) => {
+    const sug = (item.sugestaoCorrecao || '').trim();
+    if (!sug) return;
+
+    let aplicado = false;
+    if (item.secao === 'corpo') {
+      const res = aplicarCorrecaoNoTextoBruto(redatorTexto, item.trechoOriginal || '', sug);
+      if (res.aplicado) {
+        salvarHistorico(res.atualizado, { forceCheckpoint: true });
+        aplicado = true;
+      }
+    } else if (item.secao === 'assunto') {
+      if (item.trechoOriginal && redatorAssunto.includes(item.trechoOriginal)) {
+        setRedatorAssunto(redatorAssunto.replace(item.trechoOriginal, sug));
+      } else {
+        setRedatorAssunto(sug);
+      }
+      aplicado = true;
+    } else if (item.secao === 'vocativo') {
+      setRedatorVocativo(sug);
+      aplicado = true;
+    } else if (item.secao === 'fecho') {
+      setRedatorFecho(sug);
+      aplicado = true;
+    }
+
+    if (!aplicado) {
+      showToast(
+        'O trecho original já foi alterado no texto. Clique em "Reauditar com IA" para atualizar os apontamentos.'
+      );
+      return;
+    }
+
+    setRedatorAuditoriaResultado(prev => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        apontamentos: prev.apontamentos.map(a =>
+          a.id === item.id ? { ...a, resolvido: true } : a
+        ),
+      };
+    });
+
+    const restantes = activeAuditEntries.filter(e => e.item.id !== item.id);
+    if (restantes.length > 0) {
+      setRedatorActiveAuditId(restantes[0].item.id);
+      scrollPreviewToAuditId(restantes[0].item.id);
+    } else {
+      setRedatorActiveAuditId(null);
+    }
+    showToast(`Correção "${item.titulo}" aplicada. Use Ctrl+Z se desejar desfazer.`);
+  };
+
+  const handleAplicarTodasCorrecoesAuditoria = () => {
+    if (!redatorAuditoriaResultado) return;
+    const candidatos = activeAuditEntries.map(e => e.item).filter(a => canApplyAuditItem(a));
+    if (candidatos.length === 0) return;
+
+    handleSaveRedatorSnapshot('Antes das correções da Conferência IA');
+
+    let nextTexto = redatorTexto;
+    let nextAssunto = redatorAssunto;
+    let nextVocativo = redatorVocativo;
+    let nextFecho = redatorFecho;
+    let textoMudou = false;
+    let assuntoMudou = false;
+    let vocativoMudou = false;
+    let fechoMudou = false;
+    const appliedIds = new Set<string>();
+
+    for (const item of candidatos) {
+      const sug = (item.sugestaoCorrecao || '').trim();
+      if (!sug) continue;
+      if (item.secao === 'corpo') {
+        const res = aplicarCorrecaoNoTextoBruto(nextTexto, item.trechoOriginal || '', sug);
+        if (res.aplicado) {
+          nextTexto = res.atualizado;
+          textoMudou = true;
+          appliedIds.add(item.id);
+        }
+      } else if (item.secao === 'assunto') {
+        nextAssunto =
+          item.trechoOriginal && nextAssunto.includes(item.trechoOriginal)
+            ? nextAssunto.replace(item.trechoOriginal, sug)
+            : sug;
+        assuntoMudou = true;
+        appliedIds.add(item.id);
+      } else if (item.secao === 'vocativo') {
+        nextVocativo = sug;
+        vocativoMudou = true;
+        appliedIds.add(item.id);
+      } else if (item.secao === 'fecho') {
+        nextFecho = sug;
+        fechoMudou = true;
+        appliedIds.add(item.id);
+      }
+    }
+
+    if (textoMudou) salvarHistorico(nextTexto, { forceCheckpoint: true });
+    if (assuntoMudou) setRedatorAssunto(nextAssunto);
+    if (vocativoMudou) setRedatorVocativo(nextVocativo);
+    if (fechoMudou) setRedatorFecho(nextFecho);
+
+    if (appliedIds.size > 0) {
+      setRedatorAuditoriaResultado(prev => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          apontamentos: prev.apontamentos.map(a =>
+            appliedIds.has(a.id) ? { ...a, resolvido: true } : a
+          ),
+        };
+      });
+      const restantes = activeAuditEntries.filter(e => !appliedIds.has(e.item.id));
+      setRedatorActiveAuditId(restantes.length > 0 ? restantes[0].item.id : null);
+      showToast(
+        `${appliedIds.size} correção(ões) aplicada(s) com backup automático salvo em Versões.`
+      );
+    }
+  };
+
+  const handleIgnorarApontamentoAuditoria = (id: string) => {
+    setRedatorAuditoriaResultado(prev => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        apontamentos: prev.apontamentos.map(a => (a.id === id ? { ...a, ignorado: true } : a)),
+      };
+    });
+    if (redatorActiveAuditId === id) {
+      const restantes = activeAuditEntries.filter(e => e.item.id !== id);
+      setRedatorActiveAuditId(restantes.length > 0 ? restantes[0].item.id : null);
+    }
+  };
+
+  const handleIrAoCampoAuditoria = (item: ApontamentoAuditoria) => {
+    const targetBlock = mapSecaoParaBlocoRedator(item.secao);
+    handleJumpToRedatorBlock(targetBlock);
+    if (item.secao === 'vocativo') {
+      focusVocativoEditor();
+    } else if (item.secao === 'fecho') {
+      focusFechoEditor();
+    }
+  };
+
   const handleIniciarNovoDocumentoLimpo = () => {
     if (redatorTexto.trim().length > 25 || redatorAssunto.trim().length > 3) {
       handleSaveRedatorSnapshot('Backup antes de Novo');
@@ -13556,6 +13989,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     resetRedatorUndoRedoHistory();
     setRedatorModeloVinculado(null);
     setRedatorAvisosRevisao(null);
+    handleLimparAuditoriaDocumento();
     handleJumpToRedatorBlock('identificacao');
     showToast('Novo documento iniciado. Um ponto de restauração automático foi salvo em Versões.');
   };
@@ -13567,13 +14001,69 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
   ) => {
     const isRealPaper = Boolean(paperSpec);
     const renderMode: 'preview' | 'print' = isRealPaper ? 'print' : 'preview';
+    const showAuditMarkers =
+      !isRealPaper && showAuditBalloonsInPreview && activeAuditEntries.length > 0;
+
+    const rawBodyHtml = converterTextoOficialHTML(
+      redatorTexto,
+      renderMode,
+      redatorFonte,
+      redatorTamanhoFonte,
+      redatorAlinhamento,
+      redatorRecuoParagrafo,
+      redatorRecuoSegundaLinha,
+      redatorEspacamentoLinhas
+    );
+
+    const bodyAuditInjection =
+      showAuditMarkers && auditEntriesBySecao.corpo.length > 0
+        ? injectAuditHighlightsIntoHtml(rawBodyHtml, auditEntriesBySecao.corpo, redatorActiveAuditId)
+        : { html: rawBodyHtml, matchedIds: new Set<string>() };
+
+    const unmatchedCorpoAuditEntries = showAuditMarkers
+      ? auditEntriesBySecao.corpo.filter(e => !bodyAuditInjection.matchedIds.has(e.item.id))
+      : [];
+
+    const handlePreviewAuditClick = (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!showAuditMarkers) return;
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-audit-id]');
+      const auditId = target?.dataset?.auditId;
+      if (auditId) {
+        e.stopPropagation();
+        handleSelecionarApontamentoAuditoria(auditId);
+      }
+    };
+
+    const renderSectionMarkers = (secao: AuditoriaSecaoId) =>
+      showAuditMarkers ? (
+        <SectionAuditMarkers
+          items={auditEntriesBySecao[secao]}
+          activeAuditId={redatorActiveAuditId}
+          onSelect={id => handleSelecionarApontamentoAuditoria(id)}
+        />
+      ) : null;
+
+    const renderUnmatchedCorpoMarkers = () =>
+      showAuditMarkers && unmatchedCorpoAuditEntries.length > 0 ? (
+        <div className="mb-2 flex flex-wrap items-center gap-1.5 font-sans text-[10px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-md px-2 py-1">
+          <span className="font-medium">Apontamentos gerais do texto:</span>
+          <SectionAuditMarkers
+            items={unmatchedCorpoAuditEntries}
+            activeAuditId={redatorActiveAuditId}
+            onSelect={id => handleSelecionarApontamentoAuditoria(id)}
+          />
+        </div>
+      ) : null;
 
     return (
       <>
         {redatorTipo === 'EMAIL' ? (
           /* Visualização de Mensagem de E-mail Institucional */
           <div
-            className={`bg-white text-slate-900 border border-slate-300 flex flex-col justify-between font-sans text-xs leading-relaxed select-all ${
+            onClick={showAuditMarkers ? handlePreviewAuditClick : undefined}
+            className={`bg-white text-slate-900 border border-slate-300 flex flex-col justify-between font-sans text-xs leading-relaxed ${
+              showAuditMarkers ? 'select-text' : 'select-all'
+            } ${
               isRealPaper
                 ? 'shadow-lg rounded-[2px] p-10'
                 : isFloating
@@ -13613,10 +14103,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   }}
                   className="brasao-oficial-img object-contain shrink-0"
                 />
-                <div className="text-[#002b82]">
+                <div className="text-[#002b82] flex-1 min-w-0">
                   {redatorPersonalizacao.mostrarPrefeituraCabecalho && (
                     <div className="font-extrabold text-[11px] tracking-wide uppercase leading-tight">
                       {(redatorPersonalizacao.prefeituraCabecalhoCustom || '').trim() || `${PREFEITURA_CABECALHO_PADRAO} – RJ`}
+                      {renderSectionMarkers('cabecalho')}
                     </div>
                   )}
                   <div className="text-[10px] text-slate-500 font-medium">
@@ -13633,11 +14124,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     {redatorSignatario} &lt;{redatorSignatario.toLowerCase().replace(/[^a-z0-9]/g, '.')}@rioclaro.rj.gov.br&gt;
                   </span>
                 </div>
-                <div className="flex items-baseline">
+                <div className="flex items-baseline flex-wrap">
                   <span className="font-bold text-slate-500 w-16">Para:</span>
                   <span className="font-medium text-blue-700">
                     {redatorDestinatario || 'destinatario@rioclaro.rj.gov.br'}
                   </span>
+                  {renderSectionMarkers('destinatario')}
                 </div>
                 {redatorEmailCc && (
                   <div className="flex items-baseline">
@@ -13649,9 +14141,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   <span className="font-bold text-slate-500 w-16">Data:</span>
                   <span className="text-slate-600">{redatorData}</span>
                 </div>
-                <div className="flex items-baseline pt-1 border-t border-slate-200">
+                <div className="flex items-baseline flex-wrap pt-1 border-t border-slate-200">
                   <span className="font-bold text-slate-700 w-16">Assunto:</span>
                   <span className="font-bold text-slate-900">[PMRC] {redatorAssunto || '(Sem Assunto)'}</span>
+                  {renderSectionMarkers('assunto')}
                 </div>
               </div>
 
@@ -13664,8 +14157,14 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo) }}
                 >
                   {redatorVocativo}
+                  {renderSectionMarkers('vocativo')}
                 </div>
-              ) : null}
+              ) : (
+                renderSectionMarkers('vocativo')
+              )}
+
+              {/* Apontamentos gerais do corpo (quando não vinculados a um trecho literal) */}
+              {renderUnmatchedCorpoMarkers()}
 
               {/* Corpo do E-mail com Formatação Rica */}
               <div
@@ -13677,7 +14176,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   textAlign: redatorAlinhamento
                 }}
                 dangerouslySetInnerHTML={{
-                  __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                  __html: bodyAuditInjection.html
                 }}
               />
 
@@ -13698,12 +14197,16 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 }}
               >
                 {redatorFecho}
+                {renderSectionMarkers('fecho')}
               </div>
             </div>
 
             {/* Assinatura de E-mail */}
             <div className="pt-3 border-t border-slate-200 mt-4 text-slate-700 font-sans space-y-0.5" style={{ fontFamily: sectionFontToCss(redatorTipografia.fonteAssinatura) }}>
-              <div className="font-bold text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.assinatura, renderMode) }}>{redatorSignatario}</div>
+              <div className="font-bold text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.assinatura, renderMode) }}>
+                {redatorSignatario}
+                {renderSectionMarkers('assinatura')}
+              </div>
               <div className="text-slate-600 italic" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.assinatura - 1.5), renderMode) }}>{redatorCargo}</div>
               {redatorMatricula.trim() && (
                 <div className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7, redatorTipografia.assinatura - 2.5), renderMode) }}>Matrícula nº {redatorMatricula.trim()}</div>
@@ -13716,7 +14219,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         ) : (
           /* Folha A4 / Papel Real Simulação (Memorando / Ofício / Despacho / Circular / Portaria / Decreto / Atos / Termos) */
           <div
-            className={`bg-white text-slate-900 border border-slate-300 flex flex-col justify-between font-serif leading-relaxed select-all ${
+            onClick={showAuditMarkers ? handlePreviewAuditClick : undefined}
+            className={`bg-white text-slate-900 border border-slate-300 flex flex-col justify-between font-serif leading-relaxed ${
+              showAuditMarkers ? 'select-text' : 'select-all'
+            } ${
               isRealPaper
                 ? 'shadow-lg rounded-[2px] text-[12pt]'
                 : isFloating
@@ -13745,6 +14251,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             <div>
               {/* Timbre Municipal Oficial de Rio Claro RJ (adaptável à Personalização do Usuário e Fontes por Seção) */}
               {renderCabecalhoTimbradoJSX(renderMode)}
+              {showAuditMarkers && auditEntriesBySecao.cabecalho.length > 0 && (
+                <div className="mb-2 -mt-1 flex justify-end font-sans">
+                  {renderSectionMarkers('cabecalho')}
+                </div>
+              )}
 
               {/* Layouts Institucionais por Gênero Documental (Solene, Jurídico PGM, Judicial, Notificação, Correspondência) */}
               {getDocumentTypeDefinition(redatorTipo).layout === 'SOLENE' ? (
@@ -13762,7 +14273,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </span>
                   </div>
 
-                  {redatorAssunto && (
+                  {redatorAssunto ? (
                     <div
                       className={
                         activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA'
@@ -13783,8 +14294,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     >
                       {activeDocumentStyle.ementaEstilo === 'SIMPLES' && <strong className="not-italic">Ementa: </strong>}
                       {redatorAssunto}
+                      {renderSectionMarkers('assunto')}
                     </div>
+                  ) : (
+                    renderSectionMarkers('assunto')
                   )}
+
+                  {renderUnmatchedCorpoMarkers()}
 
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
@@ -13795,7 +14311,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: bodyAuditInjection.html
                     }}
                   />
 
@@ -13819,17 +14335,23 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         className={`font-semibold ${!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : ''}`}
                       >
                         {redatorFecho}
+                        {renderSectionMarkers('fecho')}
                       </p>
                     )}
+                    {!redatorFecho && renderSectionMarkers('fecho')}
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JUDICIAL' ? (
                 <div>
                   <div className="flex justify-between items-baseline mb-3 pb-1.5 border-b border-slate-200 font-sans text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
-                    <span className="font-bold uppercase text-rose-900">{getDocumentoPrefixo(redatorTipo, redatorNumero)}</span>
+                    <span className="font-bold uppercase text-rose-900">
+                      {getDocumentoPrefixo(redatorTipo, redatorNumero)}
+                      {renderSectionMarkers('assunto')}
+                    </span>
                     <span>{redatorData}</span>
                   </div>
+                  {renderUnmatchedCorpoMarkers()}
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
@@ -13839,7 +14361,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: bodyAuditInjection.html
                     }}
                   />
                   <div
@@ -13861,6 +14383,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       className={`font-semibold ${!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : ''}`}
                     >
                       {redatorFecho || 'Termos em que, pede e espera deferimento.'}
+                      {renderSectionMarkers('fecho')}
                     </p>
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -13875,10 +14398,17 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                   <div className="mb-4 p-2.5 bg-slate-50 border border-slate-200 rounded font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
-                    <p><strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}</p>
+                    <p>
+                      <strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}
+                      {renderSectionMarkers('destinatario')}
+                    </p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
-                    <p><strong>OBJETO:</strong> {redatorAssunto}</p>
+                    <p>
+                      <strong>OBJETO:</strong> {redatorAssunto}
+                      {renderSectionMarkers('assunto')}
+                    </p>
                   </div>
+                  {renderUnmatchedCorpoMarkers()}
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
@@ -13888,7 +14418,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: bodyAuditInjection.html
                     }}
                   />
                   <div
@@ -13910,6 +14440,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       className={`font-medium ${!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : ''}`}
                     >
                       {redatorFecho}
+                      {renderSectionMarkers('fecho')}
                     </p>
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -13923,10 +14454,20 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <span className="text-slate-500 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode) }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
                   <div className="mb-4 pb-2 border-b border-slate-200 font-sans space-y-0.5 text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
-                    {destinatarioCombinadoTexto && <p><strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}</p>}
+                    {destinatarioCombinadoTexto && (
+                      <p>
+                        <strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}
+                        {renderSectionMarkers('destinatario')}
+                      </p>
+                    )}
+                    {!destinatarioCombinadoTexto && renderSectionMarkers('destinatario')}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
-                    <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
+                    <p>
+                      <strong>Assunto / Objeto:</strong> {redatorAssunto}
+                      {renderSectionMarkers('assunto')}
+                    </p>
                   </div>
+                  {renderUnmatchedCorpoMarkers()}
                   <div
                     className="sgep-rich-doc mb-6 pl-0"
                     style={{
@@ -13936,7 +14477,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: bodyAuditInjection.html
                     }}
                   />
                   <div
@@ -13958,6 +14499,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       className={`font-medium ${!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : ''}`}
                     >
                       {redatorFecho}
+                      {renderSectionMarkers('fecho')}
                     </p>
                     <p className="text-slate-500 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), renderMode) }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -13973,12 +14515,20 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
 
                   {/* Destinatário(s) */}
-                  {renderDestinatariosA4React(listaDestinatariosAtivos, redatorTipografia.metadados, renderMode)}
+                  <div className="relative">
+                    {renderDestinatariosA4React(listaDestinatariosAtivos, redatorTipografia.metadados, renderMode)}
+                    {showAuditMarkers && auditEntriesBySecao.destinatario.length > 0 && (
+                      <div className="mb-2 -mt-1 font-sans">
+                        {renderSectionMarkers('destinatario')}
+                      </div>
+                    )}
+                  </div>
 
                   {/* Assunto */}
                   <div className="mb-4 font-sans pb-1.5 border-b border-slate-200" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     <span className="font-bold text-slate-900">Assunto: </span>
                     <span className="font-semibold text-slate-800">{redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
+                    {renderSectionMarkers('assunto')}
                     {redatorReferenciaDoc && (
                       <p className="text-slate-500 italic mt-0.5" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), renderMode) }}>Ref.: {redatorReferenciaDoc}</p>
                     )}
@@ -13993,8 +14543,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, renderMode), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo), textAlign: redatorTipografia.alinhamentoVocativo || 'left' }}
                     >
                       {redatorVocativo}
+                      {renderSectionMarkers('vocativo')}
                     </div>
-                  ) : null}
+                  ) : (
+                    renderSectionMarkers('vocativo')
+                  )}
+
+                  {renderUnmatchedCorpoMarkers()}
 
                   {/* Texto com recuo e formatação oficial */}
                   <div
@@ -14006,7 +14561,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, renderMode, redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: bodyAuditInjection.html
                     }}
                   />
 
@@ -14030,6 +14585,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       className={!isRealPaper ? 'cursor-pointer hover:bg-purple-50/70 rounded px-1 -mx-1 py-0.5 transition-colors' : undefined}
                     >
                       {redatorFecho}
+                      {renderSectionMarkers('fecho')}
                     </p>
                   </div>
                 </div>
@@ -14038,6 +14594,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
             {/* Assinatura Oficial Individual, Dupla/Referendo ou da Comissão */}
             <div>
+              {showAuditMarkers && auditEntriesBySecao.assinatura.length > 0 && (
+                <div className="mb-1.5 flex justify-center font-sans">
+                  {renderSectionMarkers('assinatura')}
+                </div>
+              )}
               {renderAssinaturasJSX(isRealPaper)}
               {(() => {
                 const rodapePreview = buildRodapeDocumentoLinha(redatorPersonalizacao, activeDocumentStyle.rodapeTexto);
@@ -16119,6 +16680,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     label: 'Timbrado, Estilo e SEI',
                     ok: true,
                   },
+                  {
+                    id: 'conferencia' as RedatorBlockId,
+                    num: '05',
+                    label: 'Conferência da IA',
+                    ok: Boolean(redatorAuditoriaResultado) && activeAuditEntries.length === 0,
+                  },
                 ]).map(tab => {
                   const isActiveTab = redatorActiveBlock === tab.id;
                   return (
@@ -16136,11 +16703,47 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         {tab.num}
                       </span>
                       <span>{tab.label}</span>
-                      {tab.id !== 'estilo' && (
-                        tab.ok ? (
-                          <Check className={`w-3 h-3 shrink-0 ${isActiveTab ? 'text-emerald-400 dark:text-emerald-600' : 'text-emerald-600 dark:text-emerald-400'}`} />
+                      {tab.id === 'conferencia' ? (
+                        isAuditingDocument ? (
+                          <RefreshCw className="w-3 h-3 animate-spin shrink-0 opacity-80" />
+                        ) : !redatorAuditoriaResultado ? (
+                          <Sparkles
+                            className={`w-3 h-3 shrink-0 ${
+                              isActiveTab
+                                ? 'text-sky-300 dark:text-sky-600'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          />
+                        ) : activeAuditEntries.length === 0 ? (
+                          <Check
+                            className={`w-3 h-3 shrink-0 ${
+                              isActiveTab
+                                ? 'text-emerald-400 dark:text-emerald-600'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          />
                         ) : (
-                          <AlertCircle className={`w-3 h-3 shrink-0 ${isActiveTab ? 'text-amber-300 dark:text-amber-600' : 'text-amber-500'}`} />
+                          <span
+                            className={`text-[10px] font-bold tabular-nums px-1.5 py-0.25 rounded-full leading-tight ${
+                              activeAuditEntries.some(e => e.item.severidade === 'erro')
+                                ? isActiveTab
+                                  ? 'bg-rose-500 text-white'
+                                  : 'bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300'
+                                : isActiveTab
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {activeAuditEntries.length}
+                          </span>
+                        )
+                      ) : (
+                        tab.id !== 'estilo' && (
+                          tab.ok ? (
+                            <Check className={`w-3 h-3 shrink-0 ${isActiveTab ? 'text-emerald-400 dark:text-emerald-600' : 'text-emerald-600 dark:text-emerald-400'}`} />
+                          ) : (
+                            <AlertCircle className={`w-3 h-3 shrink-0 ${isActiveTab ? 'text-amber-300 dark:text-amber-600' : 'text-amber-500'}`} />
+                          )
                         )
                       )}
                     </button>
@@ -22144,17 +22747,69 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                 )}
 
+                {/* BLOCO TEMÁTICO 05 — CONFERÊNCIA DA IA (AUDITORIA DOCUMENTAL + BALÕES NA PRÉVIA) */}
+                {(redatorLayoutMode === 'ALL' || redatorActiveBlock === 'conferencia') && (
+                  <div className="space-y-2.5">
+                    <RedatorSectionBlock
+                      id="redator-sec-conferencia"
+                      stepNumber="05"
+                      title="Conferência da IA — Auditoria Completa"
+                      summary={
+                        redatorAuditoriaResultado
+                          ? activeAuditEntries.length === 0
+                            ? 'Documento conferido · Sem apontamentos pendentes'
+                            : `${activeAuditEntries.length} apontamento(s) mapeado(s) na prévia`
+                          : 'Ortografia, redação oficial, coerência, cabeçalho, assinatura e LGPD'
+                      }
+                      isOpen={redatorLayoutMode === 'FOCUS' ? true : redatorOpenBlocks.conferencia}
+                      onToggle={() => toggleRedatorBlock('conferencia')}
+                      status={
+                        !redatorAuditoriaResultado
+                          ? 'neutral'
+                          : activeAuditEntries.length === 0
+                          ? 'complete'
+                          : 'attention'
+                      }
+                      headerRight={
+                        redatorAuditoriaResultado && activeAuditEntries.length > 0 ? (
+                          <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                            {activeAuditEntries.length} pendência(s)
+                          </span>
+                        ) : undefined
+                      }
+                    >
+                      <RedatorConferenciaIAPanel
+                        resultado={redatorAuditoriaResultado}
+                        isAuditing={isAuditingDocument}
+                        errorMsg={redatorAuditoriaError}
+                        activeAuditId={redatorActiveAuditId}
+                        showBalloonsInPreview={showAuditBalloonsInPreview}
+                        canApplyItem={canApplyAuditItem}
+                        onExecutarAuditoria={handleExecutarAuditoriaDocumento}
+                        onToggleBalloonsInPreview={setShowAuditBalloonsInPreview}
+                        onSelecionarApontamento={handleSelecionarApontamentoAuditoria}
+                        onAplicarApontamento={handleAplicarApontamentoAuditoria}
+                        onAplicarTodasCorrecoes={handleAplicarTodasCorrecoesAuditoria}
+                        onIgnorarApontamento={handleIgnorarApontamentoAuditoria}
+                        onIrAoCampo={handleIrAoCampoAuditoria}
+                        onLimparAuditoria={handleLimparAuditoriaDocumento}
+                      />
+                    </RedatorSectionBlock>
+                  </div>
+                )}
+
                 {/* Navegação Passo a Passo (quando em Modo "Por Etapa") */}
                 {redatorLayoutMode === 'FOCUS' && (() => {
                   const orderedBlocks: RedatorBlockId[] =
                     redatorTipo === 'EMAIL'
-                      ? ['identificacao', 'redacao', 'assinatura']
-                      : ['identificacao', 'redacao', 'assinatura', 'estilo'];
+                      ? ['identificacao', 'redacao', 'assinatura', 'conferencia']
+                      : ['identificacao', 'redacao', 'assinatura', 'estilo', 'conferencia'];
                   const blockLabels: Record<RedatorBlockId, string> = {
                     identificacao: '01. Identificação',
                     redacao: '02. Redação Oficial',
                     assinatura: '03. Assinatura e Fecho',
                     estilo: '04. Timbrado e SEI',
+                    conferencia: '05. Conferência da IA',
                   };
                   const idxAtual = Math.max(0, orderedBlocks.indexOf(redatorActiveBlock));
                   const prevBlock = idxAtual > 0 ? orderedBlocks[idxAtual - 1] : null;
@@ -22254,6 +22909,31 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Atalho Direto para Etapa 05 — Conferência da IA */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleJumpToRedatorBlock('conferencia');
+                          if (!redatorAuditoriaResultado && !isAuditingDocument) {
+                            handleExecutarAuditoriaDocumento(false);
+                          }
+                        }}
+                        disabled={isAuditingDocument}
+                        className="px-2 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                        title="Abrir Etapa 05 e auditar ortografia, redação, cabeçalho, assinatura e conformidade com balões"
+                      >
+                        {isAuditingDocument ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                        )}
+                        <span>
+                          {redatorAuditoriaResultado && activeAuditEntries.length > 0
+                            ? `IA (${activeAuditEntries.length})`
+                            : 'Conferir IA'}
+                        </span>
+                      </button>
+
                       {/* Controle de Zoom da Prévia A4 */}
                       <div className="inline-flex items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-0.5 text-[11px] font-medium tabular-nums">
                         {([85, 100, 115] as const).map(z => (
@@ -22304,7 +22984,25 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     onJumpToBlock={handleJumpToRedatorBlock}
                   />
 
+                  {/* Balão Interativo da Etapa 05 — Ancorado Acima da Folha A4 (nunca cortado por overflow) */}
+                  {activeAuditEntry && showAuditBalloonsInPreview && (
+                    <RedatorAuditBalloon
+                      apontamento={activeAuditEntry.item}
+                      numero={activeAuditEntry.numero}
+                      totalAtivos={activeAuditEntries.length}
+                      posicaoAtual={activeAuditEntry.posicaoAtual}
+                      canApply={canApplyAuditItem(activeAuditEntry.item)}
+                      onAplicar={handleAplicarApontamentoAuditoria}
+                      onIgnorar={handleIgnorarApontamentoAuditoria}
+                      onIrAoCampo={handleIrAoCampoAuditoria}
+                      onAnterior={() => handleNavegarApontamentoAuditoria(-1)}
+                      onProximo={() => handleNavegarApontamentoAuditoria(1)}
+                      onFechar={() => setRedatorActiveAuditId(null)}
+                    />
+                  )}
+
                   <div
+                    ref={redatorPreviewContainerRef}
                     className="flex-1 min-h-0 flex flex-col overflow-auto"
                     style={redatorPreviewZoom !== 100 ? { zoom: redatorPreviewZoom / 100 } : undefined}
                   >
@@ -22931,7 +23629,25 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </div>
                   ) : (
                     /* Modo Livre (ajusta-se à largura da janela flutuante) */
-                    <div className={`flex-1 min-h-0 overflow-y-auto p-1.5 bg-slate-100 dark:bg-slate-950 flex flex-col ${floatingPreviewSize ? '' : 'max-h-[65vh]'}`}>
+                    <div
+                      ref={redatorFloatingPreviewContainerRef}
+                      className={`flex-1 min-h-0 overflow-y-auto p-1.5 bg-slate-100 dark:bg-slate-950 flex flex-col gap-2 ${floatingPreviewSize ? '' : 'max-h-[65vh]'}`}
+                    >
+                      {activeAuditEntry && showAuditBalloonsInPreview && (
+                        <RedatorAuditBalloon
+                          apontamento={activeAuditEntry.item}
+                          numero={activeAuditEntry.numero}
+                          totalAtivos={activeAuditEntries.length}
+                          posicaoAtual={activeAuditEntry.posicaoAtual}
+                          canApply={canApplyAuditItem(activeAuditEntry.item)}
+                          onAplicar={handleAplicarApontamentoAuditoria}
+                          onIgnorar={handleIgnorarApontamentoAuditoria}
+                          onIrAoCampo={handleIrAoCampoAuditoria}
+                          onAnterior={() => handleNavegarApontamentoAuditoria(-1)}
+                          onProximo={() => handleNavegarApontamentoAuditoria(1)}
+                          onFechar={() => setRedatorActiveAuditId(null)}
+                        />
+                      )}
                       <div
                         className="w-full flex-1 min-h-full flex flex-col"
                         style={{

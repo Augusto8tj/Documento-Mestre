@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import type { ProvisionalVersionItem } from '../utils/provisionalVersions';
 
-export type RedatorBlockId = 'identificacao' | 'redacao' | 'assinatura' | 'estilo';
+export type RedatorBlockId = 'identificacao' | 'redacao' | 'assinatura' | 'estilo' | 'conferencia';
 
 export interface RedatorSnapshotItem {
   id: string;
