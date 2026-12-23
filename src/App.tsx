@@ -268,6 +268,7 @@ import {
 } from './components/RedatorStudioHelpers';
 import { RedatorConferenciaIAPanel } from './components/RedatorConferenciaIAPanel';
 import { RedatorAuditBalloon, SectionAuditMarkers } from './components/RedatorAuditBalloon';
+import { LetterheadAuditOverlay } from './components/LetterheadAuditOverlay';
 import {
   ApontamentoAuditoria,
   AuditoriaSecaoId,
@@ -2641,8 +2642,12 @@ export default function App() {
   const [redatorAuditoriaError, setRedatorAuditoriaError] = useState<string>('');
   const [redatorActiveAuditId, setRedatorActiveAuditId] = useState<string | null>(null);
   const [showAuditBalloonsInPreview, setShowAuditBalloonsInPreview] = useState<boolean>(true);
+  const [showAuditBalloonsInLetterhead, setShowAuditBalloonsInLetterhead] = useState<boolean>(false);
   const redatorPreviewContainerRef = useRef<HTMLDivElement | null>(null);
   const redatorFloatingPreviewContainerRef = useRef<HTMLDivElement | null>(null);
+  const letterheadStageRef = useRef<HTMLDivElement | null>(null);
+  const letterheadPaperRef = useRef<HTMLDivElement | null>(null);
+  const letterheadRailRef = useRef<HTMLDivElement | null>(null);
 
   const [redatorPreviewZoom, setRedatorPreviewZoom] = useState<85 | 100 | 115>(100);
   const [isRedatorSnippetsOpen, setIsRedatorSnippetsOpen] = useState<boolean>(false);
@@ -13625,7 +13630,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     window.setTimeout(() => {
       const safeId = auditId.replace(/["\\]/g, '\\$&');
       const selector = `[data-audit-id="${safeId}"]`;
-      const container = isFloatingPreview
+      const container = isRedatorLetterheadOpen
+        ? letterheadPaperRef.current
+        : isFloatingPreview
         ? redatorFloatingPreviewContainerRef.current
         : redatorPreviewContainerRef.current;
       const target =
@@ -13964,12 +13971,26 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
   };
 
   const handleIrAoCampoAuditoria = (item: ApontamentoAuditoria) => {
+    if (isRedatorLetterheadOpen) {
+      setIsRedatorLetterheadOpen(false);
+    }
     const targetBlock = mapSecaoParaBlocoRedator(item.secao);
     handleJumpToRedatorBlock(targetBlock);
     if (item.secao === 'vocativo') {
       focusVocativoEditor();
     } else if (item.secao === 'fecho') {
       focusFechoEditor();
+    }
+  };
+
+  const handleAbrirTelaCheiaConferencia = () => {
+    setTimbradoSemCorpoOriginal(false);
+    setShowAuditBalloonsInLetterhead(true);
+    setIsRedatorLetterheadOpen(true);
+    if (!redatorAuditoriaResultado && !isAuditingDocument) {
+      handleExecutarAuditoriaDocumento(false);
+    } else if (activeAuditEntries.length > 0 && !redatorActiveAuditId) {
+      setRedatorActiveAuditId(activeAuditEntries[0].item.id);
     }
   };
 
@@ -22793,6 +22814,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         onIgnorarApontamento={handleIgnorarApontamentoAuditoria}
                         onIrAoCampo={handleIrAoCampoAuditoria}
                         onLimparAuditoria={handleLimparAuditoriaDocumento}
+                        onAbrirTelaCheiaComBaloes={handleAbrirTelaCheiaConferencia}
                       />
                     </RedatorSectionBlock>
                   </div>
@@ -23751,9 +23773,83 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       {/* ========================================================================= */}
       {/* MODAL 5: DOCUMENTO OFICIAL TIMBRADO IMPRESSÃO (RIO CLARO – RJ)             */}
       {/* ========================================================================= */}
-      {isRedatorLetterheadOpen && (
-        <div id="modal-timbrado-container" className="fixed inset-0 z-[60] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-y-auto modal-timbrado-backdrop" onClick={(e) => { if (e.target === e.currentTarget) handleFecharTimbrado(); }}>
-          <div id="modal-timbrado-card" className="bg-white text-slate-900 rounded-xl sm:rounded-2xl w-full sm:w-[94vw] sm:max-w-4xl shadow-2xl overflow-hidden my-auto border border-slate-300 modal-timbrado-card">
+      {isRedatorLetterheadOpen && (() => {
+        const letterheadAuditStageActive =
+          showAuditBalloonsInLetterhead &&
+          (Boolean(redatorAuditoriaResultado) || isAuditingDocument);
+        const showLetterheadMarkers =
+          showAuditBalloonsInLetterhead && activeAuditEntries.length > 0;
+        const letterheadApplicableCount = activeAuditEntries.filter(e =>
+          canApplyAuditItem(e.item)
+        ).length;
+
+        const rawPrintBodyHtml = converterTextoOficialHTML(
+          redatorTexto,
+          'print',
+          redatorFonte,
+          redatorTamanhoFonte,
+          redatorAlinhamento,
+          redatorRecuoParagrafo,
+          redatorRecuoSegundaLinha,
+          redatorEspacamentoLinhas
+        );
+
+        const letterheadBodyAudit =
+          showLetterheadMarkers && auditEntriesBySecao.corpo.length > 0
+            ? injectAuditHighlightsIntoHtml(
+                rawPrintBodyHtml,
+                auditEntriesBySecao.corpo,
+                redatorActiveAuditId
+              )
+            : { html: rawPrintBodyHtml, matchedIds: new Set<string>() };
+
+        const letterheadUnmatchedCorpo = showLetterheadMarkers
+          ? auditEntriesBySecao.corpo.filter(e => !letterheadBodyAudit.matchedIds.has(e.item.id))
+          : [];
+
+        const handleLetterheadAuditClick = (e: React.MouseEvent<HTMLDivElement>) => {
+          if (!showLetterheadMarkers) return;
+          const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-audit-id]');
+          const auditId = target?.dataset?.auditId;
+          if (auditId) {
+            e.stopPropagation();
+            handleSelecionarApontamentoAuditoria(auditId);
+          }
+        };
+
+        const renderLetterheadSectionMarkers = (secao: AuditoriaSecaoId) =>
+          showLetterheadMarkers && auditEntriesBySecao[secao].length > 0 ? (
+            <span className="no-print" data-audit-section={secao}>
+              <SectionAuditMarkers
+                items={auditEntriesBySecao[secao]}
+                activeAuditId={redatorActiveAuditId}
+                onSelect={id => handleSelecionarApontamentoAuditoria(id)}
+              />
+            </span>
+          ) : null;
+
+        const renderLetterheadUnmatchedCorpo = () =>
+          showLetterheadMarkers && letterheadUnmatchedCorpo.length > 0 ? (
+            <div className="no-print mb-3 flex flex-wrap items-center gap-1.5 font-sans text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+              <span className="font-semibold text-slate-700">Apontamentos gerais do texto:</span>
+              <SectionAuditMarkers
+                items={letterheadUnmatchedCorpo}
+                activeAuditId={redatorActiveAuditId}
+                onSelect={id => handleSelecionarApontamentoAuditoria(id)}
+              />
+            </div>
+          ) : null;
+
+        return (
+        <div id="modal-timbrado-container" className="fixed inset-0 z-[60] bg-slate-950/90 backdrop-blur-md flex items-start justify-center p-2 sm:p-4 md:p-6 overflow-y-auto modal-timbrado-backdrop" onClick={(e) => { if (e.target === e.currentTarget) handleFecharTimbrado(); }}>
+          <div
+            id="modal-timbrado-stage"
+            ref={letterheadStageRef}
+            className={`relative flex items-start justify-center gap-5 xl:gap-7 w-full my-auto transition-all duration-200 ${
+              letterheadAuditStageActive ? 'max-w-[1260px]' : 'sm:w-[94vw] sm:max-w-4xl'
+            }`}
+          >
+          <div id="modal-timbrado-card" className={`bg-white text-slate-900 rounded-xl sm:rounded-2xl w-full shadow-2xl overflow-hidden border border-slate-300 modal-timbrado-card ${letterheadAuditStageActive ? 'flex-1 min-w-0 max-w-4xl' : ''}`}>
             {/* Top Toolbar */}
             <div className="p-3 sm:p-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2.5 no-print">
               <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -23762,6 +23858,77 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                 <span className="text-xs text-slate-400 hidden sm:inline">• Prefeitura Municipal de Rio Claro – RJ</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {/* Controle da Etapa 05 — Balões Flutuantes da IA sobre Fundo Escuro */}
+                <button
+                  type="button"
+                  disabled={isAuditingDocument}
+                  onClick={() => {
+                    if (!redatorAuditoriaResultado) {
+                      setShowAuditBalloonsInLetterhead(true);
+                      handleExecutarAuditoriaDocumento(false);
+                    } else {
+                      setShowAuditBalloonsInLetterhead(prev => {
+                        const next = !prev;
+                        if (next && activeAuditEntries.length > 0 && !redatorActiveAuditId) {
+                          setRedatorActiveAuditId(activeAuditEntries[0].item.id);
+                        }
+                        return next;
+                      });
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all shadow-sm cursor-pointer disabled:opacity-60 ${
+                    showAuditBalloonsInLetterhead && redatorAuditoriaResultado
+                      ? 'bg-sky-600 hover:bg-sky-500 text-white ring-2 ring-sky-400/40'
+                      : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/40'
+                  }`}
+                  title="Ativar ou ocultar os balões flutuantes de revisão da Etapa 05 apontando dentro da folha A4 (nunca saem na impressão)"
+                >
+                  {isAuditingDocument ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Auditando IA...</span>
+                    </>
+                  ) : !redatorAuditoriaResultado ? (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Conferir IA com Balões</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        {showAuditBalloonsInLetterhead ? 'Balões IA' : 'Mostrar Balões'} (
+                        {activeAuditEntries.length})
+                      </span>
+                    </>
+                  )}
+                </button>
+
+                {showAuditBalloonsInLetterhead && redatorAuditoriaResultado && !isAuditingDocument && (
+                  <>
+                    {letterheadApplicableCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleAplicarTodasCorrecoesAuditoria}
+                        className="px-2.5 py-1.5 bg-emerald-600/90 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-1 transition-all cursor-pointer"
+                        title="Aplicar todas as correções automáticas com backup em Versões"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Aplicar todas ({letterheadApplicableCount})</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleExecutarAuditoriaDocumento(false)}
+                      className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg cursor-pointer transition-colors"
+                      title="Reauditar documento completo com a IA"
+                      aria-label="Reauditar documento"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+
                 {redatorLoteEmitido.length > 1 && (
                   <button
                     type="button"
@@ -23917,7 +24084,9 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
 
             {/* Folha A4 Oficial */}
             <div 
-              id="print-area-content" 
+              id="print-area-content"
+              ref={letterheadPaperRef}
+              onClick={showLetterheadMarkers ? handleLetterheadAuditClick : undefined}
               className="font-serif leading-relaxed text-slate-900 bg-white print-area-container"
               style={{
                 paddingTop: `${redatorMargemSuperior}cm`,
@@ -23929,6 +24098,11 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             >
               {/* Brasão Oficial e Cabeçalho Institucional (adaptado à Personalização do Usuário) */}
               {renderCabecalhoTimbradoJSX('print')}
+              {showLetterheadMarkers && auditEntriesBySecao.cabecalho.length > 0 && (
+                <div className="no-print mb-2 -mt-2 flex justify-end font-sans">
+                  {renderLetterheadSectionMarkers('cabecalho')}
+                </div>
+              )}
 
               {/* Conteúdo: Distinção entre Solene, Judicial, Notificação, Jurídico PGM e Correspondência */}
               {getDocumentTypeDefinition(redatorTipo).layout === 'SOLENE' ? (
@@ -23942,7 +24116,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     </span>
                   </div>
 
-                  {redatorAssunto && (
+                  {redatorAssunto ? (
                     <div
                       className={
                         activeDocumentStyle.ementaEstilo === 'CAIXA_SOMBREADA'
@@ -23963,8 +24137,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     >
                       {activeDocumentStyle.ementaEstilo === 'SIMPLES' && <strong className="not-italic">Ementa: </strong>}
                       {redatorAssunto}
+                      {renderLetterheadSectionMarkers('assunto')}
                     </div>
+                  ) : (
+                    renderLetterheadSectionMarkers('assunto')
                   )}
+
+                  {renderLetterheadUnmatchedCorpo()}
 
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
@@ -23975,7 +24154,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: letterheadBodyAudit.html
                     }}
                   />
 
@@ -23994,6 +24173,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   >
                     <p className="font-semibold text-slate-800">
                       {redatorFecho || getDocumentTypeDefinition(redatorTipo).defaultFecho}
+                      {renderLetterheadSectionMarkers('fecho')}
                     </p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
@@ -24001,9 +24181,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               ) : getDocumentTypeDefinition(redatorTipo).layout === 'JUDICIAL' ? (
                 <div key={`timbrado-body-${timbradoViewVersion}-${redatorTipo}-${redatorNumero}`}>
                   <div className="flex justify-between items-baseline mb-5 pb-2 border-b border-slate-200 font-sans text-slate-500" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados) }}>
-                    <span className="font-bold uppercase text-rose-900">{getDocumentoPrefixo(redatorTipo, redatorNumero)}</span>
+                    <span className="font-bold uppercase text-rose-900">
+                      {getDocumentoPrefixo(redatorTipo, redatorNumero)}
+                      {renderLetterheadSectionMarkers('assunto')}
+                    </span>
                     <span>{redatorData}</span>
                   </div>
+                  {renderLetterheadUnmatchedCorpo()}
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
@@ -24013,7 +24197,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: letterheadBodyAudit.html
                     }}
                   />
                   <div
@@ -24029,7 +24213,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         : {}),
                     }}
                   >
-                    <p className="font-semibold">{redatorFecho || 'Termos em que, pede e espera deferimento.'}</p>
+                    <p className="font-semibold">
+                      {redatorFecho || 'Termos em que, pede e espera deferimento.'}
+                      {renderLetterheadSectionMarkers('fecho')}
+                    </p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
@@ -24043,10 +24230,17 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                   </div>
                   <div className="mb-6 p-3.5 bg-slate-50 border border-slate-300 rounded font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     <p><strong>NOTIFICANTE:</strong> Município de Rio Claro – RJ ({redatorSecretaria})</p>
-                    <p><strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}</p>
+                    <p>
+                      <strong>NOTIFICADO(A):</strong> {destinatarioCombinadoTexto || '[NOME / RAZÃO SOCIAL]'}
+                      {renderLetterheadSectionMarkers('destinatario')}
+                    </p>
                     {redatorReferenciaDoc && <p><strong>PROCESSO / REF.:</strong> {redatorReferenciaDoc}</p>}
-                    <p><strong>OBJETO:</strong> {redatorAssunto}</p>
+                    <p>
+                      <strong>OBJETO:</strong> {redatorAssunto}
+                      {renderLetterheadSectionMarkers('assunto')}
+                    </p>
                   </div>
+                  {renderLetterheadUnmatchedCorpo()}
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
@@ -24056,7 +24250,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: letterheadBodyAudit.html
                     }}
                   />
                   <div
@@ -24072,7 +24266,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         : {}),
                     }}
                   >
-                    <p className="font-medium">{redatorFecho}</p>
+                    <p className="font-medium">
+                      {redatorFecho}
+                      {renderLetterheadSectionMarkers('fecho')}
+                    </p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
@@ -24085,10 +24282,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <span className="text-slate-600 font-medium" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>{getDocumentTypeDefinition(redatorTipo).subtitle}</span>
                   </div>
                   <div className="mb-6 pb-2.5 border-b border-slate-300 font-sans space-y-1 text-slate-900" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
-                    {destinatarioCombinadoTexto && <p><strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}</p>}
+                    {destinatarioCombinadoTexto ? (
+                      <p>
+                        <strong>Interessado / Destino:</strong> {destinatarioCombinadoTexto}
+                        {renderLetterheadSectionMarkers('destinatario')}
+                      </p>
+                    ) : (
+                      renderLetterheadSectionMarkers('destinatario')
+                    )}
                     {redatorReferenciaDoc && <p><strong>Processo / Referência:</strong> {redatorReferenciaDoc}</p>}
-                    <p><strong>Assunto / Objeto:</strong> {redatorAssunto}</p>
+                    <p>
+                      <strong>Assunto / Objeto:</strong> {redatorAssunto}
+                      {renderLetterheadSectionMarkers('assunto')}
+                    </p>
                   </div>
+                  {renderLetterheadUnmatchedCorpo()}
                   <div
                     className="sgep-rich-doc mb-10 pl-0"
                     style={{
@@ -24098,7 +24306,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: letterheadBodyAudit.html
                     }}
                   />
                   <div
@@ -24114,7 +24322,10 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         : {}),
                     }}
                   >
-                    <p className="font-medium">{redatorFecho}</p>
+                    <p className="font-medium">
+                      {redatorFecho}
+                      {renderLetterheadSectionMarkers('fecho')}
+                    </p>
                     <p className="text-slate-600 mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.fecho - 2), 'print') }}>{formatarLocalDataSemDuplicar(redatorData)}</p>
                   </div>
                 </div>
@@ -24140,6 +24351,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                     <div className="mb-6 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                       <p className="font-bold text-slate-900 leading-tight" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados + 0.5, 'print') }}>
                         <span>Para: <span className="text-blue-700 font-semibold">{destinatarioCombinadoTexto || 'destinatario@rioclaro.rj.gov.br'}</span></span>
+                        {renderLetterheadSectionMarkers('destinatario')}
                       </p>
                       {redatorEmailCc && (
                         <p className="text-slate-600 font-medium mt-1" style={{ fontSize: ptToScreenFontSize(Math.max(7.5, redatorTipografia.metadados - 1.5), 'print') }}>
@@ -24148,21 +24360,34 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       )}
                     </div>
                   ) : (
-                    renderDestinatariosA4React(listaDestinatariosAtivos, redatorTipografia.metadados, 'print')
+                    <div>
+                      {renderDestinatariosA4React(listaDestinatariosAtivos, redatorTipografia.metadados, 'print')}
+                      {showLetterheadMarkers && auditEntriesBySecao.destinatario.length > 0 && (
+                        <div className="no-print mb-2 -mt-2 font-sans">
+                          {renderLetterheadSectionMarkers('destinatario')}
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   {/* Assunto / Ementa */}
                   <div className="mb-6 pb-2 border-b border-slate-300 font-sans" style={{ fontSize: ptToScreenFontSize(redatorTipografia.metadados, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteMetadados), textAlign: redatorTipografia.alinhamentoMetadados || 'left' }}>
                     <span className="font-bold text-slate-900 uppercase">Assunto: </span>
                     <span className="font-semibold text-slate-900">{redatorAssunto || 'Quantitativo de Servidores e Informações de Folha'}</span>
+                    {renderLetterheadSectionMarkers('assunto')}
                   </div>
 
                   {/* Saudação / Chamamento Inicial */}
                   {redatorVocativo.trim() ? (
                     <div className="mb-4 font-sans font-semibold text-slate-800" style={{ fontSize: ptToScreenFontSize(redatorTipografia.vocativo, 'print'), fontFamily: sectionFontToCss(redatorTipografia.fonteVocativo), textAlign: redatorTipografia.alinhamentoVocativo || 'left' }}>
                       {redatorVocativo}
+                      {renderLetterheadSectionMarkers('vocativo')}
                     </div>
-                  ) : null}
+                  ) : (
+                    renderLetterheadSectionMarkers('vocativo')
+                  )}
+
+                  {renderLetterheadUnmatchedCorpo()}
 
                   {/* Corpo do Documento */}
                   <div
@@ -24174,7 +24399,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       textAlign: redatorAlinhamento
                     }}
                     dangerouslySetInnerHTML={{
-                      __html: converterTextoOficialHTML(redatorTexto, 'print', redatorFonte, redatorTamanhoFonte, redatorAlinhamento, redatorRecuoParagrafo, redatorRecuoSegundaLinha, redatorEspacamentoLinhas)
+                      __html: letterheadBodyAudit.html
                     }}
                   />
 
@@ -24192,12 +24417,20 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                         : {}),
                     }}
                   >
-                    <p className="font-medium">{redatorFecho}</p>
+                    <p className="font-medium">
+                      {redatorFecho}
+                      {renderLetterheadSectionMarkers('fecho')}
+                    </p>
                   </div>
                 </div>
               )}
 
               {/* Assinatura Oficial Individual, Dupla/Referendo ou de Comissão */}
+              {showLetterheadMarkers && auditEntriesBySecao.assinatura.length > 0 && (
+                <div className="no-print mb-2 flex justify-center font-sans">
+                  {renderLetterheadSectionMarkers('assinatura')}
+                </div>
+              )}
               {renderAssinaturasJSX(true)}
 
               {(() => {
@@ -24210,8 +24443,46 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
               })()}
             </div>
           </div>
+
+          {/* Balões Flutuantes com Linhas SVG Apontando para Dentro do Documento A4 (Fundo Escuro, no-print) */}
+          {letterheadAuditStageActive && (
+            isAuditingDocument ? (
+              <div className="no-print hidden lg:block w-[325px] xl:w-[360px] shrink-0">
+                <div className="sticky top-4 rounded-xl bg-slate-900/95 border border-sky-500/40 p-4 text-slate-100 shadow-2xl space-y-2.5 backdrop-blur-md">
+                  <div className="flex items-center gap-2 text-sky-400 text-xs font-semibold">
+                    <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                    <span>Auditando documento com IA...</span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Analisando ortografia, redação oficial, coerência, cabeçalho, assinatura e LGPD para posicionar os balões sobre a folha A4.
+                  </p>
+                  <div className="space-y-2 pt-1 animate-pulse">
+                    <div className="h-12 rounded-lg bg-slate-800/90" />
+                    <div className="h-12 rounded-lg bg-slate-800/70" />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <LetterheadAuditOverlay
+                stageRef={letterheadStageRef}
+                paperRef={letterheadPaperRef}
+                railRef={letterheadRailRef}
+                entries={activeAuditEntries}
+                activeAuditId={redatorActiveAuditId}
+                canApplyItem={canApplyAuditItem}
+                onSelect={id => handleSelecionarApontamentoAuditoria(id)}
+                onAplicar={handleAplicarApontamentoAuditoria}
+                onIgnorar={handleIgnorarApontamentoAuditoria}
+                onIrAoCampo={handleIrAoCampoAuditoria}
+                onAnterior={() => handleNavegarApontamentoAuditoria(-1)}
+                onProximo={() => handleNavegarApontamentoAuditoria(1)}
+              />
+            )
+          )}
+          </div>
         </div>
-      )}
+        );
+      })()}
       {/* MODAL / BOTTOM-SHEET FLUTUANTE: INSPEÇÃO DA PLANILHA GOOGLE SHEETS */}
       {/* ========================================================================= */}
       {isSheetsDrawerOpen && (

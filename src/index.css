@@ -1483,6 +1483,19 @@ img[alt*="Brasão"], img[alt*="brasao"], .brasao-oficial-img {
     visibility: hidden !important;
   }
 
+  /* Garante impressão 100% limpa mesmo se os balões da Etapa 05 estiverem visíveis na tela */
+  mark[data-audit-id] {
+    background: transparent !important;
+    color: inherit !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+  sup[data-audit-id] {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
   /* Oculta o layout da aplicação e outros modais para que apenas o documento timbrado seja impresso */
   #root > div > *:not(#modal-timbrado-container),
   body > *:not(#root):not(#modal-timbrado-container) {
@@ -1505,7 +1518,8 @@ img[alt*="Brasão"], img[alt*="brasao"], .brasao-oficial-img {
     border: none !important;
   }
 
-  /* Remove qualquer card, canto arredondado ou sombra da caixa de diálogo */
+  /* Remove qualquer card, stage flex, canto arredondado ou sombra da caixa de diálogo */
+  #modal-timbrado-stage,
   #modal-timbrado-card {
     position: static !important;
     display: block !important;
