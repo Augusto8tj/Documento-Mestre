@@ -13629,15 +13629,15 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
   const scrollPreviewToAuditId = (auditId: string) => {
     window.setTimeout(() => {
       const safeId = auditId.replace(/["\\]/g, '\\$&');
-      const selector = `[data-audit-id="${safeId}"]`;
+      const pinSelector = `sup[data-audit-id="${safeId}"], button[data-audit-id="${safeId}"], [data-audit-id="${safeId}"]`;
       const container = isRedatorLetterheadOpen
         ? letterheadPaperRef.current
         : isFloatingPreview
         ? redatorFloatingPreviewContainerRef.current
         : redatorPreviewContainerRef.current;
       const target =
-        container?.querySelector<HTMLElement>(selector) ||
-        document.querySelector<HTMLElement>(selector);
+        container?.querySelector<HTMLElement>(pinSelector) ||
+        document.querySelector<HTMLElement>(pinSelector);
       target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 70);
   };
@@ -13717,7 +13717,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     };
 
     if (somenteLocal) {
-      const ordenados = mesclarApontamentosAuditoria(achadosLocais, []);
+      const ordenados = mesclarApontamentosAuditoria(achadosLocais, [], redatorTexto);
       const vereditoLocal = calcularVeredito(ordenados);
       const pontosFortesLocais: string[] = [];
       if (redatorAssunto.trim().length >= 10) pontosFortesLocais.push('Assunto objetivo preenchido');
@@ -13771,7 +13771,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       const achadosIa: ApontamentoAuditoria[] = Array.isArray(data.apontamentos)
         ? data.apontamentos
         : [];
-      const mesclados = mesclarApontamentosAuditoria(achadosLocais, achadosIa);
+      const mesclados = mesclarApontamentosAuditoria(achadosLocais, achadosIa, redatorTexto);
       const vereditoLocal = calcularVeredito(mesclados);
       const vereditoFinal =
         vereditoLocal === 'REVISAO_NECESSARIA'
@@ -13809,7 +13809,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         showToast('Conferência da IA concluída: documento pronto para emissão.');
       }
     } catch (err: any) {
-      const ordenados = mesclarApontamentosAuditoria(achadosLocais, []);
+      const ordenados = mesclarApontamentosAuditoria(achadosLocais, [], redatorTexto);
       setRedatorAuditoriaError(
         `${err?.message || 'Provedor de IA indisponível no momento.'} Os resultados da auditoria local instantânea foram carregados abaixo.`
       );

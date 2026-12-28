@@ -683,6 +683,7 @@ app.post('/api/ai/corretor-contexto', async (req, res) => {
 app.post('/api/ai/auditar-documento', async (req, res) => {
   const doc = req.body || {};
   const tipoDocumento = String(doc.tipoDocumento || 'OFICIO').trim().slice(0, 60);
+  const tipoUpper = tipoDocumento.toUpperCase();
   const tipoLabel = String(doc.tipoLabel || tipoDocumento).trim().slice(0, 80);
   const numero = String(doc.numero || '').trim().slice(0, 80);
   const data = String(doc.data || '').trim().slice(0, 120);
@@ -703,9 +704,21 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
   const modoSeiAtivo = Boolean(doc.modoSeiAtivo);
   const processoSei = String(doc.processoSei || '').trim().slice(0, 80);
 
-  const textoLimpo = textoBruto
-    .replace(/\{\{p:[^}]*\}\}/g, '')
-    .trim();
+  // Remove sintaxe interna do editor ({{p:...}}, **, __, ~~, ==, ^^, ,,) para que a IA leia exatamente o texto final impresso na folha A4
+  const stripEditorMarkup = (raw: string): string =>
+    String(raw || '')
+      .replace(/\{\{p:[^}]*\}\}/g, '')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .replace(/~~([^~\n]+)~~/g, '$1')
+      .replace(/==([^=\n]+)==/g, '$1')
+      .replace(/\^\^([^\^\n]+)\^\^/g, '$1')
+      .replace(/,,([^,\n]+),,/g, '$1')
+      .replace(/\*([^*\n]+)\*/g, '$1')
+      .replace(/\r\n/g, '\n')
+      .trim();
+
+  const textoLimpo = stripEditorMarkup(textoBruto);
 
   if (!textoLimpo && !assunto && !destinatario) {
     return res.status(400).json({
@@ -714,17 +727,54 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
     });
   }
 
+  const paragrafosCorpo = textoLimpo
+    ? textoLimpo
+        .split(/\n+/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
+
+  const corpoNumerado =
+    paragrafosCorpo.length > 0
+      ? paragrafosCorpo.map((p, i) => `[P${i + 1}] ${p}`).join('\n')
+      : '(vazio)';
+
+  const ehAtoNormativoOuSolene = [
+    'DECRETO',
+    'PORTARIA',
+    'PROJETO_LEI',
+    'RESOLUCAO',
+    'INSTRUCAO_NORMATIVA',
+    'EDITAL',
+    'ATA',
+    'CERTIDAO',
+    'DECLARACAO',
+    'TERMO',
+    'CONTRATO',
+  ].includes(tipoUpper);
+
+  const regrasEspecie = ehAtoNormativoOuSolene
+    ? `NOTA SOBRE A ESPÉCIE (${tipoLabel}): Este é um ato solene/normativo/certificatório — NÃO exige destinatário nem vocativo de correspondência, e seu fecho costuma ser solene (ex.: "Registre-se, publique-se e cumpra-se.").`
+    : tipoUpper === 'MEMORANDO'
+      ? `NOTA SOBRE A ESPÉCIE (MEMORANDO): Comunicação INTERNA entre setores da Prefeitura de Rio Claro – RJ. O fecho padrão entre setores/secretarias é "Atenciosamente," (use "Respeitosamente," apenas quando dirigido diretamente ao Prefeito).`
+      : tipoUpper === 'DESPACHO'
+        ? `NOTA SOBRE A ESPÉCIE (DESPACHO): Decisão ou encaminhamento em processo administrativo. Pode ser conciso e direto.`
+        : `NOTA SOBRE A ESPÉCIE (${tipoLabel}): Correspondência oficial. Use "Respeitosamente," apenas para autoridades superiores (Prefeito, Juízes, Promotores, Presidente da Câmara, Governador, Ministros); para Secretários, Diretores, Chefes, Empresas ou pares, "Atenciosamente," é o correto pelo MRPR.`;
+
   const documentoEstruturado = [
-    `ESPÉCIE DOCUMENTAL: ${tipoLabel} (${tipoDocumento})`,
-    `NÚMERO: ${numero || '(ainda não numerado)'}`,
+    `ESPÉCIE DOCUMENTAL: ${tipoLabel} (${tipoUpper})`,
+    regrasEspecie,
+    `NÚMERO: ${numero || 'A ser gerado automaticamente no momento da emissão (NÃO apontar como erro)'}`,
     `LOCAL E DATA: ${data || '(em branco)'}`,
-    `SECRETARIA EMISSORA: ${secretaria || '(não informada)'}${departamento ? ` / ${departamento}` : ''}`,
-    `DESTINATÁRIO(S): ${destinatario || '(em branco)'}`,
+    `ÓRGÃO EMISSOR: Prefeitura Municipal de Rio Claro – RJ — ${secretaria || '(não informada)'}${departamento ? ` / ${departamento}` : ''}`,
+    `DESTINATÁRIO(S): ${destinatario || (ehAtoNormativoOuSolene ? '(não aplicável a esta espécie)' : '(em branco)')}`,
     `ASSUNTO / EMENTA: ${assunto || '(em branco)'}`,
-    referenciaDoc ? `REFERÊNCIA: ${referenciaDoc}` : '',
-    modoSeiAtivo || processoSei ? `MODO SEI-RJ: ${modoSeiAtivo ? 'ATIVO' : 'INATIVO'} | PROCESSO SEI: ${processoSei || '(não informado)'}` : '',
-    `VOCATIVO: ${vocativo || '(em branco)'}`,
-    `--- CORPO DO TEXTO ---\n${textoLimpo || '(vazio)'}\n--- FIM DO CORPO ---`,
+    referenciaDoc ? `REFERÊNCIA / PROCESSO: ${referenciaDoc}` : '',
+    modoSeiAtivo || processoSei
+      ? `MODO SEI-RJ: ${modoSeiAtivo ? 'ATIVO' : 'INATIVO'} | PROCESSO SEI: ${processoSei || '(ainda não vinculado)'}`
+      : '',
+    `VOCATIVO: ${vocativo || (ehAtoNormativoOuSolene ? '(não aplicável a esta espécie)' : '(em branco)')}`,
+    `--- CORPO DO TEXTO (parágrafos numerados apenas para sua referência; NÃO inclua [P1], [P2] no trechoOriginal) ---\n${corpoNumerado}\n--- FIM DO CORPO ---`,
     `FECHO OFICIAL: ${fecho || '(em branco)'}`,
     `ASSINATURA (${modoAssinatura}): ${signatario || '(em branco)'}${cargo ? ` — ${cargo}` : ''}${matricula ? ` (Mat. ${matricula})` : ''}${signatario2 ? ` | 2º Signatário: ${signatario2}${cargo2 ? ` — ${cargo2}` : ''}` : ''}`,
   ]
@@ -733,39 +783,48 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
 
   const piiGuard = maskPIIReversible(documentoEstruturado);
 
-  const systemInstruction = `Você é o Auditor-Chefe de Redação Oficial e Revisão Técnica da Prefeitura Municipal de Rio Claro – RJ, especialista no Manual de Redação da Presidência da República (MRPR), gramática normativa do português do Brasil, Direito Administrativo e LGPD (Lei 13.709/2018).
+  const systemInstruction = `Você é o Auditor-Chefe de Redação Oficial da Prefeitura Municipal de Rio Claro – RJ (especialista no Manual de Redação da Presidência da República — MRPR, Língua Portuguesa culta, Direito Administrativo Municipal e LGPD).
 
-Sua tarefa é auditar COMPLETAMENTE o documento oficial fornecido — verificando:
-1. Ortografia, acentuação, crase, concordância verbal/nominal, regência e pontuação ("ortografia").
-2. Padrão de redação oficial: clareza, impessoalidade, concisão, formalidade, ausência de coloquialismos/gerundismos ("redacao").
-3. Compreensão do texto e coerência lógica: se o pedido/encaminhamento fica claro, se o corpo responde ao assunto, se datas/prazos/valores/referências são consistentes e sem ambiguidades ("coerencia").
-4. Cabeçalho e identificação: adequação da espécie (Memorando interno vs. Ofício externo), destinatário, assunto/ementa, data e Processo SEI-RJ ("cabecalho").
-5. Vocativo, fecho oficial ("Atenciosamente," vs. "Respeitosamente,") e assinatura (signatário, cargo, matrícula, dupla assinatura/comissão) ("assinatura").
-6. Conformidade: campos [ENTRE_COLCHETES] esquecidos, falta de fundamentação/prazo quando necessário ou exposição desnecessária de dados pessoais LGPD ("conformidade").
+ANTES DE APONTAR QUALQUER COISA, COMPREENDA O CONTEXTO INTEGRAL DO DOCUMENTO:
+- Quem está escrevendo (Órgão Emissor e Signatário) e para quem (Destinatário).
+- Qual é o assunto central e o pedido/encaminhamento concreto do expediente.
+- Se o documento está bem redigido e coerente, NÃO invente problemas: aprove o documento e dê no máximo 1 a 3 sugestões genuinamente valiosas!
 
-REGRAS OBRIGATÓRIAS DE SAÍDA:
-- Responda EXCLUSIVAMENTE com um objeto JSON válido (sem markdown, sem comentários fora do JSON).
-- Formato EXATO do JSON:
+O QUE VOCÊ DEVE AUDITAR COM PRECISÃO:
+1. "ortografia": erros REAIS de grafia, acentuação, crase, concordância verbal/nominal, regência e pontuação.
+2. "redacao": vícios reais de redação oficial (gerundismo, coloquialismo, ambiguidade, pleonasmo, prolixidade excessiva) respeitando o assunto concreto.
+3. "coerencia": desconexão real entre Assunto e Corpo, pedido incompleto ou contraditório, datas/prazos/valores inconsistentes ou falta de clareza sobre a providência solicitada.
+4. "cabecalho": espécie documental incompatível com o destinatário, assunto vago ou incoerente com o texto, formato SEI-RJ incorreto.
+5. "assinatura": incoerência real entre Destinatário/Vocativo/Fecho (ex.: "Atenciosamente," para o Prefeito ou Juiz) ou dados de assinatura incompatíveis com o texto.
+6. "conformidade": campos [ENTRE_COLCHETES] esquecidos, omissão de dado essencial citado no texto ou risco LGPD real.
+
+PROIBIÇÕES ABSOLUTAS (NUNCA FAÇA ISSO):
+- NUNCA aponte falta de número do documento quando estiver indicado "A ser gerado automaticamente".
+- NUNCA aponte erro nos marcadores automáticos [CPF_MASCARADO_X], [EMAIL_MASCARADO_X], [TELEFONE_MASCARADO_X], [CNPJ_MASCARADO_X] ou [P1], [P2].
+- NUNCA invente nomes, datas, números de processo, valores ou leis que não constam no documento.
+- NUNCA sugira alterações fora do contexto do documento ou reescritas desnecessárias de frases que já estão corretas.
+- NUNCA coloque instruções em "sugestaoCorrecao" (como "Corrija para...", "Substituir por...", "Inserir data"). "sugestaoCorrecao" deve conter APENAS o texto pronto que substitui exatamente "trechoOriginal", ou string vazia "" quando a correção depender de dado manual do servidor.
+- NUNCA use apenas 1 palavra comum (como "a", "o", "de", "em", "que", "para", "com", "os", "as") em "trechoOriginal". Inclua SEMPRE de 3 a 10 palavras LITERALMENTE copiadas do documento para que o balão aponte o ponto EXATO sem ambiguidade!
+- Em "secao", classifique corretamente ONDE o texto realmente está: se o erro está no Assunto, use "secao": "assunto"; se está no Destinatário, use "destinatario"; se está no Vocativo, use "vocativo"; se está no Fecho, use "fecho"; se está na Assinatura, use "assinatura"; use "corpo" SOMENTE para trechos que existem literalmente dentro de CORPO DO TEXTO!
+
+FORMATO EXATO DE RESPOSTA (JSON puro, sem markdown):
 {
   "veredito": "APROVADO" | "AJUSTES_RECOMENDADOS" | "REVISAO_NECESSARIA",
-  "resumoExecutivo": "2 a 3 frases diretas avaliando o documento como um todo em português claro.",
-  "pontosFortes": ["até 3 pontos objetivos que estão bem feitos no documento"],
+  "resumoExecutivo": "2 a 3 frases objetivas demonstrando compreensão do contexto do documento e resumindo a avaliação geral.",
+  "pontosFortes": ["até 3 pontos fortes reais e específicos deste documento"],
   "apontamentos": [
     {
       "secao": "cabecalho" | "destinatario" | "assunto" | "vocativo" | "corpo" | "fecho" | "assinatura",
       "categoria": "ortografia" | "redacao" | "coerencia" | "cabecalho" | "assinatura" | "conformidade",
       "severidade": "erro" | "atencao" | "sugestao",
-      "titulo": "Título curto de até 60 caracteres",
-      "trechoOriginal": "Cópia EXATA e curta (1 a 10 palavras) do trecho tal como aparece no texto ou campo, para destacar e ancorar o balão no documento (ou string vazia se for ausência de campo)",
-      "sugestaoCorrecao": "Texto corrigido pronto para substituir o trechoOriginal (ou string vazia se exigir decisão manual do servidor)",
-      "explicacao": "Explicação objetiva de 1 a 2 frases do erro ou da melhoria sugerida."
+      "titulo": "Título curto e direto (até 60 caracteres)",
+      "trechoOriginal": "Cópia LITERAL e exata de 3 a 10 palavras tal como escritas na seção indicada (sem [P1] e sem aspas extras; ou vazio se for ausência de campo)",
+      "sugestaoCorrecao": "Apenas o texto exato que substitui trechoOriginal mantendo total coerência com o restante da frase (ou vazio se exigir edição manual)",
+      "explicacao": "Explicação clara e contextualizada (1 a 2 frases) de por que corrigir ou melhorar este ponto."
     }
   ]
 }
-- Preserve intactos marcadores como [CPF_MASCARADO_1], [EMAIL_MASCARADO_1] ou [CAMPOS].
-- Em "trechoOriginal", copie LITERALMENTE o trecho do documento (com a mesma grafia) para que o sistema consiga grifá-lo e posicionar o balão exatamente no ponto certo do texto!
-- Nunca inclua apontamento onde "trechoOriginal" e "sugestaoCorrecao" sejam idênticos.
-- Seja criterioso, prático e útil: retorne no máximo 14 apontamentos reais (sem inventar erros onde o texto está correto).`;
+Retorne entre 0 e 10 apontamentos de alta precisão (qualidade e contexto acima de quantidade).`;
 
   const extractJsonObject = (raw: string): any | null => {
     const cleaned = String(raw || '')
@@ -789,13 +848,96 @@ REGRAS OBRIGATÓRIAS DE SAÍDA:
     }
   };
 
+  // Normalização para validação de ancoragem real (garante que o trecho citado pela IA REALMENTE existe no documento)
+  const normalizeForMatch = (s: string): string =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/[“”"]/g, '"')
+      .replace(/[‘’']/g, "'")
+      .replace(/[–—]/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const escapeRegexLocal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const findLiteralSnippetInText = (haystack: string, needle: string): string | null => {
+    const cleanNeedle = String(needle || '')
+      .replace(/^\[P\d+\]\s*/i, '')
+      .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .trim();
+    if (!cleanNeedle || cleanNeedle.length < 2 || !haystack) return null;
+
+    const exactIdx = haystack.indexOf(cleanNeedle);
+    if (exactIdx !== -1) {
+      return haystack.slice(exactIdx, exactIdx + cleanNeedle.length);
+    }
+
+    // Match flexível de espaços, aspas e travessões preservando o trecho EXATO do haystack
+    const tokens = cleanNeedle.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return null;
+
+    const pattern = tokens
+      .map((tok) =>
+        escapeRegexLocal(tok)
+          .replace(/[-–—]/g, '[-–—]')
+          .replace(/["“”]/g, '["“”]')
+          .replace(/['‘’]/g, "['‘’]")
+      )
+      .join('\\s+');
+
+    const firstCharAlnum = /[A-Za-zÀ-ÿ0-9]/.test(cleanNeedle[0]);
+    const lastCharAlnum = /[A-Za-zÀ-ÿ0-9]/.test(cleanNeedle[cleanNeedle.length - 1]);
+    const boundedPattern =
+      (firstCharAlnum ? '(?<![A-Za-zÀ-ÿ0-9])' : '') +
+      pattern +
+      (lastCharAlnum ? '(?![A-Za-zÀ-ÿ0-9])' : '');
+
+    try {
+      const rx = new RegExp(boundedPattern, 'i');
+      const m = rx.exec(haystack);
+      if (m && m[0]) return m[0];
+    } catch {
+      // Fallback sem lookbehind se necessário
+      const rxSimple = new RegExp(pattern, 'i');
+      const m = rxSimple.exec(haystack);
+      if (m && m[0]) return m[0];
+    }
+
+    return null;
+  };
+
+  const AMBIGUOUS_SINGLE_WORDS = new Set([
+    'a', 'à', 'o', 'e', 'é', 'de', 'do', 'da', 'dos', 'das', 'em', 'no', 'na', 'nos', 'nas',
+    'um', 'uma', 'uns', 'umas', 'por', 'com', 'sem', 'sob', 'para', 'que', 'se', 'ao', 'aos',
+    'às', 'os', 'as', 'ou', 'mas', 'nem', 'seu', 'sua', 'este', 'esta', 'esse', 'essa', 'isto',
+  ]);
+
+  const META_INSTRUCTION_SUGGESTION_RX =
+    /^(?:substituir|substitua|corrigir|corrija|alterar|altere|inserir|insira|informar|informe|preencher|preencha|adicionar|adicione|verificar|verifique|remover|remova|revisar|revise|melhorar|melhore|especificar|especifique)\b/i;
+
+  const PHANTOM_COMPLAINT_RX =
+    /(?:ainda\s+n[ãa]o\s+numerado|n[uú]mero\s+(?:do\s+documento\s+)?(?:em\s+branco|ausente|n[ãa]o\s+informado)|falta\s+(?:o\s+)?n[uú]mero\s+(?:do\s+)?(?:of[ií]cio|memorando|documento)|_MASCARADO_|\[P\d+\])/i;
+
+  const secaoTextMap: Record<string, string> = {
+    cabecalho: `${tipoLabel} ${numero} ${data} ${secretaria} ${departamento} ${processoSei} ${referenciaDoc}`.trim(),
+    destinatario,
+    assunto,
+    vocativo,
+    corpo: textoLimpo,
+    fecho,
+    assinatura: `${signatario} ${cargo} ${matricula} ${signatario2} ${cargo2}`.trim(),
+  };
+
   try {
     const routed = await routeTextCompletion({
-      task: `auditoria_redator:${tipoDocumento}`,
-      prompt: `AUDITE O DOCUMENTO OFICIAL ABAIXO E RETORNE O JSON ESTRUTURADO:\n\n${piiGuard.masked}`,
+      task: `auditoria_redator:${tipoUpper}`,
+      prompt: `LEIA TODO O DOCUMENTO ABAIXO, COMPREENDA SEU CONTEXTO E AUDITE COM RIGOR E PRECISÃO (JSON):\n\n${piiGuard.masked}`,
       systemInstruction,
-      temperature: 0.15,
-      maxTokens: 2048,
+      temperature: 0.1,
+      maxTokens: 2400,
+      responseFormatJson: true,
     });
 
     if (!routed.success || !routed.text) {
@@ -818,50 +960,181 @@ REGRAS OBRIGATÓRIAS DE SAÍDA:
     const validSeveridades = new Set(['erro', 'atencao', 'sugestao']);
 
     const rawApontamentos = Array.isArray(parsed.apontamentos) ? parsed.apontamentos : [];
-    const apontamentos = rawApontamentos
-      .slice(0, 14)
-      .map((item: any, idx: number) => {
-        const rawSecao = String(item?.secao || 'corpo').toLowerCase().trim();
-        const secao = validSecoes.has(rawSecao) ? rawSecao : 'corpo';
-        const rawCat = String(item?.categoria || 'redacao').toLowerCase().trim();
-        const categoria = validCategorias.has(rawCat) ? rawCat : 'redacao';
-        const rawSev = String(item?.severidade || 'sugestao').toLowerCase().trim();
-        const severidade = validSeveridades.has(rawSev) ? rawSev : 'sugestao';
-        const titulo = piiGuard.restore(String(item?.titulo || '').trim()).slice(0, 90);
-        const trechoOriginal = piiGuard.restore(String(item?.trechoOriginal || '').trim()).slice(0, 220);
-        const sugestaoCorrecao = piiGuard.restore(String(item?.sugestaoCorrecao || '').trim()).slice(0, 280);
-        const explicacao = piiGuard.restore(String(item?.explicacao || '').trim()).slice(0, 320);
+    const apontamentos: any[] = [];
 
-        return {
-          id: `ia_aud_${Date.now()}_${idx}`,
-          secao,
-          categoria,
-          severidade,
-          titulo,
-          trechoOriginal: trechoOriginal || undefined,
-          sugestaoCorrecao: sugestaoCorrecao || undefined,
-          explicacao,
-          origem: 'ia' as const,
-        };
-      })
-      .filter((a: any) => a.titulo && a.explicacao && (!a.trechoOriginal || a.trechoOriginal !== a.sugestaoCorrecao));
+    for (let idx = 0; idx < Math.min(rawApontamentos.length, 16); idx++) {
+      const item = rawApontamentos[idx];
+      if (!item || typeof item !== 'object') continue;
+
+      const rawSecao = String(item?.secao || 'corpo').toLowerCase().trim();
+      let secao = validSecoes.has(rawSecao) ? rawSecao : 'corpo';
+      const rawCat = String(item?.categoria || 'redacao').toLowerCase().trim();
+      const categoria = validCategorias.has(rawCat) ? rawCat : 'redacao';
+      const rawSev = String(item?.severidade || 'sugestao').toLowerCase().trim();
+      const severidade = validSeveridades.has(rawSev) ? rawSev : 'sugestao';
+
+      const titulo = piiGuard.restore(String(item?.titulo || '').trim()).slice(0, 90);
+      const explicacao = piiGuard.restore(String(item?.explicacao || '').trim()).slice(0, 340);
+      let trechoOriginal = piiGuard
+        .restore(String(item?.trechoOriginal || '').trim())
+        .replace(/^\[P\d+\]\s*/i, '')
+        .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+        .slice(0, 220)
+        .trim();
+      let sugestaoCorrecao = piiGuard
+        .restore(String(item?.sugestaoCorrecao || '').trim())
+        .replace(/^\[P\d+\]\s*/i, '')
+        .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+        .slice(0, 280)
+        .trim();
+
+      if (!titulo || !explicacao) continue;
+
+      // Filtra falsos positivos conhecidos (numeração automática pendente, tokens LGPD mascarados, marcadores [P1])
+      if (PHANTOM_COMPLAINT_RX.test(`${titulo} ${explicacao} ${trechoOriginal}`)) {
+        continue;
+      }
+
+      // Se a espécie é solene/normativa, ignora reclamações indevidas sobre destinatário ou vocativo ausente
+      if (
+        ehAtoNormativoOuSolene &&
+        (secao === 'destinatario' || secao === 'vocativo') &&
+        !secaoTextMap[secao]
+      ) {
+        continue;
+      }
+
+      // Se a sugestão for texto meta-instrucional ("Substitua por...", "Informe a data..."), remove a substituição automática para nunca corromper o texto
+      if (sugestaoCorrecao && META_INSTRUCTION_SUGGESTION_RX.test(sugestaoCorrecao)) {
+        sugestaoCorrecao = '';
+      }
+
+      // Descarta sugestões vazias de efeito (original == sugestão)
+      if (
+        trechoOriginal &&
+        sugestaoCorrecao &&
+        normalizeForMatch(trechoOriginal) === normalizeForMatch(sugestaoCorrecao)
+      ) {
+        continue;
+      }
+
+      // Validação de ancoragem real (GROUNDING): garante que trechoOriginal EXISTE na seção certa!
+      if (trechoOriginal) {
+        const matchedInDeclared = findLiteralSnippetInText(secaoTextMap[secao] || '', trechoOriginal);
+        if (matchedInDeclared) {
+          trechoOriginal = matchedInDeclared;
+        } else {
+          // Procura em qual seção o trecho REALMENTE está para corrigir seção errada da IA
+          const orderedSearchSecoes = [
+            'corpo',
+            'assunto',
+            'destinatario',
+            'vocativo',
+            'fecho',
+            'assinatura',
+            'cabecalho',
+          ].filter((s) => s !== secao);
+
+          let relocated = false;
+          for (const candidateSecao of orderedSearchSecoes) {
+            const foundOther = findLiteralSnippetInText(secaoTextMap[candidateSecao] || '', trechoOriginal);
+            if (foundOther) {
+              secao = candidateSecao;
+              trechoOriginal = foundOther;
+              relocated = true;
+              break;
+            }
+          }
+
+          if (!relocated) {
+            // Se era uma citação inventada pela IA que não existe em nenhuma seção do documento:
+            if (secao === 'corpo') {
+              // Tenta ancorar por sub-trecho contíguo real (4 palavras seguidas) se existir, sem permitir substituição automática parcial quebrada
+              const words = trechoOriginal.split(/\s+/).filter(Boolean);
+              let anchoredPartial: string | null = null;
+              for (let win = Math.min(words.length - 1, 6); win >= 3 && !anchoredPartial; win--) {
+                for (let start = 0; start <= words.length - win; start++) {
+                  const sub = words.slice(start, start + win).join(' ');
+                  const mSub = findLiteralSnippetInText(textoLimpo, sub);
+                  if (mSub) {
+                    anchoredPartial = mSub;
+                    break;
+                  }
+                }
+              }
+              if (anchoredPartial) {
+                trechoOriginal = anchoredPartial;
+                sugestaoCorrecao = ''; // Não aplicar substituição de escopo divergente
+              } else if (sugestaoCorrecao) {
+                // Citação 100% alucinada com sugestão de troca -> descarta para não gerar sugestão inválida!
+                continue;
+              } else {
+                // Observação geral sem trecho literal correspondente -> mantém apenas se for coerência/conformidade útil, sem trecho falso
+                if (categoria !== 'coerencia' && categoria !== 'conformidade') {
+                  continue;
+                }
+                trechoOriginal = '';
+              }
+            } else {
+              // Em seções estruturais (assunto/fecho/vocativo/destinatario), se o trecho não bateu mas a seção existe, ancora na seção
+              trechoOriginal = secaoTextMap[secao] ? secaoTextMap[secao].slice(0, 120) : '';
+              if (sugestaoCorrecao && !secaoTextMap[secao] && secao !== 'fecho' && secao !== 'vocativo') {
+                sugestaoCorrecao = '';
+              }
+            }
+          }
+        }
+      }
+
+      // Impede ancoragem em 1 única palavra comum/ambígua no corpo (que apontaria para o lugar errado no 1º parágrafo)
+      if (
+        secao === 'corpo' &&
+        trechoOriginal &&
+        !trechoOriginal.includes(' ') &&
+        AMBIGUOUS_SINGLE_WORDS.has(trechoOriginal.toLowerCase())
+      ) {
+        continue;
+      }
+
+      // Garante que sugestões para o corpo não quebrem o documento substituindo por frase vazia ou desproporcional
+      if (secao === 'corpo' && trechoOriginal && sugestaoCorrecao) {
+        if (sugestaoCorrecao.length > Math.max(220, trechoOriginal.length * 4)) {
+          sugestaoCorrecao = '';
+        }
+      }
+
+      apontamentos.push({
+        id: `ia_aud_${Date.now()}_${idx}`,
+        secao,
+        categoria,
+        severidade,
+        titulo,
+        trechoOriginal: trechoOriginal || undefined,
+        sugestaoCorrecao: sugestaoCorrecao || undefined,
+        explicacao,
+        origem: 'ia' as const,
+      });
+
+      if (apontamentos.length >= 10) break;
+    }
 
     const rawVeredito = String(parsed.veredito || '').toUpperCase().trim();
     const veredito =
-      rawVeredito === 'APROVADO' || rawVeredito === 'AJUSTES_RECOMENDADOS' || rawVeredito === 'REVISAO_NECESSARIA'
-        ? rawVeredito
-        : apontamentos.some((a: any) => a.severidade === 'erro')
-          ? 'REVISAO_NECESSARIA'
-          : apontamentos.length > 0
-            ? 'AJUSTES_RECOMENDADOS'
-            : 'APROVADO';
+      apontamentos.some((a: any) => a.severidade === 'erro')
+        ? 'REVISAO_NECESSARIA'
+        : apontamentos.some((a: any) => a.severidade === 'atencao')
+          ? 'AJUSTES_RECOMENDADOS'
+          : rawVeredito === 'APROVADO' || rawVeredito === 'AJUSTES_RECOMENDADOS' || rawVeredito === 'REVISAO_NECESSARIA'
+            ? rawVeredito
+            : apontamentos.length > 0
+              ? 'AJUSTES_RECOMENDADOS'
+              : 'APROVADO';
 
-    const resumoExecutivo = piiGuard
-      .restore(String(parsed.resumoExecutivo || '').trim())
-      .slice(0, 500) ||
+    const resumoExecutivo =
+      piiGuard.restore(String(parsed.resumoExecutivo || '').trim()).slice(0, 500) ||
       (apontamentos.length === 0
-        ? 'O documento apresenta boa redação oficial, coerência e estrutura adequada para emissão.'
-        : `Foram identificados ${apontamentos.length} ponto(s) de revisão para aprimorar a redação, coerência ou formalidade do documento.`);
+        ? 'O documento apresenta boa redação oficial, coerência com o assunto e estrutura adequada para emissão.'
+        : `Foram identificados ${apontamentos.length} ponto(s) contextualizados para aprimorar a redação, coerência ou formalidade do documento.`);
 
     const pontosFortes = (Array.isArray(parsed.pontosFortes) ? parsed.pontosFortes : [])
       .map((p: any) => piiGuard.restore(String(p || '').trim()).slice(0, 140))

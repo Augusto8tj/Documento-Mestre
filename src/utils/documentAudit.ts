@@ -121,9 +121,13 @@ export function mapSecaoParaBlocoRedator(secao: AuditoriaSecaoId): RedatorBlockI
 function stripRichSyntax(raw: string): string {
   return String(raw || '')
     .replace(/\{\{p:[^}]*\}\}/g, '')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1');
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/~~([^~\n]+)~~/g, '$1')
+    .replace(/==([^=\n]+)==/g, '$1')
+    .replace(/\^\^([^\^\n]+)\^\^/g, '$1')
+    .replace(/,,([^,\n]+),,/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1');
 }
 
 function makeLocalId(prefix: string, idx: number): string {
@@ -236,10 +240,24 @@ export function executarAuditoriaLocalDocumento(
   }
 
   // 4. Vocativo e coerência com Fecho Oficial (MRPR)
-  const autoridadeSuperiorRegex = /\b(prefeit[oa]|excelent[ií]ssim[oa]|juiz|ju[ií]za|desembargador|promotor|procurador-geral|minist[ro|ra]|governador|deputad[oa]|senador|vereador|presidente da c[aâ]mara)\b/i;
+  const ehAtoSoleneOuNormativo = [
+    'DECRETO',
+    'PORTARIA',
+    'PROJETO_LEI',
+    'RESOLUCAO',
+    'INSTRUCAO_NORMATIVA',
+    'EDITAL',
+    'ATA',
+    'CERTIDAO',
+    'DECLARACAO',
+    'TERMO',
+    'CONTRATO',
+  ].includes(tipoUpper);
+  const autoridadeSuperiorRegex =
+    /\b(prefeit[oa]|excelent[ií]ssim[oa]|juiz|ju[ií]za|desembargador|promotor|procurador-geral|ministr[oa]|governador|deputad[oa]|senador|vereador|presidente da c[aâ]mara)\b/i;
   const ehAutoridadeSuperior = autoridadeSuperiorRegex.test(`${destTrim} ${vocativoTrim}`);
 
-  if (vocativoTrim && !/[,:]$/.test(vocativoTrim)) {
+  if (!ehAtoSoleneOuNormativo && vocativoTrim && !/[,:]$/.test(vocativoTrim)) {
     achados.push({
       id: makeLocalId('voc_virgula', 1),
       secao: 'vocativo',
@@ -254,7 +272,7 @@ export function executarAuditoriaLocalDocumento(
   }
 
   if (fechoTrim) {
-    if (ehAutoridadeSuperior && /^atenciosamente/i.test(fechoTrim)) {
+    if (!ehAtoSoleneOuNormativo && ehAutoridadeSuperior && /^atenciosamente/i.test(fechoTrim)) {
       achados.push({
         id: makeLocalId('fecho_hierarquia', 1),
         secao: 'fecho',
@@ -280,7 +298,7 @@ export function executarAuditoriaLocalDocumento(
         origem: 'local',
       });
     }
-  } else if (precisaDestinatario && tipoUpper !== 'DESPACHO') {
+  } else if (precisaDestinatario && !ehAtoSoleneOuNormativo && tipoUpper !== 'DESPACHO') {
     achados.push({
       id: makeLocalId('fecho_ausente', 1),
       secao: 'fecho',
@@ -421,13 +439,14 @@ export function executarAuditoriaLocalDocumento(
     const paragrafos = textoLimpo.split(/\n{2,}/).map(p => p.trim()).filter(Boolean);
     const pLongo = paragrafos.find(p => p.length > 700 && !p.startsWith('|'));
     if (pLongo) {
+      const inicioParagrafo = pLongo.split(/\s+/).slice(0, 7).join(' ');
       achados.push({
         id: makeLocalId('par_longo', 1),
         secao: 'corpo',
         categoria: 'coerencia',
         severidade: 'sugestao',
         titulo: 'Parágrafo muito extenso',
-        trechoOriginal: pLongo.slice(0, 55),
+        trechoOriginal: inicioParagrafo,
         explicacao: 'Este parágrafo tem mais de 700 caracteres. Dividi-lo em dois parágrafos objetivos melhora a legibilidade e a compreensão administrativa.',
         origem: 'local',
       });
@@ -517,11 +536,14 @@ export function executarAuditoriaLocalDocumento(
 }
 
 /**
- * Deduplica e mescla apontamentos locais + IA priorizando severidade (erro -> atencao -> sugestao).
+ * Deduplica e mescla apontamentos locais + IA ordenando estritamente na ordem de leitura do documento
+ * (Cabeçalho -> Destinatário -> Assunto -> Vocativo -> Corpo na ordem real dos parágrafos -> Fecho -> Assinatura),
+ * garantindo que os balões numerados (1, 2, 3...) nunca cruzem linhas ou fiquem fora de sequência.
  */
 export function mesclarApontamentosAuditoria(
   locais: ApontamentoAuditoria[],
-  daIa: ApontamentoAuditoria[]
+  daIa: ApontamentoAuditoria[],
+  textoCorpoReferencia?: string
 ): ApontamentoAuditoria[] {
   const result: ApontamentoAuditoria[] = [];
   const seenKeys = new Set<string>();
@@ -538,7 +560,7 @@ export function mesclarApontamentosAuditoria(
     if (
       item.trechoOriginal &&
       item.sugestaoCorrecao &&
-      item.trechoOriginal.trim() === item.sugestaoCorrecao.trim()
+      item.trechoOriginal.trim().toLowerCase() === item.sugestaoCorrecao.trim().toLowerCase()
     ) {
       continue;
     }
@@ -563,9 +585,26 @@ export function mesclarApontamentosAuditoria(
     assinatura: 6,
   };
 
+  const corpoLower = stripRichSyntax(textoCorpoReferencia || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+
+  const getCorpoOffset = (a: ApontamentoAuditoria): number => {
+    if (a.secao !== 'corpo' || !corpoLower || !a.trechoOriginal) return Number.MAX_SAFE_INTEGER;
+    const needle = stripRichSyntax(a.trechoOriginal).toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!needle) return Number.MAX_SAFE_INTEGER;
+    const idx = corpoLower.indexOf(needle);
+    return idx !== -1 ? idx : Number.MAX_SAFE_INTEGER - 1;
+  };
+
   return result.sort((a, b) => {
     if (secWeight[a.secao] !== secWeight[b.secao]) {
       return secWeight[a.secao] - secWeight[b.secao];
+    }
+    if (a.secao === 'corpo' && corpoLower) {
+      const offA = getCorpoOffset(a);
+      const offB = getCorpoOffset(b);
+      if (offA !== offB) return offA - offB;
     }
     return sevWeight[a.severidade] - sevWeight[b.severidade];
   });
@@ -583,10 +622,38 @@ function escapeHtmlAttr(str: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function buildSnippetRegex(cleanSnippet: string, allowInlineTags: boolean): RegExp {
+  const tokenPattern = (tok: string): string =>
+    escapeRegExp(escapeHtmlAttr(tok))
+      .replace(/[-–—]/g, '(?:-|–|—|&ndash;|&mdash;)')
+      .replace(/["“”]/g, '(?:&quot;|"|“|”)')
+      .replace(/['‘’]/g, "(?:'|&#39;|&apos;|‘|’)");
+
+  const separator = allowInlineTags
+    ? '(?:\\s|&nbsp;|<\\/?(?:strong|b|em|i|u|s|span|small)\\b[^>]*>)+'
+    : '(?:\\s|&nbsp;)+';
+
+  const core = cleanSnippet.split(' ').map(tokenPattern).join(separator);
+
+  const firstAlnum = /[A-Za-zÀ-ÿ0-9]/.test(cleanSnippet[0]);
+  const lastAlnum = /[A-Za-zÀ-ÿ0-9]/.test(cleanSnippet[cleanSnippet.length - 1]);
+  const bounded =
+    (firstAlnum ? '(?<![A-Za-zÀ-ÿ0-9])' : '') +
+    core +
+    (lastAlnum ? '(?![A-Za-zÀ-ÿ0-9])' : '');
+
+  try {
+    return new RegExp(bounded, 'i');
+  } catch {
+    return new RegExp(core, 'i');
+  }
+}
+
 /**
- * Injeta marcações interativas (<mark data-audit-id="...">) diretamente nos segmentos
- * de texto do HTML da prévia A4, sem quebrar nenhuma tag HTML existente.
- * Usado EXCLUSIVAMENTE na prévia interativa em tela (nunca na impressão/PDF/Word).
+ * Injeta marcações interativas (<mark data-audit-id="..."> + pino numerado <sup data-audit-id="...">)
+ * diretamente nos trechos exatos do HTML da prévia A4, respeitando fronteiras de palavra
+ * e tolerando tags inline (<strong>, <em>, <u>) sem jamais quebrar o HTML.
+ * Usado EXCLUSIVAMENTE na visualização interativa em tela (nunca na impressão/PDF/Word).
  */
 export function injectAuditHighlightsIntoHtml(
   html: string,
@@ -598,22 +665,45 @@ export function injectAuditHighlightsIntoHtml(
     return { html, matchedIds };
   }
 
-  // Divide HTML em tokens [tag] vs [texto puro] para nunca tocar em atributos/tags
   let currentHtml = html;
 
   for (const { item, numero } of apontamentosCorpo) {
     if (item.resolvido || item.ignorado) continue;
-    const rawSnippet = (item.trechoOriginal || '').trim();
+    const rawSnippet = stripRichSyntax(item.trechoOriginal || '').trim();
     if (!rawSnippet || rawSnippet.length < 2) continue;
 
-    // Permite espaços flexíveis no texto HTML (&nbsp; ou quebras)
     const cleanSnippet = rawSnippet.replace(/\s+/g, ' ');
-    const escapedTokens = cleanSnippet
-      .split(' ')
-      .map(tok => escapeRegExp(escapeHtmlAttr(tok)))
-      .join('(?:\\s|&nbsp;)+');
-    const regex = new RegExp(escapedTokens, 'i');
+    const isActive = activeAuditId === item.id;
+    const styleBase =
+      item.severidade === 'erro'
+        ? isActive
+          ? 'background:#fecdd3;color:#881337;border-bottom:2px solid #e11d48;box-shadow:0 0 0 2px rgba(225,29,72,0.28);'
+          : 'background:#ffe4e6;color:#9f1239;border-bottom:2px solid #f43f5e;'
+        : item.severidade === 'atencao'
+        ? isActive
+          ? 'background:#fde68a;color:#78350f;border-bottom:2px solid #d97706;box-shadow:0 0 0 2px rgba(217,119,6,0.28);'
+          : 'background:#fef3c7;color:#92400e;border-bottom:2px solid #f59e0b;'
+        : isActive
+        ? 'background:#bae6fd;color:#0c4a6e;border-bottom:2px solid #0284c7;box-shadow:0 0 0 2px rgba(2,132,199,0.28);'
+        : 'background:#e0f2fe;color:#075985;border-bottom:2px solid #38bdf8;';
 
+    const badgeBg =
+      item.severidade === 'erro'
+        ? '#e11d48'
+        : item.severidade === 'atencao'
+        ? '#d97706'
+        : '#0284c7';
+
+    const buildHighlightMarkup = (matchedText: string) =>
+      `<mark data-audit-id="${escapeHtmlAttr(item.id)}" ` +
+      `title="${escapeHtmlAttr(`#${numero} ${item.titulo} — Clique para abrir balão`)}" ` +
+      `style="${styleBase}padding:0 2px;border-radius:3px;cursor:pointer;position:relative;transition:all .15s;">` +
+      `${matchedText}` +
+      `<sup data-audit-id="${escapeHtmlAttr(item.id)}" style="display:inline-flex;align-items:center;justify-content:center;margin-left:2px;min-width:14px;height:14px;padding:0 3px;border-radius:9999px;background:${badgeBg};color:#ffffff;font-family:ui-sans-serif,system-ui,sans-serif;font-size:9px;font-weight:700;line-height:1;vertical-align:super;cursor:pointer;">${numero}</sup>` +
+      `</mark>`;
+
+    // Passada 1: busca precisa dentro de um único nó de texto (com fronteiras de palavra)
+    const regexNode = buildSnippetRegex(cleanSnippet, false);
     const parts = currentHtml.split(/(<[^>]+>)/g);
     let insideMark = false;
     let replaced = false;
@@ -628,41 +718,12 @@ export function injectAuditHighlightsIntoHtml(
       }
       if (insideMark || replaced) continue;
 
-      const match = regex.exec(part);
+      const match = regexNode.exec(part);
       if (match) {
         const matchedText = match[0];
-        const isActive = activeAuditId === item.id;
-        const styleBase =
-          item.severidade === 'erro'
-            ? isActive
-              ? 'background:#fecdd3;color:#881337;border-bottom:2px solid #e11d48;box-shadow:0 0 0 2px rgba(225,29,72,0.28);'
-              : 'background:#ffe4e6;color:#9f1239;border-bottom:2px solid #f43f5e;'
-            : item.severidade === 'atencao'
-            ? isActive
-              ? 'background:#fde68a;color:#78350f;border-bottom:2px solid #d97706;box-shadow:0 0 0 2px rgba(217,119,6,0.28);'
-              : 'background:#fef3c7;color:#92400e;border-bottom:2px solid #f59e0b;'
-            : isActive
-            ? 'background:#bae6fd;color:#0c4a6e;border-bottom:2px solid #0284c7;box-shadow:0 0 0 2px rgba(2,132,199,0.28);'
-            : 'background:#e0f2fe;color:#075985;border-bottom:2px solid #38bdf8;';
-
-        const badgeBg =
-          item.severidade === 'erro'
-            ? '#e11d48'
-            : item.severidade === 'atencao'
-            ? '#d97706'
-            : '#0284c7';
-
-        const replacement =
-          `<mark data-audit-id="${escapeHtmlAttr(item.id)}" ` +
-          `title="${escapeHtmlAttr(`#${numero} ${item.titulo} — Clique para abrir balão`)}" ` +
-          `style="${styleBase}padding:0 2px;border-radius:3px;cursor:pointer;position:relative;transition:all .15s;">` +
-          `${matchedText}` +
-          `<sup data-audit-id="${escapeHtmlAttr(item.id)}" style="display:inline-flex;align-items:center;justify-content:center;margin-left:2px;min-width:14px;height:14px;padding:0 3px;border-radius:9999px;background:${badgeBg};color:#ffffff;font-family:ui-sans-serif,system-ui,sans-serif;font-size:9px;font-weight:700;line-height:1;vertical-align:super;cursor:pointer;">${numero}</sup>` +
-          `</mark>`;
-
         parts[i] =
           part.slice(0, match.index) +
-          replacement +
+          buildHighlightMarkup(matchedText) +
           part.slice(match.index + matchedText.length);
         matchedIds.add(item.id);
         replaced = true;
@@ -671,6 +732,41 @@ export function injectAuditHighlightsIntoHtml(
 
     if (replaced) {
       currentHtml = parts.join('');
+      continue;
+    }
+
+    // Passada 2: tolera tags inline (<strong>, <em>, <u>, <span>) no meio do trecho sem cruzar blocos ou <mark>
+    const regexCrossInline = buildSnippetRegex(cleanSnippet, true);
+    const segments = currentHtml.split(/(<mark\b[^>]*>[\s\S]*?<\/mark>)/gi);
+    for (let s = 0; s < segments.length; s++) {
+      const seg = segments[s];
+      if (!seg || /^<mark\b/i.test(seg)) continue;
+      const mCross = regexCrossInline.exec(seg);
+      if (mCross && mCross[0]) {
+        const matchedSlice = mCross[0];
+        // Garante equilíbrio de tags inline dentro do recorte para não quebrar a árvore DOM
+        const openTags = (matchedSlice.match(/<(strong|b|em|i|u|s|span|small)\b[^>]*>/gi) || []).length;
+        const closeTags = (matchedSlice.match(/<\/(strong|b|em|i|u|s|span|small)>/gi) || []).length;
+        if (openTags === closeTags) {
+          segments[s] =
+            seg.slice(0, mCross.index) +
+            buildHighlightMarkup(matchedSlice) +
+            seg.slice(mCross.index + matchedSlice.length);
+        } else {
+          // Quando a tag inline começa antes ou termina depois, ancora apenas o pino numerado ao final sem quebrar a tag
+          segments[s] =
+            seg.slice(0, mCross.index + matchedSlice.length) +
+            `<sup data-audit-id="${escapeHtmlAttr(item.id)}" title="${escapeHtmlAttr(`#${numero} ${item.titulo} — Clique para abrir balão`)}" style="display:inline-flex;align-items:center;justify-content:center;margin-left:2px;min-width:14px;height:14px;padding:0 3px;border-radius:9999px;background:${badgeBg};color:#ffffff;font-family:ui-sans-serif,system-ui,sans-serif;font-size:9px;font-weight:700;line-height:1;vertical-align:super;cursor:pointer;">${numero}</sup>` +
+            seg.slice(mCross.index + matchedSlice.length);
+        }
+        matchedIds.add(item.id);
+        replaced = true;
+        break;
+      }
+    }
+
+    if (replaced) {
+      currentHtml = segments.join('');
     }
   }
 
@@ -679,43 +775,76 @@ export function injectAuditHighlightsIntoHtml(
 
 /**
  * Substitui de forma segura a primeira ocorrência de trechoOriginal por sugestaoCorrecao
- * no texto bruto do Redator, preservando diretivas {{p:...}} intactas.
+ * no texto bruto do Redator, respeitando fronteiras de palavra e preservando diretivas {{p:...}}.
  */
 export function aplicarCorrecaoNoTextoBruto(
   textoAtual: string,
   trechoOriginal: string,
   sugestaoCorrecao: string
 ): { atualizado: string; aplicado: boolean } {
-  const orig = (trechoOriginal || '').trim();
+  const orig = stripRichSyntax(trechoOriginal || '').trim();
   const sug = (sugestaoCorrecao || '').trim();
-  if (!orig || !sug || orig === sug) {
+  if (!orig || !sug || orig.toLowerCase() === sug.toLowerCase()) {
     return { atualizado: textoAtual, aplicado: false };
   }
 
-  const idxExact = textoAtual.indexOf(orig);
-  if (idxExact !== -1) {
-    return {
-      atualizado:
-        textoAtual.slice(0, idxExact) +
-        sug +
-        textoAtual.slice(idxExact + orig.length),
-      aplicado: true,
-    };
+  const firstAlnum = /[A-Za-zÀ-ÿ0-9]/.test(orig[0]);
+  const lastAlnum = /[A-Za-zÀ-ÿ0-9]/.test(orig[orig.length - 1]);
+
+  const tokenFlex = orig
+    .split(/\s+/)
+    .map(tok =>
+      escapeRegExp(tok)
+        .replace(/[-–—]/g, '[-–—]')
+        .replace(/["“”]/g, '["“”]')
+        .replace(/['‘’]/g, "['‘’]")
+    )
+    .join('\\s+');
+
+  const boundedSource =
+    (firstAlnum ? '(?<![A-Za-zÀ-ÿ0-9])' : '') +
+    tokenFlex +
+    (lastAlnum ? '(?![A-Za-zÀ-ÿ0-9])' : '');
+
+  // 1) Tenta primeiro correspondência sensível a maiúsculas/minúsculas com fronteira de palavra
+  try {
+    const exactRx = new RegExp(boundedSource);
+    if (exactRx.test(textoAtual)) {
+      return {
+        atualizado: textoAtual.replace(exactRx, sug),
+        aplicado: true,
+      };
+    }
+  } catch {
+    const idxExact = textoAtual.indexOf(orig);
+    if (idxExact !== -1) {
+      return {
+        atualizado:
+          textoAtual.slice(0, idxExact) +
+          sug +
+          textoAtual.slice(idxExact + orig.length),
+        aplicado: true,
+      };
+    }
   }
 
-  // Fallback: match case-insensitive preservando espaçamento flexível
-  const flexRegex = new RegExp(
-    orig
-      .split(/\s+/)
-      .map(escapeRegExp)
-      .join('\\s+'),
-    'i'
-  );
-  if (flexRegex.test(textoAtual)) {
-    return {
-      atualizado: textoAtual.replace(flexRegex, sug),
-      aplicado: true,
-    };
+  // 2) Fallback case-insensitive mantendo fronteira de palavra
+  try {
+    const flexRx = new RegExp(boundedSource, 'i');
+    if (flexRx.test(textoAtual)) {
+      return {
+        atualizado: textoAtual.replace(flexRx, sug),
+        aplicado: true,
+      };
+    }
+  } catch {
+    const simpleRx = new RegExp(tokenFlex, 'i');
+    if (simpleRx.test(textoAtual)) {
+      return {
+        atualizado: textoAtual.replace(simpleRx, sug),
+        aplicado: true,
+      };
+    }
   }
 
   return { atualizado: textoAtual, aplicado: false };

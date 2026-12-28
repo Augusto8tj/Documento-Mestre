@@ -27,8 +27,10 @@ interface PositionedBalloon {
   id: string;
   numero: number;
   item: ApontamentoAuditoria;
+  hasAnchor: boolean;
   anchorX: number;
   anchorY: number;
+  paperRightX: number;
   balloonTop: number;
   balloonConnectY: number;
   railLeft: number;
@@ -50,11 +52,60 @@ interface LetterheadAuditOverlayProps {
 }
 
 /**
+ * Resolve o retângulo exato de ancoragem de um elemento no documento A4:
+ * - Prioriza pinos circulares (<sup data-audit-id>) e botões de seção (<button data-audit-id>)
+ *   para evitar caixas multi-linha de <mark> que deslocam a seta para fora da linha real.
+ * - Caso o elemento seja um <mark> multi-linha, usa o último ClientRect (onde o pino termina)
+ *   em vez da caixa agregada do parágrafo inteiro.
+ */
+function resolveExactTargetRect(
+  paperEl: HTMLElement,
+  entry: LetterheadAuditEntry
+): DOMRect | null {
+  const safeId = entry.item.id.replace(/["\\]/g, '\\$&');
+
+  const pinEl = paperEl.querySelector<HTMLElement>(`sup[data-audit-id="${safeId}"]`);
+  if (pinEl) {
+    const r = pinEl.getBoundingClientRect();
+    if (r.width > 0 || r.height > 0) return r;
+  }
+
+  const btnEl = paperEl.querySelector<HTMLElement>(`button[data-audit-id="${safeId}"]`);
+  if (btnEl) {
+    const r = btnEl.getBoundingClientRect();
+    if (r.width > 0 || r.height > 0) return r;
+  }
+
+  const genericEl = paperEl.querySelector<HTMLElement>(`[data-audit-id="${safeId}"]`);
+  if (genericEl) {
+    const rects = genericEl.getClientRects();
+    if (rects.length > 0) {
+      const lastRect = rects[rects.length - 1];
+      if (lastRect.width > 0 || lastRect.height > 0) return lastRect;
+    }
+    const r = genericEl.getBoundingClientRect();
+    if (r.width > 0 || r.height > 0) return r;
+  }
+
+  const sectionEl = paperEl.querySelector<HTMLElement>(
+    `[data-audit-section="${entry.item.secao}"]`
+  );
+  if (sectionEl) {
+    const r = sectionEl.getBoundingClientRect();
+    if (r.width > 0 || r.height > 0) return r;
+  }
+
+  return null;
+}
+
+/**
  * Camada interativa de balões flutuantes para a "Visualização de Impressão Oficial" (fundo escuro).
- * - Calcula em tempo real as coordenadas de cada trecho grifado (<mark data-audit-id>) ou marcador de seção
- *   dentro da folha A4 branca.
- * - Posiciona os balões na margem escura ao lado da folha sem sobreposição (collision avoidance).
- * - Desenha setas/linhas SVG conectando cada balão exatamente ao ponto correspondente dentro do documento.
+ * - Calcula em tempo real as coordenadas exatas do pino (<sup data-audit-id>) ou marcador de seção
+ *   (<button data-audit-id>) dentro da folha A4 branca.
+ * - Posiciona os balões na margem escura ao lado da folha sem sobreposição (collision avoidance),
+ *   compensando o deslocamento vertical real do rail (`railOffsetY`).
+ * - Roteia as setas SVG saindo horizontalmente até a borda direita da folha A4 e curvando somente
+ *   na margem escura — nunca cruzando diagonalmente sobre parágrafos não relacionados.
  * - Marcado estritamente com `no-print` para NUNCA contaminar impressão ou PDF.
  */
 export const LetterheadAuditOverlay: React.FC<LetterheadAuditOverlayProps> = ({
@@ -96,8 +147,15 @@ export const LetterheadAuditOverlay: React.FC<LetterheadAuditOverlayProps> = ({
     }
 
     const railLeft = railRect.left - stageRect.left;
+    const railOffsetY = railRect.top - stageRect.top;
+    const paperLeftX = paperRect.left - stageRect.left;
+    const paperRightX = paperRect.right - stageRect.left;
+    const paperBottomInRail = Math.max(0, paperRect.bottom - railRect.top);
+    const CARD_ANCHOR_OFFSET_Y = 22;
+
     const rawItems: Array<{
       entry: LetterheadAuditEntry;
+      hasAnchor: boolean;
       anchorX: number;
       anchorY: number;
       desiredTop: number;
@@ -105,53 +163,61 @@ export const LetterheadAuditOverlay: React.FC<LetterheadAuditOverlayProps> = ({
     }> = [];
 
     for (const entry of entries) {
-      const safeId = entry.item.id.replace(/["\\]/g, '\\$&');
-      const targetEl =
-        paperEl.querySelector<HTMLElement>(`[data-audit-id="${safeId}"]`) ||
-        paperEl.querySelector<HTMLElement>(`[data-audit-section="${entry.item.secao}"]`);
+      const targetRect = resolveExactTargetRect(paperEl, entry);
+      const hasAnchor = targetRect !== null;
 
-      let anchorX = paperRect.right - stageRect.left - 18;
-      let anchorY = 80;
+      let anchorX = paperRightX - 10;
+      let anchorY = paperRect.bottom - stageRect.top - 24;
 
-      if (targetEl) {
-        const tRect = targetEl.getBoundingClientRect();
+      if (targetRect) {
+        // Ancora no centro-direito exato do pino circular ou botão de seção
         anchorX = Math.min(
-          paperRect.right - stageRect.left - 6,
-          Math.max(paperRect.left - stageRect.left + 12, tRect.right - stageRect.left)
+          paperRightX - 4,
+          Math.max(paperLeftX + 10, targetRect.right - stageRect.left)
         );
-        anchorY = tRect.top + tRect.height / 2 - stageRect.top;
+        anchorY = targetRect.top + targetRect.height / 2 - stageRect.top;
       }
 
       const measuredHeight = cardRefs.current.get(entry.item.id)?.offsetHeight;
       const isExpanded = activeAuditId === entry.item.id;
-      const estimatedHeight = measuredHeight || (isExpanded ? 215 : 82);
+      const estimatedHeight = measuredHeight || (isExpanded ? 220 : 84);
 
       rawItems.push({
         entry,
+        hasAnchor,
         anchorX,
         anchorY,
-        desiredTop: Math.max(0, anchorY - 26),
+        desiredTop: hasAnchor
+          ? Math.max(0, anchorY - railOffsetY - CARD_ANCHOR_OFFSET_Y)
+          : Math.max(0, paperBottomInRail - 120),
         height: estimatedHeight,
       });
     }
 
-    // Ordena pela posição vertical real no documento para linhas conectoras limpas sem cruzamentos
-    rawItems.sort((a, b) => a.anchorY - b.anchorY || a.entry.numero - b.entry.numero);
+    // Ordena primeiro os ancorados pela coordenada Y real no documento (sem cruzamentos);
+    // eventuais itens sem âncora visual ficam agrupados no rodapé da coluna sem seta falsa.
+    rawItems.sort((a, b) => {
+      if (a.hasAnchor !== b.hasAnchor) return a.hasAnchor ? -1 : 1;
+      if (Math.abs(a.anchorY - b.anchorY) > 2) return a.anchorY - b.anchorY;
+      return a.entry.numero - b.entry.numero;
+    });
 
-    // Passo anti-colisão (top-down)
+    // Passo anti-colisão (top-down) mantendo cada balão o mais alinhado possível à sua âncora
     const GAP = 10;
     let cursorBottom = 0;
     const placed: PositionedBalloon[] = [];
 
     for (const item of rawItems) {
       const top = Math.max(item.desiredTop, cursorBottom);
-      const connectY = top + 24;
+      const connectY = railOffsetY + top + CARD_ANCHOR_OFFSET_Y;
       placed.push({
         id: item.entry.item.id,
         numero: item.entry.numero,
         item: item.entry.item,
+        hasAnchor: item.hasAnchor,
         anchorX: item.anchorX,
         anchorY: item.anchorY,
+        paperRightX,
         balloonTop: top,
         balloonConnectY: connectY,
         railLeft,
@@ -160,14 +226,14 @@ export const LetterheadAuditOverlay: React.FC<LetterheadAuditOverlayProps> = ({
     }
 
     setLayouts(placed);
-    setRailMinHeight(Math.max(paperEl.offsetHeight, cursorBottom + 24));
+    setRailMinHeight(Math.max(paperBottomInRail, cursorBottom + 28));
   };
 
   useLayoutEffect(() => {
     measurePositions();
-    // Segunda passada após o navegador pintar a altura expandida do card ativo
+    // Segunda e terceira passadas após pintura da altura expandida do card ativo e reflows
     const raf = window.requestAnimationFrame(() => measurePositions());
-    const timer = window.setTimeout(() => measurePositions(), 160);
+    const timer = window.setTimeout(() => measurePositions(), 180);
     return () => {
       window.cancelAnimationFrame(raf);
       window.clearTimeout(timer);
@@ -178,14 +244,30 @@ export const LetterheadAuditOverlay: React.FC<LetterheadAuditOverlayProps> = ({
   useEffect(() => {
     const paperEl = paperRef.current;
     const stageEl = stageRef.current;
+    const railEl = railRef.current;
     if (!paperEl || !stageEl) return;
 
     const ro = new ResizeObserver(() => measurePositions());
     ro.observe(paperEl);
     ro.observe(stageEl);
+    if (railEl) ro.observe(railEl);
+
+    // Recalcula após carregamento de imagens internas (ex.: Brasão oficial) ou web fonts
+    const onAssetLoad = () => measurePositions();
+    paperEl.addEventListener('load', onAssetLoad, true);
     window.addEventListener('resize', measurePositions);
+
+    let cancelled = false;
+    if (typeof document !== 'undefined' && 'fonts' in document && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) measurePositions();
+      });
+    }
+
     return () => {
+      cancelled = true;
       ro.disconnect();
+      paperEl.removeEventListener('load', onAssetLoad, true);
       window.removeEventListener('resize', measurePositions);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -202,61 +284,96 @@ export const LetterheadAuditOverlay: React.FC<LetterheadAuditOverlayProps> = ({
     activeIdx !== -1 ? entries[activeIdx] : entries.length > 0 ? entries[0] : null;
   const effectivePos = activeIdx !== -1 ? activeIdx + 1 : 1;
 
+  const anchoredLayouts = layouts.filter(l => l.hasAnchor);
+
   return (
     <>
-      {/* 1) LINHAS CONECTORAS SVG APONTANDO DO DOCUMENTO A4 PARA CADA BALÃO FLUTUANTE (DESKTOP lg+) */}
-      {layouts.length > 0 && (
+      {/* 1) LINHAS CONECTORAS SVG APONTANDO DO PINO EXATO NA FOLHA A4 PARA CADA BALÃO (DESKTOP lg+) */}
+      {anchoredLayouts.length > 0 && (
         <svg
           aria-hidden="true"
           className="no-print hidden lg:block pointer-events-none absolute inset-0 w-full h-full z-20 overflow-visible"
         >
-          {layouts.map(pos => {
+          {anchoredLayouts.map(pos => {
             const isFocused = activeAuditId === pos.id || hoveredId === pos.id;
             const colors = getSevColor(pos.item.severidade);
             const startX = pos.anchorX;
             const startY = pos.anchorY;
-            const endX = pos.railLeft - 2;
+            const endX = pos.railLeft - 4;
             const endY = pos.balloonConnectY;
-            const midX = startX + Math.max(24, (endX - startX) * 0.55);
-            const pathD = `M ${startX} ${startY} C ${midX} ${startY}, ${midX} ${endY}, ${endX} ${endY}`;
+
+            // Sai horizontalmente até a borda direita da folha A4 e curva SOMENTE na margem escura
+            const exitX = Math.min(endX - 10, Math.max(startX + 4, pos.paperRightX + 4));
+            const gutterMidX = exitX + Math.max(8, (endX - exitX) * 0.5);
+
+            const innerPaperSegment = `M ${startX} ${startY} L ${exitX} ${startY}`;
+            const gutterCurveSegment = `M ${exitX} ${startY} C ${gutterMidX} ${startY}, ${gutterMidX} ${endY}, ${endX} ${endY}`;
+            const fullPathD = `M ${startX} ${startY} L ${exitX} ${startY} C ${gutterMidX} ${startY}, ${gutterMidX} ${endY}, ${endX} ${endY}`;
 
             return (
-              <g key={pos.id} style={{ transition: 'opacity 150ms ease' }} opacity={isFocused ? 1 : 0.34}>
-                {/* Halo discreto quando ativo */}
+              <g key={pos.id} style={{ transition: 'opacity 150ms ease' }}>
+                {/* Halo luminoso completo quando ativo/hover */}
                 {isFocused && (
                   <path
-                    d={pathD}
+                    d={fullPathD}
                     fill="none"
                     stroke={colors.stroke}
-                    strokeWidth={5}
-                    strokeOpacity={0.22}
+                    strokeWidth={5.5}
+                    strokeOpacity={0.24}
                     strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
                 )}
-                {/* Linha conectora curva */}
+
+                {/* Trecho horizontal sobre o papel branco: super discreto quando inativo para não poluir a leitura */}
                 <path
-                  d={pathD}
+                  d={innerPaperSegment}
                   fill="none"
                   stroke={colors.stroke}
-                  strokeWidth={isFocused ? 2.2 : 1.3}
-                  strokeDasharray={isFocused ? undefined : '4 3'}
+                  strokeWidth={isFocused ? 2.1 : 1.1}
+                  strokeDasharray={isFocused ? undefined : '3 3'}
+                  strokeOpacity={isFocused ? 0.95 : 0.18}
                   strokeLinecap="round"
                 />
-                {/* Ponto-âncora exato dentro do documento */}
+
+                {/* Trecho curvo na margem escura até o balão */}
+                <path
+                  d={gutterCurveSegment}
+                  fill="none"
+                  stroke={colors.stroke}
+                  strokeWidth={isFocused ? 2.2 : 1.35}
+                  strokeDasharray={isFocused ? undefined : '4 3'}
+                  strokeOpacity={isFocused ? 1 : 0.45}
+                  strokeLinecap="round"
+                />
+
+                {/* Halo pulsante sobre o pino exato dentro do documento quando focado */}
+                {isFocused && (
+                  <circle
+                    cx={startX}
+                    cy={startY}
+                    r={7}
+                    fill={colors.stroke}
+                    fillOpacity={0.22}
+                  />
+                )}
+
+                {/* Ponto-âncora exato sobre o pino dentro do documento */}
                 <circle
                   cx={startX}
                   cy={startY}
-                  r={isFocused ? 4.5 : 3}
+                  r={isFocused ? 4.2 : 2.6}
                   fill={colors.dot}
                   stroke="#ffffff"
-                  strokeWidth={1.5}
+                  strokeWidth={1.4}
+                  opacity={isFocused ? 1 : 0.7}
                 />
-                {/* Seta/ponto na chegada do balão */}
-                <circle
-                  cx={endX}
-                  cy={endY}
-                  r={isFocused ? 3.5 : 2.5}
+
+                {/* Ponta de seta voltada para o balão na margem escura */}
+                <polygon
+                  points={`${endX + 4},${endY} ${endX - 3},${endY - 3.6} ${endX - 3},${endY + 3.6}`}
                   fill={colors.stroke}
+                  opacity={isFocused ? 1 : 0.55}
                 />
               </g>
             );
@@ -345,6 +462,12 @@ export const LetterheadAuditOverlay: React.FC<LetterheadAuditOverlayProps> = ({
                       <span className="text-slate-400 truncate">
                         {AUDITORIA_SECAO_LABELS[item.secao]}
                       </span>
+                      {!pos.hasAnchor && (
+                        <>
+                          <span className="text-slate-500">·</span>
+                          <span className="text-slate-400 italic">Geral</span>
+                        </>
+                      )}
                       {isActive && (
                         <>
                           <span className="text-slate-500">·</span>
