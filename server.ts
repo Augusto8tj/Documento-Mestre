@@ -718,11 +718,21 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
   const data = String(doc.data || '').trim().slice(0, 120);
   const secretaria = String(doc.secretaria || '').trim().slice(0, 180);
   const departamento = String(doc.departamento || '').trim().slice(0, 180);
-  const destinatario = String(doc.destinatario || '').trim().slice(0, 400);
+  const destinatario = String(doc.destinatario || '').trim().slice(0, 600);
+  const totalDestinatarios = Math.max(0, Number(doc.totalDestinatarios || 0));
   const assunto = String(doc.assunto || '').trim().slice(0, 300);
   const referenciaDoc = String(doc.referenciaDoc || '').trim().slice(0, 200);
   const vocativo = String(doc.vocativo || '').trim().slice(0, 160);
-  const textoBruto = String(doc.texto || '').slice(0, 26000);
+  const textoOriginalFull = String(doc.texto || '');
+  const MAX_AUDIT_CHARS = 26000;
+  let textoTruncadoInfo = '';
+  let textoBruto = textoOriginalFull;
+  if (textoOriginalFull.length > MAX_AUDIT_CHARS) {
+    const sliceRaw = textoOriginalFull.slice(0, MAX_AUDIT_CHARS);
+    const lastBreak = Math.max(sliceRaw.lastIndexOf('\n\n'), sliceRaw.lastIndexOf('\n'));
+    textoBruto = lastBreak > MAX_AUDIT_CHARS * 0.75 ? sliceRaw.slice(0, lastBreak) : sliceRaw;
+    textoTruncadoInfo = `\n[NOTA: documento extenso (${textoOriginalFull.length} caracteres); trecho final omitido apenas por limite técnico — NÃO apontar o encerramento do trecho como texto incompleto]`;
+  }
   const fecho = String(doc.fecho || '').trim().slice(0, 160);
   const modoAssinatura = String(doc.modoAssinatura || 'INDIVIDUAL').trim().slice(0, 60);
   const signatario = String(doc.signatario || '').trim().slice(0, 160);
@@ -730,6 +740,9 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
   const matricula = String(doc.matricula || '').trim().slice(0, 40);
   const signatario2 = String(doc.signatario2 || '').trim().slice(0, 160);
   const cargo2 = String(doc.cargo2 || '').trim().slice(0, 180);
+  const membrosComissaoCount = Math.max(0, Number(doc.membrosComissaoCount || 0));
+  const membrosComissaoPreenchidos = Math.max(0, Number(doc.membrosComissaoPreenchidos || 0));
+  const membrosComissaoResumo = String(doc.membrosComissaoResumo || '').trim().slice(0, 600);
   const modoSeiAtivo = Boolean(doc.modoSeiAtivo);
   const processoSei = String(doc.processoSei || '').trim().slice(0, 80);
   const profundidade: 'rapida' | 'aprofundada' =
@@ -742,7 +755,7 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
         .slice(0, 10)
     : [];
 
-  // Remove sintaxe interna do editor ({{p:...}}, **, __, ~~, ==, ^^, ,,) para que a IA leia exatamente o texto final impresso na folha A4
+  // Remove sintaxe interna do editor ({{p:...}}, **, __, ~~, ==, ^^, ,, e divisórias de tabela) para que a IA leia o texto limpo impresso na folha A4
   const stripEditorMarkup = (raw: string): string =>
     String(raw || '')
       .replace(/\{\{p:[^}]*\}\}/g, '')
@@ -753,6 +766,7 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
       .replace(/\^\^([^\^\n]+)\^\^/g, '$1')
       .replace(/,,([^,\n]+),,/g, '$1')
       .replace(/\*([^*\n]+)\*/g, '$1')
+      .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/gm, '')
       .replace(/\r\n/g, '\n')
       .trim();
 
@@ -799,22 +813,36 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
         ? `NOTA SOBRE A ESPÉCIE (DESPACHO): Decisão ou encaminhamento em processo administrativo. Pode ser conciso e direto.`
         : `NOTA SOBRE A ESPÉCIE (${tipoLabel}): Correspondência oficial. Use "Respeitosamente," apenas para autoridades superiores (Prefeito, Juízes, Promotores, Presidente da Câmara, Governador, Ministros); para Secretários, Diretores, Chefes, Empresas ou pares, "Atenciosamente," é o correto pelo MRPR.`;
 
+  const ehAssinaturaComissao =
+    (modoAssinatura !== 'INDIVIDUAL' && modoAssinatura !== 'DUPLA_REFERENDO') ||
+    Boolean(membrosComissaoResumo);
+
+  const assinaturaLinha = ehAssinaturaComissao
+    ? `ASSINATURA COLETIVA (${modoAssinatura} — ${membrosComissaoPreenchidos}/${membrosComissaoCount || membrosComissaoPreenchidos} membros): ${
+        membrosComissaoResumo ||
+        (signatario ? `${signatario}${cargo ? ` — ${cargo}` : ''}` : '(em branco)')
+      }`
+    : `ASSINATURA (${modoAssinatura}): ${signatario || '(em branco)'}${cargo ? ` — ${cargo}` : ''}${matricula ? ` (Mat. ${matricula})` : ''}${signatario2 ? ` | 2º Signatário: ${signatario2}${cargo2 ? ` — ${cargo2}` : ''}` : ''}`;
+
+  const destinatarioRotulo =
+    totalDestinatarios > 1 ? `DESTINATÁRIO(S) (${totalDestinatarios})` : 'DESTINATÁRIO(S)';
+
   const documentoEstruturado = [
     `ESPÉCIE DOCUMENTAL: ${tipoLabel} (${tipoUpper})`,
     regrasEspecie,
     `NÚMERO: ${numero || 'A ser gerado automaticamente no momento da emissão (NÃO apontar como erro)'}`,
     `LOCAL E DATA: ${data || '(em branco)'}`,
     `ÓRGÃO EMISSOR: Prefeitura Municipal de Rio Claro – RJ — ${secretaria || '(não informada)'}${departamento ? ` / ${departamento}` : ''}`,
-    `DESTINATÁRIO(S): ${destinatario || (ehAtoNormativoOuSolene ? '(não aplicável a esta espécie)' : '(em branco)')}`,
+    `${destinatarioRotulo}: ${destinatario || (ehAtoNormativoOuSolene ? '(não aplicável a esta espécie)' : '(em branco)')}`,
     `ASSUNTO / EMENTA: ${assunto || '(em branco)'}`,
     referenciaDoc ? `REFERÊNCIA / PROCESSO: ${referenciaDoc}` : '',
     modoSeiAtivo || processoSei
       ? `MODO SEI-RJ: ${modoSeiAtivo ? 'ATIVO' : 'INATIVO'} | PROCESSO SEI: ${processoSei || '(ainda não vinculado)'}`
       : '',
     `VOCATIVO: ${vocativo || (ehAtoNormativoOuSolene ? '(não aplicável a esta espécie)' : '(em branco)')}`,
-    `--- CORPO DO TEXTO (parágrafos numerados apenas para sua referência; NÃO inclua [P1], [P2] no trechoOriginal) ---\n${corpoNumerado}\n--- FIM DO CORPO ---`,
+    `--- CORPO DO TEXTO (parágrafos numerados apenas para sua referência; NÃO inclua [P1], [P2] no trechoOriginal) ---\n${corpoNumerado}${textoTruncadoInfo}\n--- FIM DO CORPO ---`,
     `FECHO OFICIAL: ${fecho || '(em branco)'}`,
-    `ASSINATURA (${modoAssinatura}): ${signatario || '(em branco)'}${cargo ? ` — ${cargo}` : ''}${matricula ? ` (Mat. ${matricula})` : ''}${signatario2 ? ` | 2º Signatário: ${signatario2}${cargo2 ? ` — ${cargo2}` : ''}` : ''}`,
+    assinaturaLinha,
   ]
     .filter(Boolean)
     .join('\n');
@@ -877,20 +905,62 @@ RESPONDA APENAS COM JSON PURO (sem markdown):
       .replace(/^```(?:json)?\s*/i, '')
       .replace(/\s*```$/i, '')
       .trim();
-    try {
-      return JSON.parse(cleaned);
-    } catch {
-      const start = cleaned.indexOf('{');
-      const end = cleaned.lastIndexOf('}');
-      if (start !== -1 && end > start) {
-        try {
-          return JSON.parse(cleaned.slice(start, end + 1));
-        } catch {
-          return null;
+    const parseCandidate = (s: string): any | null => {
+      try {
+        const obj = JSON.parse(s);
+        return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
+      } catch {
+        return null;
+      }
+    };
+    const direct = parseCandidate(cleaned);
+    if (direct) return direct;
+
+    const start = cleaned.indexOf('{');
+    if (start === -1) return null;
+    const end = cleaned.lastIndexOf('}');
+    if (end > start) {
+      const sliced = parseCandidate(cleaned.slice(start, end + 1));
+      if (sliced) return sliced;
+    }
+
+    // Recuperação de JSON truncado no meio do array "apontamentos" (ex.: resposta longa que bateu no limite de tokens)
+    const partial = cleaned.slice(start);
+    const apIdx = partial.indexOf('"apontamentos"');
+    if (apIdx !== -1) {
+      const arrStart = partial.indexOf('[', apIdx);
+      if (arrStart !== -1) {
+        let lastValidObjEnd = -1;
+        let depth = 0;
+        let inStr = false;
+        let escaped = false;
+        for (let i = arrStart + 1; i < partial.length; i++) {
+          const ch = partial[i];
+          if (inStr) {
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inStr = false;
+            continue;
+          }
+          if (ch === '"') inStr = true;
+          else if (ch === '{') depth += 1;
+          else if (ch === '}') {
+            depth -= 1;
+            if (depth === 0) lastValidObjEnd = i;
+          }
+        }
+        if (lastValidObjEnd > arrStart) {
+          const repaired = `${partial.slice(0, lastValidObjEnd + 1)}]}`;
+          const salvaged = parseCandidate(repaired);
+          if (salvaged) return salvaged;
+        } else {
+          const emptyArrRepaired = `${partial.slice(0, arrStart + 1)}]}`;
+          const salvaged = parseCandidate(emptyArrRepaired);
+          if (salvaged) return salvaged;
         }
       }
-      return null;
     }
+    return null;
   };
 
   // Normalização para validação de ancoragem real (garante que o trecho citado pela IA REALMENTE existe no documento)
@@ -963,7 +1033,7 @@ RESPONDA APENAS COM JSON PURO (sem markdown):
     /^(?:substituir|substitua|corrigir|corrija|alterar|altere|inserir|insira|informar|informe|preencher|preencha|adicionar|adicione|verificar|verifique|remover|remova|revisar|revise|melhorar|melhore|especificar|especifique)\b/i;
 
   const PHANTOM_COMPLAINT_RX =
-    /(?:ainda\s+n[ãa]o\s+numerado|n[uú]mero\s+(?:do\s+documento\s+)?(?:em\s+branco|ausente|n[ãa]o\s+informado)|falta\s+(?:o\s+)?n[uú]mero\s+(?:do\s+)?(?:of[ií]cio|memorando|documento)|_MASCARADO_|\[P\d+\])/i;
+    /(?:ainda\s+n[ãa]o\s+numerado|n[uú]mero\s+(?:do\s+documento\s+)?(?:em\s+branco|ausente|n[ãa]o\s+informado)|falta\s+(?:o\s+)?n[uú]mero\s+(?:do\s+)?(?:of[ií]cio|memorando|documento)|_MASCARADO_|\[P\d+\]|omitid[oa]\s+apenas\s+por\s+limite\s+t[ée]cnico)/i;
 
   const secaoTextMap: Record<string, string> = {
     cabecalho: `${tipoLabel} ${numero} ${data} ${secretaria} ${departamento} ${processoSei} ${referenciaDoc}`.trim(),
@@ -972,14 +1042,15 @@ RESPONDA APENAS COM JSON PURO (sem markdown):
     vocativo,
     corpo: textoLimpo,
     fecho,
-    assinatura: `${signatario} ${cargo} ${matricula} ${signatario2} ${cargo2}`.trim(),
+    assinatura: `${signatario} ${cargo} ${matricula} ${signatario2} ${cargo2} ${membrosComissaoResumo}`.trim(),
   };
 
+  // Node 22+: usar res.on('close') (NÃO req.on('close'), que dispara ao concluir leitura do body!)
   const reqAbort = new AbortController();
-  const onClientClose = () => {
+  const onClientDisconnect = () => {
     if (!res.writableEnded) reqAbort.abort();
   };
-  req.on('close', onClientClose);
+  res.on('close', onClientDisconnect);
 
   try {
     const routed = await routeTextCompletion({
@@ -987,13 +1058,22 @@ RESPONDA APENAS COM JSON PURO (sem markdown):
       prompt: `AUDITE O DOCUMENTO ABAIXO E RETORNE APENAS O JSON:\n\n${piiGuard.masked}`,
       systemInstruction,
       temperature: 0.1,
-      maxTokens: profundidade === 'aprofundada' ? 1900 : 1250,
+      maxTokens: profundidade === 'aprofundada' ? 2600 : 1350,
       responseFormatJson: true,
       disableThinking: true,
-      timeoutMs: profundidade === 'aprofundada' ? 22000 : 14000,
-      maxTotalMs: profundidade === 'aprofundada' ? 42000 : 26000,
+      timeoutMs: profundidade === 'aprofundada' ? 24000 : 14000,
+      ollamaTimeoutMs: profundidade === 'aprofundada' ? 48000 : 30000,
+      maxTotalMs: profundidade === 'aprofundada' ? 50000 : 28000,
       maxAttempts: profundidade === 'aprofundada' ? 4 : 3,
       signal: reqAbort.signal,
+      validateResponse: (rawText) => {
+        const obj = extractJsonObject(rawText);
+        return Boolean(
+          obj &&
+            typeof obj === 'object' &&
+            (Array.isArray(obj.apontamentos) || typeof obj.resumoExecutivo === 'string')
+        );
+      },
     });
 
     if (reqAbort.signal.aborted || res.writableEnded) {
@@ -1212,6 +1292,8 @@ RESPONDA APENAS COM JSON PURO (sem markdown):
       custoZero: routed.custoZero,
       piiProtegido: piiGuard.maskedCount > 0,
       profundidade,
+      failoverUsed: Boolean(routed.failoverUsed),
+      modeloPrincipalAtivo: routerSnapshotMini.config.preferredModelKey || null,
       latencyMs: Math.max(1, Date.now() - tStart),
       cacheHit: false,
     };
@@ -1226,7 +1308,7 @@ RESPONDA APENAS COM JSON PURO (sem markdown):
       error: 'Erro interno ao auditar o documento pela IA. A auditoria local permanece ativa.',
     });
   } finally {
-    req.off('close', onClientClose);
+    res.off('close', onClientDisconnect);
   }
 });
 

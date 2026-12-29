@@ -2650,7 +2650,6 @@ export default function App() {
   const [auditElapsedSec, setAuditElapsedSec] = useState<number>(0);
   const auditAbortControllerRef = useRef<AbortController | null>(null);
   const auditRequestSeqRef = useRef<number>(0);
-  const auditClientCacheRef = useRef<Map<string, DocumentoAuditoriaResultado>>(new Map());
   const suppressAuditAutoClearRef = useRef<boolean>(false);
   const prevAuditDocIdentityRef = useRef<string>('');
   const prevAuditTextRef = useRef<string>('');
@@ -13583,31 +13582,62 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
   // ===========================================================================
   // ETAPA 05 — CONFERÊNCIA DA IA (AUDITORIA DOCUMENTAL + BALÕES NA PRÉVIA A4)
   // ===========================================================================
+  const membrosComissaoResumoAudit = useMemo(() => {
+    if (redatorModoAssinatura === 'INDIVIDUAL' || redatorModoAssinatura === 'DUPLA_REFERENDO') {
+      return '';
+    }
+    return redatorMembrosComissao
+      .filter(m => m.nome.trim())
+      .map(m => {
+        const parts = [m.nome.trim()];
+        if (m.funcao.trim()) parts.push(m.funcao.trim());
+        else if (m.cargoEfetivo.trim()) parts.push(m.cargoEfetivo.trim());
+        if (m.matricula.trim()) parts.push(`Mat. ${m.matricula.trim()}`);
+        return parts.join(' — ');
+      })
+      .join(' | ');
+  }, [redatorModoAssinatura, redatorMembrosComissao]);
+
   const currentAuditFingerprint = useMemo(
     () =>
       computeAuditoriaDocFingerprint({
         tipoDocumento: redatorTipo,
         numero: redatorNumero,
+        data: redatorData,
         destinatario: destinatarioCombinadoTexto || redatorDestinatario,
         assunto: redatorAssunto,
+        referenciaDoc: redatorReferenciaDoc,
         vocativo: redatorVocativo,
         texto: redatorTexto,
         fecho: redatorFecho,
+        modoAssinatura: redatorModoAssinatura,
         signatario: redatorSignatario,
         cargo: redatorCargo,
+        signatario2:
+          redatorModoAssinatura === 'DUPLA_REFERENDO' ? redatorSegundoSignatario : undefined,
+        cargo2: redatorModoAssinatura === 'DUPLA_REFERENDO' ? redatorSegundoCargo : undefined,
+        membrosComissaoResumo: membrosComissaoResumoAudit,
+        modoSeiAtivo: redatorModoSei,
         processoSei: redatorProcessoSei,
       }),
     [
       redatorTipo,
       redatorNumero,
+      redatorData,
       destinatarioCombinadoTexto,
       redatorDestinatario,
       redatorAssunto,
+      redatorReferenciaDoc,
       redatorVocativo,
       redatorTexto,
       redatorFecho,
+      redatorModoAssinatura,
       redatorSignatario,
       redatorCargo,
+      redatorSegundoSignatario,
+      redatorSegundoCargo,
+      membrosComissaoResumoAudit,
+      redatorModoSei,
       redatorProcessoSei,
     ]
   );
@@ -13846,6 +13876,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       cargo2: redatorModoAssinatura === 'DUPLA_REFERENDO' ? redatorSegundoCargo : undefined,
       membrosComissaoCount: redatorMembrosComissao.length,
       membrosComissaoPreenchidos: redatorMembrosComissao.filter(m => m.nome.trim()).length,
+      membrosComissaoResumo: membrosComissaoResumoAudit || undefined,
       modoSeiAtivo: redatorModoSei,
       processoSei: redatorProcessoSei,
       processoSeiValido: isValidProcessoSei(redatorProcessoSei),
@@ -13908,32 +13939,8 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       return;
     }
 
-    // Cache instantâneo por assinatura exata do documento + profundidade
-    const clientCacheKey = `${docFingerprint}|${profundidadeEfetiva}`;
-    if (!forcarNova) {
-      const cached = auditClientCacheRef.current.get(clientCacheKey);
-      if (cached) {
-        const refreshedCached: DocumentoAuditoriaResultado = {
-          ...cached,
-          apontamentos: cached.apontamentos.map(a => ({ ...a, resolvido: false, ignorado: false })),
-          auditadoEm,
-          cacheHit: true,
-          emProgressoIA: false,
-        };
-        setIsAuditingDocument(false);
-        setRedatorAuditoriaResultado(refreshedCached);
-        if (refreshedCached.apontamentos.length > 0) {
-          setRedatorActiveAuditId(refreshedCached.apontamentos[0].id);
-          scrollPreviewToAuditId(refreshedCached.apontamentos[0].id);
-        } else {
-          setRedatorActiveAuditId(null);
-        }
-        showToast('Conferência carregada instantaneamente (documento sem alterações).');
-        return;
-      }
-    }
-
     // ENTREGA EM 2 TEMPOS — ETAPA 1 (0ms): limpa balões antigos e exibe imediatamente os achados locais
+    // (O cache inteligente fica centralizado no servidor com chave por documento + profundidade + modelo Principal ativo)
     setRedatorAuditoriaResultado({
       veredito: calcularVeredito(locaisOrdenados),
       resumoExecutivo:
@@ -14009,19 +14016,12 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         piiProtegido: Boolean(data.piiProtegido),
         somenteLocal: false,
         profundidade: profundidadeEfetiva,
+        failoverUsed: Boolean(data.failoverUsed),
         latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
         cacheHit: Boolean(data.cacheHit),
         docFingerprint,
         emProgressoIA: false,
       };
-
-      // Salva no cache LRU do cliente (máx. 25 documentos)
-      auditClientCacheRef.current.delete(clientCacheKey);
-      auditClientCacheRef.current.set(clientCacheKey, resultadoFinal);
-      if (auditClientCacheRef.current.size > 25) {
-        const oldest = auditClientCacheRef.current.keys().next().value;
-        if (oldest) auditClientCacheRef.current.delete(oldest);
-      }
 
       setRedatorAuditoriaResultado(resultadoFinal);
 
@@ -14029,11 +14029,17 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         setRedatorActiveAuditId(mesclados[0].id);
         scrollPreviewToAuditId(mesclados[0].id);
         showToast(
-          `Conferência da IA concluída: ${mesclados.length} apontamento(s) mapeado(s) na prévia A4.`
+          data.cacheHit
+            ? `Conferência carregada instantaneamente: ${mesclados.length} apontamento(s) mapeado(s).`
+            : `Conferência da IA concluída: ${mesclados.length} apontamento(s) mapeado(s) na prévia A4.`
         );
       } else {
         setRedatorActiveAuditId(null);
-        showToast('Conferência da IA concluída: documento pronto para emissão.');
+        showToast(
+          data.cacheHit
+            ? 'Conferência carregada instantaneamente: documento pronto para emissão.'
+            : 'Conferência da IA concluída: documento pronto para emissão.'
+        );
       }
     } catch (err: any) {
       if (reqSeq !== auditRequestSeqRef.current || err?.name === 'AbortError') {
@@ -14120,13 +14126,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     const updatedFp = computeAuditoriaDocFingerprint({
       tipoDocumento: redatorTipo,
       numero: redatorNumero,
+      data: redatorData,
       destinatario: destinatarioCombinadoTexto || redatorDestinatario,
       assunto: nextAssunto,
+      referenciaDoc: redatorReferenciaDoc,
       vocativo: nextVocativo,
       texto: nextTexto,
       fecho: nextFecho,
+      modoAssinatura: redatorModoAssinatura,
       signatario: redatorSignatario,
       cargo: redatorCargo,
+      signatario2:
+        redatorModoAssinatura === 'DUPLA_REFERENDO' ? redatorSegundoSignatario : undefined,
+      cargo2: redatorModoAssinatura === 'DUPLA_REFERENDO' ? redatorSegundoCargo : undefined,
+      membrosComissaoResumo: membrosComissaoResumoAudit,
+      modoSeiAtivo: redatorModoSei,
       processoSei: redatorProcessoSei,
     });
 
@@ -14210,13 +14224,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       const updatedFp = computeAuditoriaDocFingerprint({
         tipoDocumento: redatorTipo,
         numero: redatorNumero,
+        data: redatorData,
         destinatario: destinatarioCombinadoTexto || redatorDestinatario,
         assunto: nextAssunto,
+        referenciaDoc: redatorReferenciaDoc,
         vocativo: nextVocativo,
         texto: nextTexto,
         fecho: nextFecho,
+        modoAssinatura: redatorModoAssinatura,
         signatario: redatorSignatario,
         cargo: redatorCargo,
+        signatario2:
+          redatorModoAssinatura === 'DUPLA_REFERENDO' ? redatorSegundoSignatario : undefined,
+        cargo2: redatorModoAssinatura === 'DUPLA_REFERENDO' ? redatorSegundoCargo : undefined,
+        membrosComissaoResumo: membrosComissaoResumoAudit,
+        modoSeiAtivo: redatorModoSei,
         processoSei: redatorProcessoSei,
       });
 

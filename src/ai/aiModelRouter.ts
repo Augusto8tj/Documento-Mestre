@@ -126,8 +126,10 @@ export interface RouteCompletionOptions {
   responseFormatJson?: boolean;
   /** Permite forçar um modelo específico (ex.: teste unitário na Central Técnica) */
   forceModelKey?: string;
-  /** Override de timeout por tentativa */
+  /** Override de timeout por tentativa (modelos em nuvem) */
   timeoutMs?: number;
+  /** Timeout dedicado para modelos Ollama locais (absorve carregamento frio na VRAM sem derrubar o modelo Principal) */
+  ollamaTimeoutMs?: number;
   /** Permite ignorar o bloqueio do Google apenas se explicitamente solicitado no teste unitário */
   bypassPolicyForTest?: boolean;
   /** Para processos sigilosos (PAD/Sindicância), prioriza modelos do Ollama Local na fila */
@@ -142,6 +144,8 @@ export interface RouteCompletionOptions {
   maxAttempts?: number;
   /** Sinal de cancelamento (ex.: usuário clicou em Cancelar ou trocou de documento) */
   signal?: AbortSignal;
+  /** Validador opcional de formato da resposta (ex.: JSON válido) — se retornar false, aciona failover automático para o próximo modelo */
+  validateResponse?: (text: string) => boolean;
 }
 
 export interface RouteCompletionResult {
@@ -1524,9 +1528,14 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
   const maxAttempts = opts.maxAttempts && opts.maxAttempts > 0
     ? Math.min(candidates.length, opts.maxAttempts)
     : candidates.length;
-  const globalDeadline = opts.maxTotalMs && opts.maxTotalMs > 0
-    ? startedAt + opts.maxTotalMs
-    : null;
+  // Se o modelo #1 (ex.: Principal fixado pelo admin) for Ollama local, garante que o teto global comporte o tempo do Ollama + 1 failover em nuvem
+  const effectiveMaxTotalMs =
+    opts.maxTotalMs && opts.maxTotalMs > 0
+      ? candidates[0]?.provider === 'ollama' && opts.ollamaTimeoutMs
+        ? Math.max(opts.maxTotalMs, opts.ollamaTimeoutMs + 14000)
+        : opts.maxTotalMs
+      : null;
+  const globalDeadline = effectiveMaxTotalMs !== null ? startedAt + effectiveMaxTotalMs : null;
 
   for (let idx = 0; idx < maxAttempts; idx++) {
     if (opts.signal?.aborted) {
@@ -1543,7 +1552,7 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
     if (globalDeadline !== null) {
       const remainingGlobalMs = globalDeadline - Date.now();
       if (remainingGlobalMs < 2500) {
-        lastError = `Tempo máximo de resposta atingido (${Math.round((opts.maxTotalMs || 0) / 1000)}s).`;
+        lastError = `Tempo máximo de resposta atingido (${Math.round((effectiveMaxTotalMs || 0) / 1000)}s).`;
         break;
       }
     }
@@ -1552,12 +1561,12 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
     const tAttempt = Date.now();
 
     const baseAttemptTimeout =
-      opts.timeoutMs ??
-      (candidate.provider === 'ollama'
-        ? Math.max(routerConfig.requestTimeoutMs, 65000)
-        : candidate.provider === 'gemini' && candidate.modelId === 'gemini-4-hydrogen'
-        ? 11000
-        : routerConfig.requestTimeoutMs);
+      candidate.provider === 'ollama'
+        ? opts.ollamaTimeoutMs ?? Math.max(opts.timeoutMs ?? routerConfig.requestTimeoutMs, 45000)
+        : opts.timeoutMs ??
+          (candidate.provider === 'gemini' && candidate.modelId === 'gemini-4-hydrogen'
+            ? 11000
+            : routerConfig.requestTimeoutMs);
 
     const effectiveTimeoutMs =
       globalDeadline !== null
@@ -1575,6 +1584,12 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
         signal: opts.signal,
         timeoutMs: effectiveTimeoutMs,
       });
+
+      if (opts.validateResponse && !opts.validateResponse(result.text)) {
+        const formatErr: any = new Error('Resposta fora do formato estruturado esperado (JSON incompleto ou inválido).');
+        formatErr.isFormatValidationError = true;
+        throw formatErr;
+      }
 
       const nowIso = new Date().toISOString();
       candidate.status = 'online';
@@ -1642,12 +1657,15 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
       const errMsg = String(err?.message || err || 'Erro na chamada').slice(0, 180);
       lastError = errMsg;
 
-      candidate.failureCount += 1;
-      candidate.lastCheckedAt = new Date().toISOString();
-      candidate.lastError = errMsg;
-      candidate.status = /404|401|403/i.test(errMsg) ? 'offline' : 'cooldown';
-      candidate.cooldownUntil =
-        candidate.status === 'cooldown' ? Date.now() + routerConfig.cooldownSeconds * 1000 : null;
+      // Erro pontual de formato JSON não deve derrubar o modelo principal para outras tarefas por 120s
+      if (!err?.isFormatValidationError) {
+        candidate.failureCount += 1;
+        candidate.lastCheckedAt = new Date().toISOString();
+        candidate.lastError = errMsg;
+        candidate.status = /404|401|403/i.test(errMsg) ? 'offline' : 'cooldown';
+        candidate.cooldownUntil =
+          candidate.status === 'cooldown' ? Date.now() + routerConfig.cooldownSeconds * 1000 : null;
+      }
 
       attempts.push({ modelKey: candidate.id, ok: false, latencyMs: attemptMs, error: errMsg });
       console.warn(`[Roteador IA] Failover após falha em ${candidate.id} (${attemptMs}ms): ${errMsg}`);

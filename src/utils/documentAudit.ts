@@ -62,6 +62,7 @@ export interface DocumentoAuditoriaPayload {
   cargo2?: string;
   membrosComissaoCount?: number;
   membrosComissaoPreenchidos?: number;
+  membrosComissaoResumo?: string;
   modoSeiAtivo: boolean;
   processoSei: string;
   processoSeiValido: boolean;
@@ -82,6 +83,7 @@ export interface DocumentoAuditoriaResultado {
   piiProtegido?: boolean;
   somenteLocal?: boolean;
   profundidade?: AuditoriaProfundidade;
+  failoverUsed?: boolean;
   latencyMs?: number;
   cacheHit?: boolean;
   docFingerprint?: string;
@@ -89,33 +91,47 @@ export interface DocumentoAuditoriaResultado {
 }
 
 /**
- * Gera uma assinatura rápida (FNV-1a) do conteúdo atual do documento para:
+ * Gera uma assinatura rápida (FNV-1a) do conteúdo e metadados completos do documento para:
  * 1) Garantir isolamento entre documentos (nunca misturar balões de outro expediente);
- * 2) Detectar se o texto mudou após a conferência;
- * 3) Permitir cache instantâneo quando o documento não foi alterado.
+ * 2) Detectar qualquer alteração em texto, data, referência, SEI ou assinatura/comissão;
+ * 3) Sincronizar o aviso de conferência desatualizada com precisão.
  */
 export function computeAuditoriaDocFingerprint(fields: {
   tipoDocumento: string;
   numero: string;
+  data?: string;
   destinatario: string;
   assunto: string;
+  referenciaDoc?: string;
   vocativo: string;
   texto: string;
   fecho: string;
+  modoAssinatura?: string;
   signatario: string;
   cargo: string;
+  signatario2?: string;
+  cargo2?: string;
+  membrosComissaoResumo?: string;
+  modoSeiAtivo?: boolean;
   processoSei: string;
 }): string {
   const raw = [
     fields.tipoDocumento || '',
     fields.numero || '',
+    fields.data || '',
     fields.destinatario || '',
     fields.assunto || '',
+    fields.referenciaDoc || '',
     fields.vocativo || '',
     fields.texto || '',
     fields.fecho || '',
+    fields.modoAssinatura || '',
     fields.signatario || '',
     fields.cargo || '',
+    fields.signatario2 || '',
+    fields.cargo2 || '',
+    fields.membrosComissaoResumo || '',
+    fields.modoSeiAtivo ? 'SEI1' : 'SEI0',
     fields.processoSei || '',
   ].join('\u001f');
 
