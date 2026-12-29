@@ -271,10 +271,12 @@ import { RedatorAuditBalloon, SectionAuditMarkers } from './components/RedatorAu
 import { LetterheadAuditOverlay } from './components/LetterheadAuditOverlay';
 import {
   ApontamentoAuditoria,
+  AuditoriaProfundidade,
   AuditoriaSecaoId,
   DocumentoAuditoriaPayload,
   DocumentoAuditoriaResultado,
   aplicarCorrecaoNoTextoBruto,
+  computeAuditoriaDocFingerprint,
   executarAuditoriaLocalDocumento,
   injectAuditHighlightsIntoHtml,
   mapSecaoParaBlocoRedator,
@@ -2643,6 +2645,15 @@ export default function App() {
   const [redatorActiveAuditId, setRedatorActiveAuditId] = useState<string | null>(null);
   const [showAuditBalloonsInPreview, setShowAuditBalloonsInPreview] = useState<boolean>(true);
   const [showAuditBalloonsInLetterhead, setShowAuditBalloonsInLetterhead] = useState<boolean>(false);
+  const [redatorAuditoriaProfundidade, setRedatorAuditoriaProfundidade] =
+    useState<AuditoriaProfundidade>('rapida');
+  const [auditElapsedSec, setAuditElapsedSec] = useState<number>(0);
+  const auditAbortControllerRef = useRef<AbortController | null>(null);
+  const auditRequestSeqRef = useRef<number>(0);
+  const auditClientCacheRef = useRef<Map<string, DocumentoAuditoriaResultado>>(new Map());
+  const suppressAuditAutoClearRef = useRef<boolean>(false);
+  const prevAuditDocIdentityRef = useRef<string>('');
+  const prevAuditTextRef = useRef<string>('');
   const redatorPreviewContainerRef = useRef<HTMLDivElement | null>(null);
   const redatorFloatingPreviewContainerRef = useRef<HTMLDivElement | null>(null);
   const letterheadStageRef = useRef<HTMLDivElement | null>(null);
@@ -13572,6 +13583,106 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
   // ===========================================================================
   // ETAPA 05 — CONFERÊNCIA DA IA (AUDITORIA DOCUMENTAL + BALÕES NA PRÉVIA A4)
   // ===========================================================================
+  const currentAuditFingerprint = useMemo(
+    () =>
+      computeAuditoriaDocFingerprint({
+        tipoDocumento: redatorTipo,
+        numero: redatorNumero,
+        destinatario: destinatarioCombinadoTexto || redatorDestinatario,
+        assunto: redatorAssunto,
+        vocativo: redatorVocativo,
+        texto: redatorTexto,
+        fecho: redatorFecho,
+        signatario: redatorSignatario,
+        cargo: redatorCargo,
+        processoSei: redatorProcessoSei,
+      }),
+    [
+      redatorTipo,
+      redatorNumero,
+      destinatarioCombinadoTexto,
+      redatorDestinatario,
+      redatorAssunto,
+      redatorVocativo,
+      redatorTexto,
+      redatorFecho,
+      redatorSignatario,
+      redatorCargo,
+      redatorProcessoSei,
+    ]
+  );
+
+  const isAuditResultStale = Boolean(
+    redatorAuditoriaResultado &&
+      !redatorAuditoriaResultado.emProgressoIA &&
+      redatorAuditoriaResultado.docFingerprint &&
+      redatorAuditoriaResultado.docFingerprint !== currentAuditFingerprint
+  );
+
+  // Cronômetro em tempo real durante a conferência da IA
+  useEffect(() => {
+    if (!isAuditingDocument) {
+      setAuditElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    setAuditElapsedSec(0);
+    const interval = window.setInterval(() => {
+      setAuditElapsedSec(Math.max(1, Math.floor((Date.now() - started) / 1000)));
+    }, 500);
+    return () => window.clearInterval(interval);
+  }, [isAuditingDocument]);
+
+  // Isolamento rigoroso por documento: limpa balões e cancela chamadas pendentes ao fechar Redator ou trocar de expediente/espécie
+  useEffect(() => {
+    const docIdentity = `${isRedatorModalOpen ? '1' : '0'}|${editingSavedDoc?.numero || ''}|${editingSavedDoc?.dataHora || ''}|${redatorTipo}|${redatorNumero}`;
+    if (prevAuditDocIdentityRef.current && prevAuditDocIdentityRef.current !== docIdentity) {
+      auditAbortControllerRef.current?.abort();
+      auditAbortControllerRef.current = null;
+      auditRequestSeqRef.current += 1;
+      setIsAuditingDocument(false);
+      setRedatorAuditoriaResultado(null);
+      setRedatorActiveAuditId(null);
+      setRedatorAuditoriaError('');
+      setShowAuditBalloonsInLetterhead(false);
+    }
+    prevAuditDocIdentityRef.current = docIdentity;
+  }, [isRedatorModalOpen, editingSavedDoc?.numero, editingSavedDoc?.dataHora, redatorTipo, redatorNumero]);
+
+  // Isolamento adicional para substituição completa de texto (ex.: carregar outro modelo/rascunho sem mudar tipo/número)
+  useEffect(() => {
+    const prevText = prevAuditTextRef.current;
+    prevAuditTextRef.current = redatorTexto;
+    if (suppressAuditAutoClearRef.current) return;
+    if (!redatorAuditoriaResultado && !isAuditingDocument) return;
+
+    const prevTrim = prevText.trim();
+    const currTrim = redatorTexto.trim();
+    const foiLimpo = prevTrim.length > 0 && currTrim.length === 0;
+    const trocaInteiraDeTexto =
+      prevTrim.length >= 40 &&
+      currTrim.length >= 40 &&
+      Math.abs(currTrim.length - prevTrim.length) > 160 &&
+      prevTrim.slice(0, 40) !== currTrim.slice(0, 40);
+
+    if (foiLimpo || trocaInteiraDeTexto) {
+      auditAbortControllerRef.current?.abort();
+      auditAbortControllerRef.current = null;
+      auditRequestSeqRef.current += 1;
+      setIsAuditingDocument(false);
+      setRedatorAuditoriaResultado(null);
+      setRedatorActiveAuditId(null);
+      setRedatorAuditoriaError('');
+    }
+  }, [redatorTexto, redatorAuditoriaResultado, isAuditingDocument]);
+
+  // Garante aborto de requisição pendente se o componente desmontar
+  useEffect(() => {
+    return () => {
+      auditAbortControllerRef.current?.abort();
+    };
+  }, []);
+
   const activeAuditEntries = useMemo(() => {
     const lista = redatorAuditoriaResultado?.apontamentos || [];
     const result: Array<{ item: ApontamentoAuditoria; numero: number }> = [];
@@ -13662,12 +13773,49 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
   };
 
   const handleLimparAuditoriaDocumento = () => {
+    auditAbortControllerRef.current?.abort();
+    auditAbortControllerRef.current = null;
+    auditRequestSeqRef.current += 1;
+    setIsAuditingDocument(false);
     setRedatorAuditoriaResultado(null);
     setRedatorActiveAuditId(null);
     setRedatorAuditoriaError('');
   };
 
-  const handleExecutarAuditoriaDocumento = async (somenteLocal: boolean = false) => {
+  const handleCancelarAuditoriaDocumento = () => {
+    auditAbortControllerRef.current?.abort();
+    auditAbortControllerRef.current = null;
+    auditRequestSeqRef.current += 1;
+    setIsAuditingDocument(false);
+    setRedatorAuditoriaResultado(prev => {
+      if (!prev || !prev.emProgressoIA) return prev;
+      return {
+        ...prev,
+        emProgressoIA: false,
+        somenteLocal: true,
+        fonte: 'Auditoria Local Instantânea (IA cancelada)',
+        resumoExecutivo:
+          prev.apontamentos.length === 0
+            ? 'Chamada da IA cancelada. A conferência local não encontrou erros estruturais.'
+            : `Chamada da IA cancelada. Mantidos ${prev.apontamentos.length} apontamento(s) da conferência local.`,
+      };
+    });
+    showToast('Chamada de IA cancelada. Os resultados da conferência local foram mantidos.');
+  };
+
+  const handleExecutarAuditoriaDocumento = async (
+    somenteLocal: boolean = false,
+    opts?: { forcarNova?: boolean; profundidadeOverride?: AuditoriaProfundidade }
+  ) => {
+    // Cancela imediatamente qualquer auditoria anterior em andamento e invalida promessas antigas
+    auditAbortControllerRef.current?.abort();
+    auditAbortControllerRef.current = null;
+    const reqSeq = ++auditRequestSeqRef.current;
+
+    const profundidadeEfetiva: AuditoriaProfundidade =
+      opts?.profundidadeOverride || redatorAuditoriaProfundidade;
+    const forcarNova = Boolean(opts?.forcarNova);
+
     setRedatorAuditoriaError('');
     setShowAuditBalloonsInPreview(true);
 
@@ -13702,9 +13850,13 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       processoSei: redatorProcessoSei,
       processoSeiValido: isValidProcessoSei(redatorProcessoSei),
       somenteLocal,
+      profundidade: profundidadeEfetiva,
+      forcarNova,
     };
 
+    const docFingerprint = currentAuditFingerprint;
     const achadosLocais = executarAuditoriaLocalDocumento(payload);
+    const locaisOrdenados = mesclarApontamentosAuditoria(achadosLocais, [], redatorTexto);
     const auditadoEm = new Date().toLocaleTimeString('pt-BR', {
       hour: '2-digit',
       minute: '2-digit',
@@ -13716,53 +13868,113 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       return 'APROVADO' as const;
     };
 
-    if (somenteLocal) {
-      const ordenados = mesclarApontamentosAuditoria(achadosLocais, [], redatorTexto);
-      const vereditoLocal = calcularVeredito(ordenados);
-      const pontosFortesLocais: string[] = [];
-      if (redatorAssunto.trim().length >= 10) pontosFortesLocais.push('Assunto objetivo preenchido');
-      if (redatorSignatario.trim() && redatorCargo.trim()) {
-        pontosFortesLocais.push('Signatário e cargo identificados');
-      }
-      if (!redatorTexto.includes('[') && redatorTextoLimpoContagem.length >= 40) {
-        pontosFortesLocais.push('Sem campos pendentes entre colchetes');
-      }
+    const pontosFortesLocais: string[] = [];
+    if (redatorAssunto.trim().length >= 10) pontosFortesLocais.push('Assunto objetivo preenchido');
+    if (redatorSignatario.trim() && redatorCargo.trim()) {
+      pontosFortesLocais.push('Signatário e cargo identificados');
+    }
+    if (!redatorTexto.includes('[') && redatorTextoLimpoContagem.length >= 40) {
+      pontosFortesLocais.push('Sem campos pendentes entre colchetes');
+    }
 
+    if (somenteLocal) {
+      setIsAuditingDocument(false);
       setRedatorAuditoriaResultado({
-        veredito: vereditoLocal,
+        veredito: calcularVeredito(locaisOrdenados),
         resumoExecutivo:
-          ordenados.length === 0
+          locaisOrdenados.length === 0
             ? 'Conferência local concluída sem apontamentos estruturais, de redação oficial ou conformidade LGPD.'
-            : `Conferência local identificou ${ordenados.length} apontamento(s) mapeado(s) diretamente na prévia do documento.`,
+            : `Conferência local identificou ${locaisOrdenados.length} apontamento(s) mapeado(s) diretamente na prévia do documento.`,
         pontosFortes: pontosFortesLocais,
-        apontamentos: ordenados,
+        apontamentos: locaisOrdenados,
         auditadoEm,
         fonte: 'Auditoria Local Instantânea (MRPR / LGPD)',
         piiProtegido: true,
         somenteLocal: true,
+        docFingerprint,
+        emProgressoIA: false,
       });
-      if (ordenados.length > 0) {
-        setRedatorActiveAuditId(ordenados[0].id);
-        scrollPreviewToAuditId(ordenados[0].id);
+      if (locaisOrdenados.length > 0) {
+        setRedatorActiveAuditId(locaisOrdenados[0].id);
+        scrollPreviewToAuditId(locaisOrdenados[0].id);
       } else {
         setRedatorActiveAuditId(null);
       }
       showToast(
-        ordenados.length === 0
+        locaisOrdenados.length === 0
           ? 'Conferência local concluída: nenhum erro detectado.'
-          : `Conferência local mapeou ${ordenados.length} ponto(s) no documento.`
+          : `Conferência local mapeou ${locaisOrdenados.length} ponto(s) no documento.`
       );
       return;
     }
 
+    // Cache instantâneo por assinatura exata do documento + profundidade
+    const clientCacheKey = `${docFingerprint}|${profundidadeEfetiva}`;
+    if (!forcarNova) {
+      const cached = auditClientCacheRef.current.get(clientCacheKey);
+      if (cached) {
+        const refreshedCached: DocumentoAuditoriaResultado = {
+          ...cached,
+          apontamentos: cached.apontamentos.map(a => ({ ...a, resolvido: false, ignorado: false })),
+          auditadoEm,
+          cacheHit: true,
+          emProgressoIA: false,
+        };
+        setIsAuditingDocument(false);
+        setRedatorAuditoriaResultado(refreshedCached);
+        if (refreshedCached.apontamentos.length > 0) {
+          setRedatorActiveAuditId(refreshedCached.apontamentos[0].id);
+          scrollPreviewToAuditId(refreshedCached.apontamentos[0].id);
+        } else {
+          setRedatorActiveAuditId(null);
+        }
+        showToast('Conferência carregada instantaneamente (documento sem alterações).');
+        return;
+      }
+    }
+
+    // ENTREGA EM 2 TEMPOS — ETAPA 1 (0ms): limpa balões antigos e exibe imediatamente os achados locais
+    setRedatorAuditoriaResultado({
+      veredito: calcularVeredito(locaisOrdenados),
+      resumoExecutivo:
+        locaisOrdenados.length === 0
+          ? 'Pré-conferência local aprovada em milissegundos. A IA está concluindo a leitura semântica e ortográfica...'
+          : `Pré-conferência local já mapeou ${locaisOrdenados.length} ponto(s) na folha A4. Aguardando análise semântica da IA...`,
+      pontosFortes: pontosFortesLocais,
+      apontamentos: locaisOrdenados,
+      auditadoEm,
+      fonte: `Pré-conferência local + IA (${profundidadeEfetiva === 'aprofundada' ? 'Aprofundada' : 'Rápida'})`,
+      piiProtegido: true,
+      somenteLocal: false,
+      profundidade: profundidadeEfetiva,
+      docFingerprint,
+      emProgressoIA: true,
+    });
+    setRedatorActiveAuditId(locaisOrdenados.length > 0 ? locaisOrdenados[0].id : null);
+
+    // ETAPA 2: chama a IA em paralelo com resumo dos achados locais (evita duplicidade e acelera resposta)
+    const controller = new AbortController();
+    auditAbortControllerRef.current = controller;
     setIsAuditingDocument(true);
+
+    const payloadParaIa: DocumentoAuditoriaPayload = {
+      ...payload,
+      achadosLocaisResumo: achadosLocais
+        .map(a => `${a.secao}: ${a.titulo}`)
+        .slice(0, 10),
+    };
+
     try {
       const resp = await fetch('/api/ai/auditar-documento', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(payloadParaIa),
+        signal: controller.signal,
       });
       const data = await resp.json().catch(() => null);
+
+      // Descarta se outra auditoria foi disparada ou se o usuário trocou/fechou o documento
+      if (reqSeq !== auditRequestSeqRef.current) return;
 
       if (!resp.ok || !data?.success) {
         throw new Error(data?.error || `Falha na conferência da IA (HTTP ${resp.status})`);
@@ -13782,7 +13994,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
           ? 'AJUSTES_RECOMENDADOS'
           : 'APROVADO';
 
-      setRedatorAuditoriaResultado({
+      const resultadoFinal: DocumentoAuditoriaResultado = {
         veredito: vereditoFinal,
         resumoExecutivo:
           data.resumoExecutivo ||
@@ -13796,42 +14008,66 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
         provedor: data.provedor,
         piiProtegido: Boolean(data.piiProtegido),
         somenteLocal: false,
-      });
+        profundidade: profundidadeEfetiva,
+        latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+        cacheHit: Boolean(data.cacheHit),
+        docFingerprint,
+        emProgressoIA: false,
+      };
+
+      // Salva no cache LRU do cliente (máx. 25 documentos)
+      auditClientCacheRef.current.delete(clientCacheKey);
+      auditClientCacheRef.current.set(clientCacheKey, resultadoFinal);
+      if (auditClientCacheRef.current.size > 25) {
+        const oldest = auditClientCacheRef.current.keys().next().value;
+        if (oldest) auditClientCacheRef.current.delete(oldest);
+      }
+
+      setRedatorAuditoriaResultado(resultadoFinal);
 
       if (mesclados.length > 0) {
         setRedatorActiveAuditId(mesclados[0].id);
         scrollPreviewToAuditId(mesclados[0].id);
         showToast(
-          `Conferência da IA mapeou ${mesclados.length} apontamento(s) com balões na prévia A4.`
+          `Conferência da IA concluída: ${mesclados.length} apontamento(s) mapeado(s) na prévia A4.`
         );
       } else {
         setRedatorActiveAuditId(null);
         showToast('Conferência da IA concluída: documento pronto para emissão.');
       }
     } catch (err: any) {
-      const ordenados = mesclarApontamentosAuditoria(achadosLocais, [], redatorTexto);
+      if (reqSeq !== auditRequestSeqRef.current || err?.name === 'AbortError') {
+        return;
+      }
       setRedatorAuditoriaError(
-        `${err?.message || 'Provedor de IA indisponível no momento.'} Os resultados da auditoria local instantânea foram carregados abaixo.`
+        `${err?.message || 'Provedor de IA indisponível no momento.'} Os resultados da conferência local instantânea foram mantidos abaixo.`
       );
       setRedatorAuditoriaResultado({
-        veredito: calcularVeredito(ordenados),
+        veredito: calcularVeredito(locaisOrdenados),
         resumoExecutivo:
-          ordenados.length === 0
+          locaisOrdenados.length === 0
             ? 'Auditoria local concluída sem apontamentos estruturais (IA indisponível nesta tentativa).'
-            : `Auditoria local identificou ${ordenados.length} apontamento(s) enquanto a IA esteve indisponível.`,
-        pontosFortes: [],
-        apontamentos: ordenados,
+            : `Auditoria local identificou ${locaisOrdenados.length} apontamento(s) enquanto a IA esteve indisponível.`,
+        pontosFortes: pontosFortesLocais,
+        apontamentos: locaisOrdenados,
         auditadoEm,
         fonte: 'Auditoria Local (Fallback)',
         piiProtegido: true,
         somenteLocal: true,
+        docFingerprint,
+        emProgressoIA: false,
       });
-      if (ordenados.length > 0) {
-        setRedatorActiveAuditId(ordenados[0].id);
-        scrollPreviewToAuditId(ordenados[0].id);
+      if (locaisOrdenados.length > 0) {
+        setRedatorActiveAuditId(locaisOrdenados[0].id);
+        scrollPreviewToAuditId(locaisOrdenados[0].id);
       }
     } finally {
-      setIsAuditingDocument(false);
+      if (reqSeq === auditRequestSeqRef.current) {
+        setIsAuditingDocument(false);
+        if (auditAbortControllerRef.current === controller) {
+          auditAbortControllerRef.current = null;
+        }
+      }
     }
   };
 
@@ -13839,27 +14075,40 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     const sug = (item.sugestaoCorrecao || '').trim();
     if (!sug) return;
 
+    suppressAuditAutoClearRef.current = true;
     let aplicado = false;
+    let nextTexto = redatorTexto;
+    let nextAssunto = redatorAssunto;
+    let nextVocativo = redatorVocativo;
+    let nextFecho = redatorFecho;
+
     if (item.secao === 'corpo') {
       const res = aplicarCorrecaoNoTextoBruto(redatorTexto, item.trechoOriginal || '', sug);
       if (res.aplicado) {
+        nextTexto = res.atualizado;
         salvarHistorico(res.atualizado, { forceCheckpoint: true });
         aplicado = true;
       }
     } else if (item.secao === 'assunto') {
-      if (item.trechoOriginal && redatorAssunto.includes(item.trechoOriginal)) {
-        setRedatorAssunto(redatorAssunto.replace(item.trechoOriginal, sug));
-      } else {
-        setRedatorAssunto(sug);
-      }
+      nextAssunto =
+        item.trechoOriginal && redatorAssunto.includes(item.trechoOriginal)
+          ? redatorAssunto.replace(item.trechoOriginal, sug)
+          : sug;
+      setRedatorAssunto(nextAssunto);
       aplicado = true;
     } else if (item.secao === 'vocativo') {
+      nextVocativo = sug;
       setRedatorVocativo(sug);
       aplicado = true;
     } else if (item.secao === 'fecho') {
+      nextFecho = sug;
       setRedatorFecho(sug);
       aplicado = true;
     }
+
+    window.setTimeout(() => {
+      suppressAuditAutoClearRef.current = false;
+    }, 80);
 
     if (!aplicado) {
       showToast(
@@ -13868,10 +14117,24 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
       return;
     }
 
+    const updatedFp = computeAuditoriaDocFingerprint({
+      tipoDocumento: redatorTipo,
+      numero: redatorNumero,
+      destinatario: destinatarioCombinadoTexto || redatorDestinatario,
+      assunto: nextAssunto,
+      vocativo: nextVocativo,
+      texto: nextTexto,
+      fecho: nextFecho,
+      signatario: redatorSignatario,
+      cargo: redatorCargo,
+      processoSei: redatorProcessoSei,
+    });
+
     setRedatorAuditoriaResultado(prev => {
       if (!prev) return prev;
       return {
         ...prev,
+        docFingerprint: updatedFp,
         apontamentos: prev.apontamentos.map(a =>
           a.id === item.id ? { ...a, resolvido: true } : a
         ),
@@ -13894,6 +14157,7 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     if (candidatos.length === 0) return;
 
     handleSaveRedatorSnapshot('Antes das correções da Conferência IA');
+    suppressAuditAutoClearRef.current = true;
 
     let nextTexto = redatorTexto;
     let nextAssunto = redatorAssunto;
@@ -13938,11 +14202,29 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
     if (vocativoMudou) setRedatorVocativo(nextVocativo);
     if (fechoMudou) setRedatorFecho(nextFecho);
 
+    window.setTimeout(() => {
+      suppressAuditAutoClearRef.current = false;
+    }, 80);
+
     if (appliedIds.size > 0) {
+      const updatedFp = computeAuditoriaDocFingerprint({
+        tipoDocumento: redatorTipo,
+        numero: redatorNumero,
+        destinatario: destinatarioCombinadoTexto || redatorDestinatario,
+        assunto: nextAssunto,
+        vocativo: nextVocativo,
+        texto: nextTexto,
+        fecho: nextFecho,
+        signatario: redatorSignatario,
+        cargo: redatorCargo,
+        processoSei: redatorProcessoSei,
+      });
+
       setRedatorAuditoriaResultado(prev => {
         if (!prev) return prev;
         return {
           ...prev,
+          docFingerprint: updatedFp,
           apontamentos: prev.apontamentos.map(a =>
             appliedIds.has(a.id) ? { ...a, resolvido: true } : a
           ),
@@ -22802,11 +23084,16 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
                       <RedatorConferenciaIAPanel
                         resultado={redatorAuditoriaResultado}
                         isAuditing={isAuditingDocument}
+                        auditElapsedSec={auditElapsedSec}
+                        profundidade={redatorAuditoriaProfundidade}
+                        isResultStale={isAuditResultStale}
                         errorMsg={redatorAuditoriaError}
                         activeAuditId={redatorActiveAuditId}
                         showBalloonsInPreview={showAuditBalloonsInPreview}
                         canApplyItem={canApplyAuditItem}
+                        onChangeProfundidade={setRedatorAuditoriaProfundidade}
                         onExecutarAuditoria={handleExecutarAuditoriaDocumento}
+                        onCancelarAuditoria={handleCancelarAuditoriaDocumento}
                         onToggleBalloonsInPreview={setShowAuditBalloonsInPreview}
                         onSelecionarApontamento={handleSelecionarApontamentoAuditoria}
                         onAplicarApontamento={handleAplicarApontamentoAuditoria}
@@ -24449,12 +24736,21 @@ ${rodapeDoc ? `<div style="margin-top: 28pt; padding-top: 8pt; border-top: 0.75p
             isAuditingDocument ? (
               <div className="no-print hidden lg:block w-[325px] xl:w-[360px] shrink-0">
                 <div className="sticky top-4 rounded-xl bg-slate-900/95 border border-sky-500/40 p-4 text-slate-100 shadow-2xl space-y-2.5 backdrop-blur-md">
-                  <div className="flex items-center gap-2 text-sky-400 text-xs font-semibold">
-                    <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
-                    <span>Auditando documento com IA...</span>
+                  <div className="flex items-center justify-between gap-2 text-sky-400 text-xs font-semibold">
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                      <span>Auditando IA ({auditElapsedSec}s)...</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelarAuditoriaDocumento}
+                      className="px-2 py-0.5 rounded-md bg-rose-600/90 hover:bg-rose-500 text-white text-[10px] font-semibold cursor-pointer shrink-0"
+                    >
+                      Cancelar
+                    </button>
                   </div>
                   <p className="text-[11px] text-slate-300 leading-relaxed">
-                    Analisando ortografia, redação oficial, coerência, cabeçalho, assinatura e LGPD para posicionar os balões sobre a folha A4.
+                    Pré-conferência local pronta. Analisando contexto, ortografia e coerência ({redatorAuditoriaProfundidade === 'aprofundada' ? 'modo Aprofundado' : 'modo Rápido'}) para posicionar os balões sobre a folha A4.
                   </p>
                   <div className="space-y-2 pt-1 animate-pulse">
                     <div className="h-12 rounded-lg bg-slate-800/90" />

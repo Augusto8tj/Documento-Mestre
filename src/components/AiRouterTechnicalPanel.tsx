@@ -382,7 +382,7 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
         : null;
       onShowToast?.(
         chosen
-          ? `Modelo principal fixado em "${chosen.modelId}" (#1 na fila). Se ficar offline, o failover automático entra em ação.`
+          ? `Modelo principal fixado em "${chosen.displayName || chosen.modelId}" (#1 na fila). Se ficar offline, o failover automático entra em ação.`
           : 'Modo automático restaurado (campeão do ranking por velocidade e custo zero).',
         'Modelo Principal Atualizado'
       );
@@ -1341,17 +1341,22 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {snapshot.models.map((m, idx) => {
                     const isChamp = m.id === snapshot.championModelId;
+                    const isPreferred = snapshot.config.preferredModelKey === m.id;
                     const pBadge = PROVIDER_BADGE[m.provider];
                     const isTestingThis = testingModelKey === m.id || m.status === 'testing';
                     const blockedByZeroCost =
                       m.provider === 'gemini' &&
                       (snapshot.config.policy === 'APENAS_GRATIS' || !snapshot.config.allowGoogleFallback);
+                    const cannotPinPrincipal =
+                      updatingConfig || m.status === 'unconfigured' || blockedByZeroCost;
 
                     return (
                       <tr
                         key={m.id}
                         className={`${
-                          isChamp
+                          isPreferred
+                            ? 'bg-indigo-50/55 dark:bg-indigo-950/25'
+                            : isChamp
                             ? 'bg-emerald-50/50 dark:bg-emerald-950/20'
                             : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                         } ${!m.enabled || blockedByZeroCost ? 'opacity-55' : ''}`}
@@ -1472,6 +1477,28 @@ export const AiRouterTechnicalPanel: React.FC<AiRouterTechnicalPanelProps> = ({ 
                         </td>
                         <td className="py-3 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={!isPreferred && cannotPinPrincipal}
+                              onClick={() => handleSelectPreferredModel(isPreferred ? null : m.id)}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                isPreferred
+                                  ? 'bg-indigo-600 hover:bg-indigo-700 border-indigo-600 text-white shadow-xs'
+                                  : 'bg-white dark:bg-slate-800 border-indigo-200 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 hover:border-indigo-400'
+                              }`}
+                              title={
+                                isPreferred
+                                  ? 'Modelo fixado como Principal (#1 na fila). Clique para voltar ao ranking automático.'
+                                  : blockedByZeroCost
+                                  ? 'Bloqueado pela política Custo Zero (ative o fallback pago para fixar este modelo).'
+                                  : m.status === 'unconfigured'
+                                  ? 'Configure a chave deste provedor nos Secrets do servidor para fixá-lo.'
+                                  : 'Fixar este modelo como Principal (#1 na fila de IA, mantendo failover automático).'
+                              }
+                            >
+                              <Star className={`w-3 h-3 ${isPreferred ? 'fill-current' : ''}`} />
+                              <span>{isPreferred ? 'Principal (#1)' : 'Usar Principal'}</span>
+                            </button>
                             <button
                               type="button"
                               disabled={isTestingThis || m.status === 'unconfigured'}

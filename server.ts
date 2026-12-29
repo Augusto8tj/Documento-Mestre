@@ -1,5 +1,6 @@
 import express from 'express';
 import http from 'http';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -679,8 +680,36 @@ app.post('/api/ai/corretor-contexto', async (req, res) => {
   }
 });
 
+// Cache LRU curto por assinatura do documento + profundidade + modelo principal (evita rechamar IA sem alterações)
+const AUDIT_CACHE_MAX = 60;
+const AUDIT_CACHE_TTL_MS = 20 * 60 * 1000;
+const auditDocCache = new Map<string, { expiresAt: number; payload: any }>();
+
+function getAuditCacheEntry(key: string): any | null {
+  const hit = auditDocCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    auditDocCache.delete(key);
+    return null;
+  }
+  // Move para o fim (LRU)
+  auditDocCache.delete(key);
+  auditDocCache.set(key, hit);
+  return hit.payload;
+}
+
+function setAuditCacheEntry(key: string, payload: any): void {
+  if (auditDocCache.has(key)) auditDocCache.delete(key);
+  auditDocCache.set(key, { expiresAt: Date.now() + AUDIT_CACHE_TTL_MS, payload });
+  if (auditDocCache.size > AUDIT_CACHE_MAX) {
+    const oldestKey = auditDocCache.keys().next().value;
+    if (oldestKey) auditDocCache.delete(oldestKey);
+  }
+}
+
 // Etapa 05 — Conferência da IA: Auditoria Completa do Documento Oficial (Ortografia, Redação, Coerência, Cabeçalho, Fecho, Assinatura & LGPD)
 app.post('/api/ai/auditar-documento', async (req, res) => {
+  const tStart = Date.now();
   const doc = req.body || {};
   const tipoDocumento = String(doc.tipoDocumento || 'OFICIO').trim().slice(0, 60);
   const tipoUpper = tipoDocumento.toUpperCase();
@@ -703,6 +732,15 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
   const cargo2 = String(doc.cargo2 || '').trim().slice(0, 180);
   const modoSeiAtivo = Boolean(doc.modoSeiAtivo);
   const processoSei = String(doc.processoSei || '').trim().slice(0, 80);
+  const profundidade: 'rapida' | 'aprofundada' =
+    doc.profundidade === 'aprofundada' ? 'aprofundada' : 'rapida';
+  const forcarNova = Boolean(doc.forcarNova);
+  const achadosLocaisResumo: string[] = Array.isArray(doc.achadosLocaisResumo)
+    ? doc.achadosLocaisResumo
+        .map((s: any) => String(s || '').trim().slice(0, 90))
+        .filter(Boolean)
+        .slice(0, 10)
+    : [];
 
   // Remove sintaxe interna do editor ({{p:...}}, **, __, ~~, ==, ^^, ,,) para que a IA leia exatamente o texto final impresso na folha A4
   const stripEditorMarkup = (raw: string): string =>
@@ -782,49 +820,56 @@ app.post('/api/ai/auditar-documento', async (req, res) => {
     .join('\n');
 
   const piiGuard = maskPIIReversible(documentoEstruturado);
+  const maxApontamentos = profundidade === 'aprofundada' ? 10 : 6;
 
-  const systemInstruction = `Você é o Auditor-Chefe de Redação Oficial da Prefeitura Municipal de Rio Claro – RJ (especialista no Manual de Redação da Presidência da República — MRPR, Língua Portuguesa culta, Direito Administrativo Municipal e LGPD).
+  // Verifica cache por assinatura exata do conteúdo + profundidade + modelo principal
+  const routerSnapshotMini = getAiRouterSnapshot();
+  const cacheKey = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        doc: documentoEstruturado,
+        profundidade,
+        locais: achadosLocaisResumo,
+        preferred: routerSnapshotMini.config.preferredModelKey || 'AUTO',
+        policy: routerSnapshotMini.config.policy,
+      })
+    )
+    .digest('hex');
 
-ANTES DE APONTAR QUALQUER COISA, COMPREENDA O CONTEXTO INTEGRAL DO DOCUMENTO:
-- Quem está escrevendo (Órgão Emissor e Signatário) e para quem (Destinatário).
-- Qual é o assunto central e o pedido/encaminhamento concreto do expediente.
-- Se o documento está bem redigido e coerente, NÃO invente problemas: aprove o documento e dê no máximo 1 a 3 sugestões genuinamente valiosas!
-
-O QUE VOCÊ DEVE AUDITAR COM PRECISÃO:
-1. "ortografia": erros REAIS de grafia, acentuação, crase, concordância verbal/nominal, regência e pontuação.
-2. "redacao": vícios reais de redação oficial (gerundismo, coloquialismo, ambiguidade, pleonasmo, prolixidade excessiva) respeitando o assunto concreto.
-3. "coerencia": desconexão real entre Assunto e Corpo, pedido incompleto ou contraditório, datas/prazos/valores inconsistentes ou falta de clareza sobre a providência solicitada.
-4. "cabecalho": espécie documental incompatível com o destinatário, assunto vago ou incoerente com o texto, formato SEI-RJ incorreto.
-5. "assinatura": incoerência real entre Destinatário/Vocativo/Fecho (ex.: "Atenciosamente," para o Prefeito ou Juiz) ou dados de assinatura incompatíveis com o texto.
-6. "conformidade": campos [ENTRE_COLCHETES] esquecidos, omissão de dado essencial citado no texto ou risco LGPD real.
-
-PROIBIÇÕES ABSOLUTAS (NUNCA FAÇA ISSO):
-- NUNCA aponte falta de número do documento quando estiver indicado "A ser gerado automaticamente".
-- NUNCA aponte erro nos marcadores automáticos [CPF_MASCARADO_X], [EMAIL_MASCARADO_X], [TELEFONE_MASCARADO_X], [CNPJ_MASCARADO_X] ou [P1], [P2].
-- NUNCA invente nomes, datas, números de processo, valores ou leis que não constam no documento.
-- NUNCA sugira alterações fora do contexto do documento ou reescritas desnecessárias de frases que já estão corretas.
-- NUNCA coloque instruções em "sugestaoCorrecao" (como "Corrija para...", "Substituir por...", "Inserir data"). "sugestaoCorrecao" deve conter APENAS o texto pronto que substitui exatamente "trechoOriginal", ou string vazia "" quando a correção depender de dado manual do servidor.
-- NUNCA use apenas 1 palavra comum (como "a", "o", "de", "em", "que", "para", "com", "os", "as") em "trechoOriginal". Inclua SEMPRE de 3 a 10 palavras LITERALMENTE copiadas do documento para que o balão aponte o ponto EXATO sem ambiguidade!
-- Em "secao", classifique corretamente ONDE o texto realmente está: se o erro está no Assunto, use "secao": "assunto"; se está no Destinatário, use "destinatario"; se está no Vocativo, use "vocativo"; se está no Fecho, use "fecho"; se está na Assinatura, use "assinatura"; use "corpo" SOMENTE para trechos que existem literalmente dentro de CORPO DO TEXTO!
-
-FORMATO EXATO DE RESPOSTA (JSON puro, sem markdown):
-{
-  "veredito": "APROVADO" | "AJUSTES_RECOMENDADOS" | "REVISAO_NECESSARIA",
-  "resumoExecutivo": "2 a 3 frases objetivas demonstrando compreensão do contexto do documento e resumindo a avaliação geral.",
-  "pontosFortes": ["até 3 pontos fortes reais e específicos deste documento"],
-  "apontamentos": [
-    {
-      "secao": "cabecalho" | "destinatario" | "assunto" | "vocativo" | "corpo" | "fecho" | "assinatura",
-      "categoria": "ortografia" | "redacao" | "coerencia" | "cabecalho" | "assinatura" | "conformidade",
-      "severidade": "erro" | "atencao" | "sugestao",
-      "titulo": "Título curto e direto (até 60 caracteres)",
-      "trechoOriginal": "Cópia LITERAL e exata de 3 a 10 palavras tal como escritas na seção indicada (sem [P1] e sem aspas extras; ou vazio se for ausência de campo)",
-      "sugestaoCorrecao": "Apenas o texto exato que substitui trechoOriginal mantendo total coerência com o restante da frase (ou vazio se exigir edição manual)",
-      "explicacao": "Explicação clara e contextualizada (1 a 2 frases) de por que corrigir ou melhorar este ponto."
+  if (!forcarNova) {
+    const cached = getAuditCacheEntry(cacheKey);
+    if (cached) {
+      return res.json({
+        ...cached,
+        cacheHit: true,
+        latencyMs: Math.max(1, Date.now() - tStart),
+      });
     }
-  ]
-}
-Retorne entre 0 e 10 apontamentos de alta precisão (qualidade e contexto acima de quantidade).`;
+  }
+
+  const notaJaDetectados =
+    achadosLocaisResumo.length > 0
+      ? `\nJÁ DETECTADO PELO MOTOR LOCAL (NÃO REPETIR): ${achadosLocaisResumo.join(' | ')}. Foque em ortografia/gramática real, coerência jurídica-administrativa, clareza do pedido e tom oficial.`
+      : '';
+
+  const instrucaoProfundidade =
+    profundidade === 'aprofundada'
+      ? `MODO APROFUNDADO: faça análise rigorosa de ortografia, crase, concordância, coesão, coerência administrativa/jurídica, clareza do pedido/prazos e adequação ao MRPR. Retorne de 0 a ${maxApontamentos} apontamentos de alta precisão.`
+      : `MODO RÁPIDO E CIRÚRGICO: aponte APENAS erros reais (ortografia/gramática/concordância/crase) e falhas relevantes de clareza ou coerência do pedido. Se o documento estiver bom, aprove-o com 0 a 2 sugestões realmente valiosas. Máximo de ${maxApontamentos} apontamentos.`;
+
+  const systemInstruction = `Você é o Auditor-Chefe de Redação Oficial da Prefeitura Municipal de Rio Claro – RJ (MRPR, Português culto, Direito Administrativo e LGPD).
+${instrucaoProfundidade}${notaJaDetectados}
+
+REGRAS ESTRITAS:
+1. Compreenda emissor, destinatário, assunto e pedido antes de apontar qualquer item.
+2. Categorias: "ortografia" | "redacao" | "coerencia" | "cabecalho" | "assinatura" | "conformidade".
+3. Seções: "cabecalho" | "destinatario" | "assunto" | "vocativo" | "corpo" | "fecho" | "assinatura" (use "corpo" SOMENTE para trechos literais do CORPO DO TEXTO).
+4. PROIBIDO: reclamar de número "A ser gerado automaticamente", tokens *_MASCARADO_* ou [P1]/[P2]; inventar fatos/datas/leis; usar 1 palavra isolada comum ("a","de","em","o","que") em "trechoOriginal"; colocar instruções ("Substitua por...","Corrija para...") em "sugestaoCorrecao".
+5. "trechoOriginal": cópia LITERAL de 3 a 10 palavras da seção exata (sem [P1]). "sugestaoCorrecao": APENAS o texto pronto substituto (ou "" se exigir edição manual).
+
+RESPONDA APENAS COM JSON PURO (sem markdown):
+{"veredito":"APROVADO"|"AJUSTES_RECOMENDADOS"|"REVISAO_NECESSARIA","resumoExecutivo":"1 a 2 frases objetivas demonstrando compreensão do documento.","pontosFortes":["até 3 pontos fortes reais"],"apontamentos":[{"secao":"corpo","categoria":"ortografia","severidade":"erro"|"atencao"|"sugestao","titulo":"até 55 chars","trechoOriginal":"3 a 10 palavras literais","sugestaoCorrecao":"texto pronto substituto ou vazio","explicacao":"1 frase clara e contextualizada"}]}`;
 
   const extractJsonObject = (raw: string): any | null => {
     const cleaned = String(raw || '')
@@ -930,20 +975,35 @@ Retorne entre 0 e 10 apontamentos de alta precisão (qualidade e contexto acima 
     assinatura: `${signatario} ${cargo} ${matricula} ${signatario2} ${cargo2}`.trim(),
   };
 
+  const reqAbort = new AbortController();
+  const onClientClose = () => {
+    if (!res.writableEnded) reqAbort.abort();
+  };
+  req.on('close', onClientClose);
+
   try {
     const routed = await routeTextCompletion({
-      task: `auditoria_redator:${tipoUpper}`,
-      prompt: `LEIA TODO O DOCUMENTO ABAIXO, COMPREENDA SEU CONTEXTO E AUDITE COM RIGOR E PRECISÃO (JSON):\n\n${piiGuard.masked}`,
+      task: `auditoria_redator:${tipoUpper}:${profundidade}`,
+      prompt: `AUDITE O DOCUMENTO ABAIXO E RETORNE APENAS O JSON:\n\n${piiGuard.masked}`,
       systemInstruction,
       temperature: 0.1,
-      maxTokens: 2400,
+      maxTokens: profundidade === 'aprofundada' ? 1900 : 1250,
       responseFormatJson: true,
+      disableThinking: true,
+      timeoutMs: profundidade === 'aprofundada' ? 22000 : 14000,
+      maxTotalMs: profundidade === 'aprofundada' ? 42000 : 26000,
+      maxAttempts: profundidade === 'aprofundada' ? 4 : 3,
+      signal: reqAbort.signal,
     });
 
+    if (reqAbort.signal.aborted || res.writableEnded) {
+      return;
+    }
+
     if (!routed.success || !routed.text) {
-      return res.status(503).json({
+      return res.status(routed.statusCode === 499 ? 499 : 503).json({
         success: false,
-        error: routed.error || 'Nenhum modelo de IA respondeu no momento. A auditoria local permanece ativa.',
+        error: routed.error || 'Nenhum modelo de IA respondeu no tempo limite. A auditoria local permanece ativa.',
       });
     }
 
@@ -1115,7 +1175,7 @@ Retorne entre 0 e 10 apontamentos de alta precisão (qualidade e contexto acima 
         origem: 'ia' as const,
       });
 
-      if (apontamentos.length >= 10) break;
+      if (apontamentos.length >= maxApontamentos) break;
     }
 
     const rawVeredito = String(parsed.veredito || '').toUpperCase().trim();
@@ -1141,7 +1201,7 @@ Retorne entre 0 e 10 apontamentos de alta precisão (qualidade e contexto acima 
       .filter(Boolean)
       .slice(0, 3);
 
-    return res.json({
+    const responseBody = {
       success: true,
       veredito,
       resumoExecutivo,
@@ -1151,13 +1211,22 @@ Retorne entre 0 e 10 apontamentos de alta precisão (qualidade e contexto acima 
       provedor: routed.provider,
       custoZero: routed.custoZero,
       piiProtegido: piiGuard.maskedCount > 0,
-    });
+      profundidade,
+      latencyMs: Math.max(1, Date.now() - tStart),
+      cacheHit: false,
+    };
+
+    setAuditCacheEntry(cacheKey, responseBody);
+    return res.json(responseBody);
   } catch (error: any) {
+    if (reqAbort.signal.aborted || res.writableEnded) return;
     console.error('Erro em /api/ai/auditar-documento:', error);
     return res.status(500).json({
       success: false,
       error: 'Erro interno ao auditar o documento pela IA. A auditoria local permanece ativa.',
     });
+  } finally {
+    req.off('close', onClientClose);
   }
 });
 

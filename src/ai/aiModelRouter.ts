@@ -134,6 +134,14 @@ export interface RouteCompletionOptions {
   preferLocalOllama?: boolean;
   /** Se true, permite apenas modelos locais (Ollama) e bloqueia envio a provedores em nuvem */
   localOnly?: boolean;
+  /** Desativa raciocínio longo oculto (think/enable_thinking) em modelos como Qwen3/DeepSeek/Nemotron para respostas rápidas em JSON */
+  disableThinking?: boolean;
+  /** Teto global de tempo (ms) somando todas as tentativas de failover — impede travamentos de vários minutos */
+  maxTotalMs?: number;
+  /** Limite máximo de modelos tentados em sequência nesta requisição */
+  maxAttempts?: number;
+  /** Sinal de cancelamento (ex.: usuário clicou em Cancelar ou trocou de documento) */
+  signal?: AbortSignal;
 }
 
 export interface RouteCompletionResult {
@@ -898,6 +906,7 @@ async function invokeSingleModel(
     responseFormatJson?: boolean;
     timeoutMs: number;
     disableThinking?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<{
   text: string;
@@ -908,6 +917,26 @@ async function invokeSingleModel(
   warmLatencyMs?: number | null;
 }> {
   const t0 = Date.now();
+  if (opts.signal?.aborted) {
+    const abortErr: any = new Error('Requisição cancelada pelo usuário.');
+    abortErr.name = 'ClientAbortError';
+    throw abortErr;
+  }
+
+  const createLinkedAbort = (ms: number) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(1500, ms));
+    const onExternalAbort = () => controller.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const cleanup = () => {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onExternalAbort);
+    };
+    return { controller, cleanup };
+  };
 
   if (entry.provider === 'ollama') {
     const base = getOllamaBaseUrl();
@@ -915,8 +944,8 @@ async function invokeSingleModel(
     const preferOpenAi = providerMeta.ollama.ollamaApiMode === 'openai';
 
     const runOllamaCall = async (mode: 'ollama' | 'openai', includeThinkFlag: boolean) => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+      const remaining = Math.max(2000, opts.timeoutMs - (Date.now() - t0));
+      const { controller, cleanup } = createLinkedAbort(remaining);
       try {
         const endpoint = mode === 'openai' ? `${base}/v1/chat/completions` : `${base}/api/chat`;
         const payload =
@@ -976,7 +1005,7 @@ async function invokeSingleModel(
 
         return { data, text };
       } finally {
-        clearTimeout(timer);
+        cleanup();
       }
     };
 
@@ -985,27 +1014,32 @@ async function invokeSingleModel(
     try {
       callResult = await runOllamaCall(primaryMode, Boolean(opts.disableThinking));
     } catch (err: any) {
-      // Alguns modelos/versões do Ollama rejeitam "think: false" com HTTP 400 — tenta novamente sem o campo
+      if (opts.signal?.aborted) {
+        const abortErr: any = new Error('Requisição cancelada pelo usuário.');
+        abortErr.name = 'ClientAbortError';
+        throw abortErr;
+      }
+      // Alguns modelos/versões do Ollama rejeitam "think: false" com HTTP 400 — tenta novamente sem o campo se ainda houver tempo
       const isThinkRejected =
         primaryMode === 'ollama' &&
         Boolean(opts.disableThinking) &&
         err?.httpStatus === 400 &&
         /think/i.test(String(err?.body || err?.message || ''));
-      if (isThinkRejected) {
+      if (isThinkRejected && Date.now() - t0 < opts.timeoutMs * 0.65) {
         callResult = await runOllamaCall('ollama', false);
       } else {
         throw err;
       }
     }
 
-    // Se /api/chat retornou vazio (ex.: modelo de visão ou raciocínio com think:false), tenta fallback sem think / OpenAI
-    if (!callResult.text && primaryMode === 'ollama') {
+    // Se /api/chat retornou vazio e ainda há folga de tempo, tenta uma única vez sem think
+    if (!callResult.text && primaryMode === 'ollama' && !opts.signal?.aborted && Date.now() - t0 < opts.timeoutMs * 0.55) {
       try {
         callResult = await runOllamaCall('ollama', false);
       } catch {
-        // segue para fallback OpenAI
+        // segue
       }
-      if (!callResult.text) {
+      if (!callResult.text && !opts.signal?.aborted && Date.now() - t0 < opts.timeoutMs * 0.7) {
         try {
           callResult = await runOllamaCall('openai', false);
         } catch {
@@ -1080,8 +1114,7 @@ async function invokeSingleModel(
       headers['X-Title'] = 'Docs PMRC - Rio Claro RJ';
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+    const { controller, cleanup } = createLinkedAbort(opts.timeoutMs);
     try {
       const payload: Record<string, any> = {
         model: entry.resolvedModelId,
@@ -1121,7 +1154,7 @@ async function invokeSingleModel(
       const tps = Number((completionTokens / (latencyMs / 1000)).toFixed(1));
       return { text, latencyMs, ttftMs: latencyMs, tokensPerSec: tps };
     } finally {
-      clearTimeout(timer);
+      cleanup();
     }
   }
 
@@ -1133,7 +1166,11 @@ async function invokeSingleModel(
   const ai = new GoogleGenAI({ apiKey: geminiKey });
   const generationConfig: Record<string, any> = {
     temperature: opts.temperature,
-    thinking_level: entry.modelId === 'gemini-4-hydrogen' ? 'low' : 'minimal',
+    thinking_level: opts.disableThinking
+      ? 'minimal'
+      : entry.modelId === 'gemini-4-hydrogen'
+      ? 'low'
+      : 'minimal',
   };
 
   const interaction: any = await withTimeout(
@@ -1484,10 +1521,49 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
   }
 
   let lastError = 'Todos os modelos falharam ao responder.';
+  const maxAttempts = opts.maxAttempts && opts.maxAttempts > 0
+    ? Math.min(candidates.length, opts.maxAttempts)
+    : candidates.length;
+  const globalDeadline = opts.maxTotalMs && opts.maxTotalMs > 0
+    ? startedAt + opts.maxTotalMs
+    : null;
 
-  for (let idx = 0; idx < candidates.length; idx++) {
+  for (let idx = 0; idx < maxAttempts; idx++) {
+    if (opts.signal?.aborted) {
+      return {
+        success: false,
+        latencyMs: Date.now() - startedAt,
+        failoverUsed: idx > 0,
+        attempts,
+        statusCode: 499,
+        error: 'Auditoria cancelada pelo usuário.',
+      };
+    }
+
+    if (globalDeadline !== null) {
+      const remainingGlobalMs = globalDeadline - Date.now();
+      if (remainingGlobalMs < 2500) {
+        lastError = `Tempo máximo de resposta atingido (${Math.round((opts.maxTotalMs || 0) / 1000)}s).`;
+        break;
+      }
+    }
+
     const candidate = candidates[idx];
     const tAttempt = Date.now();
+
+    const baseAttemptTimeout =
+      opts.timeoutMs ??
+      (candidate.provider === 'ollama'
+        ? Math.max(routerConfig.requestTimeoutMs, 65000)
+        : candidate.provider === 'gemini' && candidate.modelId === 'gemini-4-hydrogen'
+        ? 11000
+        : routerConfig.requestTimeoutMs);
+
+    const effectiveTimeoutMs =
+      globalDeadline !== null
+        ? Math.max(2500, Math.min(baseAttemptTimeout, globalDeadline - Date.now()))
+        : baseAttemptTimeout;
+
     try {
       const result = await invokeSingleModel(candidate, {
         prompt: opts.prompt,
@@ -1495,13 +1571,9 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
         temperature: opts.temperature ?? 0.35,
         maxTokens: opts.maxTokens ?? 2048,
         responseFormatJson: opts.responseFormatJson,
-        timeoutMs:
-          opts.timeoutMs ??
-          (candidate.provider === 'ollama'
-            ? Math.max(routerConfig.requestTimeoutMs, 65000)
-            : candidate.provider === 'gemini' && candidate.modelId === 'gemini-4-hydrogen'
-            ? 11000
-            : routerConfig.requestTimeoutMs),
+        disableThinking: opts.disableThinking,
+        signal: opts.signal,
+        timeoutMs: effectiveTimeoutMs,
       });
 
       const nowIso = new Date().toISOString();
@@ -1555,6 +1627,17 @@ export async function routeTextCompletion(opts: RouteCompletionOptions): Promise
         attempts,
       };
     } catch (err: any) {
+      if (opts.signal?.aborted || err?.name === 'ClientAbortError') {
+        return {
+          success: false,
+          latencyMs: Date.now() - startedAt,
+          failoverUsed: idx > 0,
+          attempts,
+          statusCode: 499,
+          error: 'Auditoria cancelada pelo usuário.',
+        };
+      }
+
       const attemptMs = Date.now() - tAttempt;
       const errMsg = String(err?.message || err || 'Erro na chamada').slice(0, 180);
       lastError = errMsg;

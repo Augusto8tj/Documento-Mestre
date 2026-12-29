@@ -24,6 +24,8 @@ export type AuditoriaVeredito =
   | 'AJUSTES_RECOMENDADOS'
   | 'REVISAO_NECESSARIA';
 
+export type AuditoriaProfundidade = 'rapida' | 'aprofundada';
+
 export interface ApontamentoAuditoria {
   id: string;
   secao: AuditoriaSecaoId;
@@ -64,6 +66,9 @@ export interface DocumentoAuditoriaPayload {
   processoSei: string;
   processoSeiValido: boolean;
   somenteLocal?: boolean;
+  profundidade?: AuditoriaProfundidade;
+  achadosLocaisResumo?: string[];
+  forcarNova?: boolean;
 }
 
 export interface DocumentoAuditoriaResultado {
@@ -76,6 +81,54 @@ export interface DocumentoAuditoriaResultado {
   provedor?: string;
   piiProtegido?: boolean;
   somenteLocal?: boolean;
+  profundidade?: AuditoriaProfundidade;
+  latencyMs?: number;
+  cacheHit?: boolean;
+  docFingerprint?: string;
+  emProgressoIA?: boolean;
+}
+
+/**
+ * Gera uma assinatura rápida (FNV-1a) do conteúdo atual do documento para:
+ * 1) Garantir isolamento entre documentos (nunca misturar balões de outro expediente);
+ * 2) Detectar se o texto mudou após a conferência;
+ * 3) Permitir cache instantâneo quando o documento não foi alterado.
+ */
+export function computeAuditoriaDocFingerprint(fields: {
+  tipoDocumento: string;
+  numero: string;
+  destinatario: string;
+  assunto: string;
+  vocativo: string;
+  texto: string;
+  fecho: string;
+  signatario: string;
+  cargo: string;
+  processoSei: string;
+}): string {
+  const raw = [
+    fields.tipoDocumento || '',
+    fields.numero || '',
+    fields.destinatario || '',
+    fields.assunto || '',
+    fields.vocativo || '',
+    fields.texto || '',
+    fields.fecho || '',
+    fields.signatario || '',
+    fields.cargo || '',
+    fields.processoSei || '',
+  ].join('\u001f');
+
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 255);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}_${raw.length}`;
 }
 
 export const AUDITORIA_SECAO_LABELS: Record<AuditoriaSecaoId, string> = {
